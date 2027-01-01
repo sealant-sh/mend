@@ -40,6 +40,13 @@ pub struct Refresher {
     pub hold: str = ""
 }
 
+/// Where a server whose master key is `key_file` refreshes: beside its key file, named after it,
+/// so two servers whose keys lie in one directory never sweep each other's refreshes.
+pub fn refresh_dir(key_file: str) -> str {
+    let name = (try std.path.file_name(key_file)).ok() ?? ""
+    std.path.join(std.path.parent(key_file) ?? ".", if name.is_empty() { "refresh" } else { "refresh-$name" })
+}
+
 /// For tests: at `point`, says so in the file `r.hold` names and waits a minute.
 priv fn hold_at(r: Refresher, point: str) needs { std.Log, std.sys.Fs } {
     if !r.hold.starts_with("$point:") { return }

@@ -66,6 +66,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood
         run: |
           ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
@@ -230,6 +232,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
         run: |
           sudo apt-get update -qq
@@ -299,6 +303,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
         run: |
           sudo apt-get update -qq
@@ -393,6 +399,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
         run: |
           sudo apt-get update -qq
@@ -469,6 +477,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
         run: |
           sudo apt-get update -qq
@@ -525,6 +535,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl, OpenSSL 3 headers, Caddy, slirp4netns and libfaketime
         run: |
           sudo apt-get update -qq
@@ -591,6 +603,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
         run: |
           sudo apt-get update -qq
@@ -643,6 +657,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
         run: |
           sudo apt-get update -qq
@@ -696,6 +712,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
         run: |
           sudo apt-get update -qq
@@ -748,6 +766,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood and OpenSSL 3 headers
         run: |
           sudo apt-get update -qq
@@ -1034,6 +1054,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Open /dev/kvm to the runner
         run: |
           test -c /dev/kvm || { echo "this runner has no /dev/kvm" >&2; exit 1; }
@@ -1199,6 +1221,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Open /dev/kvm to the runner
         run: |
           test -c /dev/kvm || { echo "this runner has no /dev/kvm" >&2; exit 1; }
@@ -1308,6 +1332,8 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Open /dev/kvm to the runner
         run: |
           test -c /dev/kvm || { echo "this runner has no /dev/kvm" >&2; exit 1; }

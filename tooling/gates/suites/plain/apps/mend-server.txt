@@ -76,5 +76,6 @@ mend.server.the pattern a test searches for the Git token with holds none of the
 mend.server.the repositories cloned with no login are one binding for each host and port, each repository once
 mend.server.the store's slow calls take at most STORE_SLOTS workers, and a recover's walk at most RECOVER_SLOTS of them
 mend.server.the words a session waits with for a Git answer give the commands as mend reads them, the project by its id
+mend.server.two servers whose key files lie in one directory refresh in directories of their own
 mend.server.what git and the forge said of a failed push keeps no part of the login, and a refusal the forge explains has its own words
 mend.server.what the agent left uncommitted is committed on its commits
