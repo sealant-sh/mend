@@ -68,6 +68,16 @@ priv fn rig_tools_token(s: Saving) -> str needs { ossl.Sys, std.sys.Fs, std.sys.
 /// The token the server would make for session `sid` of the rig's organization.
 priv fn rig_token_for(s: Saving, sid: str) -> str needs { ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     let hex = (std.sys.Fs.read_text(rig_path(s.r, "master.key")) ?? "").trim()
+    tools_token_of(hex, tools_session_org(s.r.db_url, s.sid), sid)
+}
+
+/// The organization session `sid` is of, as the database says.
+priv fn tools_session_org(db_url: str, sid: str) -> str needs { ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    tools_db_text(db_url, "SELECT p.organization_id::text FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = '$sid'::uuid")
+}
+
+/// The tools token a server with master key `hex` (in hex) makes for session `sid` of `org`.
+priv fn tools_token_of(hex: str, org: str, sid: str) -> str needs { ossl.Sys } {
     let master: Vec<u8> = []
     let i: u64 = 0
     while i + 1 < hex.len() {
@@ -76,7 +86,7 @@ priv fn rig_token_for(s: Saving, sid: str) -> str needs { ossl.Sys, std.sys.Fs, 
         i += 2
     }
     let .Some(k) = login_key(master.view_of()) else { return "" }
-    let org = tools_db_text(s.r.db_url, "SELECT p.organization_id::text FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = '${s.sid}'::uuid")
+    if org.is_empty() { return "" }
     tools_token(k, org, sid, ["land"]).expose().to_owned()
 }
 
@@ -172,6 +182,11 @@ priv fn land_asked(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dn
         check(mut failures, after.status == 200 && after.body.contains("\"done\""), "gone after done is answered done: ${after.status} ${after.body}")
         let still = wait_over(s, ask.landing, 10_000)
         check(mut failures, still is .Some(l) && l.state == "pushed", "and the landing still says it pushed: ${std.text.show(still)}")
+        // The token the node posted every call with is in neither's records.
+        for (part, file) in [("node", s.node_log.clone()), ("server", s.server_log.clone())] {
+            let text = std.sys.Fs.read_text(file) ?? ""
+            check(mut failures, !text.is_empty() && !token.is_empty() && !text.contains(token), "the $part's records never hold the session's tools token")
+        }
     }
     if ran is .Err(e) { failures.push("the test stopped: ${std.text.show(e.kind)} ${e.path}") }
     tools_said(s, failures)
@@ -270,7 +285,7 @@ priv fn land_ends(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns
     let node = node0
     let hold = rig_path(s.r, "push.hold")
     // The hold is the server's own: a server started again with it knows where it is.
-    let _ = try std.sys.Fs.write(rig_path(s.r, "push.hold.path"), std.bytes.of_str(hold)) // discard: a note for whoever reads the rig's directory
+    let _ = try std.sys.Fs.write(rig_path(s.r, "push.hold.path"), std.bytes.of_str(hold)) // a note for whoever reads the rig's directory
     let project = rig_path(s.r, "repo")
     let seen: Vec<str> = []
     let ran = try {
@@ -310,7 +325,7 @@ priv fn land_ends(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns
             check(mut failures, gone.status == 200 && gone.body.contains("\"done\""), "gone while pushing is answered: ${gone.status} ${gone.body}")
             let mid = tool_landings(s, "mend/fix-held")
             check(mut failures, mid.len() == 1 && mid[0].state == "pushing", "and the push is not undone: ${std.text.show(mid)}")
-            let _ = try std.sys.Fs.remove(hold) // discard: the test's hold, made by the server in the rig's directory
+            let _ = try std.sys.Fs.remove(hold) // the test's hold, made by the server in the rig's directory: the push goes on
             let over = wait_over(s, a.landing, 240_000)
             check(mut failures, over is .Some(l) && l.state == "pushed", "the push went on and says it pushed: ${std.text.show(over)}")
             check(mut failures, git_ok(project, "cat-file -e refs/heads/mend/fix-held:held.txt"), "mend/fix-held is in the project's repository")

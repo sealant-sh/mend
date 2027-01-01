@@ -45,6 +45,26 @@ pub struct ToolsNow {
     pub tools: Vec<str>
 }
 
+/// The body of a post of a call: `nodeproto.ToolWord` as it goes on the wire. The word holds its
+/// token as `std.Redacted`, whose JSON is "<REDACTED>"; this writes the token out, here and in no
+/// other place, and never shows it.
+@derive(std.Json, Show)
+pub struct ToolPost {
+    pub session: str
+    pub op: str
+    pub tool: str
+    pub arguments: str
+    pub n: u64
+    pub why: str
+    pub gone: bool
+    @std.Show(show: nodeproto.hidden) pub token: str
+}
+
+/// The body of a post of call `r` of session `session`, with the session's tools token.
+pub fn tool_body(session: str, r: ToolOpRec, t: ToolsNow) -> ToolPost {
+    ToolPost { session: session.clone(), op: r.op.clone(), tool: r.tool.clone(), arguments: r.arguments.clone(), n: r.n, why: r.why.clone(), gone: r.state == "gone", token: t.token.token.clone() }
+}
+
 /// Whether call `r` is due to be posted.
 priv fn tool_due(r: ToolOpRec, now: u64) -> bool { now >= r.next_ms }
 
@@ -113,8 +133,7 @@ priv fn post_due(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, now: u64) 
     for i in 0u64..s.st.tool_ops.len() {
         let r = s.st.tool_ops[i].clone()
         if !tool_due(r, now) { continue }
-        let word = nodeproto.ToolWord { session: s.st.session.clone(), op: r.op.clone(), tool: r.tool.clone(), arguments: r.arguments.clone(), n: r.n, why: r.why.clone(), gone: r.state == "gone", token: std.Redacted.new(t.token.token.clone()) }
-        let said = try post_json<nodeproto.ToolWord, nodeproto.ToolState>(s.cfg.reach, "/node/tools", word, TOOL_POST_MS)
+        let said = try post_json<ToolPost, nodeproto.ToolState>(s.cfg.reach, "/node/tools", tool_body(s.st.session, r, t), TOOL_POST_MS)
         match said {
             .Ok(st) => {
                 s.st.tool_ops[i].heard = true

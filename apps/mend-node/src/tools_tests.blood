@@ -26,6 +26,28 @@ test "a post the server refused says nothing was done only if no post of it was 
     assert !refusal_status(408) && !refusal_status(429) && !refusal_status(500) && !refusal_status(0)
 }
 
+test "a call's post carries the session's tools token as the server decodes it, and nothing the node shows has it" {
+    let secret = "tools-token-made-up-for-this-test-7f3a"
+    let t = ToolsNow { token: nodeproto.ToolsToken { token: secret.clone() }, tools: ["land"] }
+    let r = ToolOpRec { op: "op-1", tool: "land", arguments: "{\"branch\":\"fix-one\"}", n: 2, state: "taken" }
+    let body = tool_body("4ddbb575-72f8-4646-a27d-8976771061d5", r, t.clone())
+    let text = std.json.encode(body)
+    // As `answer_tools` reads it.
+    let parsed: Option<nodeproto.ToolWord> = try std.json.decode<nodeproto.ToolWord>(text)
+    assert parsed is .Some(_)
+    let .Some(w) = parsed else { return }
+    assert w.token.expose() == secret
+    assert w.session == "4ddbb575-72f8-4646-a27d-8976771061d5" && w.op == "op-1" && w.tool == "land" && w.n == 2 && !w.gone
+    assert w.arguments == "{\"branch\":\"fix-one\"}"
+    let gone = tool_body("4ddbb575-72f8-4646-a27d-8976771061d5", ToolOpRec { op: "op-1", tool: "land", arguments: "{}", state: "gone" }, t.clone())
+    let gone_back: Option<nodeproto.ToolWord> = try std.json.decode<nodeproto.ToolWord>(std.json.encode(gone))
+    assert gone_back is .Some(g) && g.gone && g.token.expose() == secret
+    // What may be shown or logged of a post, of the word the server reads and of the token held.
+    assert !std.text.show(body).contains(secret)
+    assert !std.text.show(w).contains(secret)
+    assert !std.text.show(t).contains(secret)
+}
+
 test "Claude Code is given Mend's MCP server by the guest's link, and allowed to call it" {
     let words = claude_tools()
     assert words.len() == 4 && words[0] == "--mcp-config" && words[2] == "--allowedTools" && words[3] == "mcp__mend"
