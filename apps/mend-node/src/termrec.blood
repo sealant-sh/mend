@@ -35,6 +35,12 @@ pub struct TermRecord {
     pub last_pass_ms: u64 = 0
     /// Why it is being stopped, once it is: its worker tells the viewer this, not an exit.
     @std.Json(omit_empty) pub stop_why: str = ""
+    /// Which worker's it is: 1 from its open, one more at each attach. A worker whose generation
+    /// is not the record's any more was replaced, and what it writes is not taken.
+    pub gen: u64 = 1
+    /// The size its shell's terminal has now, for an attach to know whether it changes.
+    pub rows: u64 = 0
+    pub cols: u64 = 0
 }
 
 /// The wall clock, in ms.
@@ -58,8 +64,13 @@ priv fn save_term_record(root: str, r: TermRecord) needs { std.sys.Fs } fails { 
 pub enum TermChange {
     /// The worker's, before its shell starts. A record that is there already stays as it is.
     Open { rec: TermRecord }
-    /// Its viewer went and its shell runs on.
-    Detach
+    /// The viewer of worker `gen` went, and its shell runs on.
+    Detach { gen: u64 }
+    /// A viewer attaches again, of `rows` by `cols`: the record is attached, one generation on,
+    /// whoever held it before. Not one being stopped.
+    Attach { rows: u64, cols: u64 }
+    /// Worker `gen` gave its shell's terminal a new size.
+    Resized { gen: u64, rows: u64, cols: u64 }
     /// A key reached it, at `ms` on the wall clock.
     Typed { ms: u64 }
     /// Its shell is being stopped because `why`. The first word given is kept.
@@ -68,8 +79,8 @@ pub enum TermChange {
     Swept { now: u64, limit: u64, gap: u64 }
     /// The node started again: no viewer is attached to anything.
     Unattach
-    /// Its shell is gone.
-    Remove
+    /// Its shell is gone, said by worker `gen`; 0 by a stop or the sweep, which any generation takes.
+    Remove { gen: u64 }
 }
 
 /// The one transition of a terminal's record, pure: the record after `c` (`None` for none), and
@@ -83,8 +94,27 @@ pub fn term_step(cur: Option<TermRecord>, c: TermChange) -> (Option<TermRecord>,
     let n = r.clone()
     match c {
         .Open { .. } => (.Some(n), ""),
-        .Detach | .Unattach => {
+        .Detach { gen } => {
+            if gen != n.gen { return (.Some(n), "") }
             n.attached = false
+            (.Some(n), "")
+        },
+        .Unattach => {
+            n.attached = false
+            (.Some(n), "")
+        },
+        .Attach { rows, cols } => {
+            if !n.stop_why.is_empty() { return (.Some(n), "stopping") }
+            n.gen += 1
+            n.attached = true
+            n.rows = rows
+            n.cols = cols
+            (.Some(n), "")
+        },
+        .Resized { gen, rows, cols } => {
+            if gen != n.gen { return (.Some(n), "") }
+            n.rows = rows
+            n.cols = cols
             (.Some(n), "")
         },
         .Typed { ms } => {
@@ -103,7 +133,7 @@ pub fn term_step(cur: Option<TermRecord>, c: TermChange) -> (Option<TermRecord>,
             let (s, why) = sweep_step(n, now, limit, gap)
             (.Some(s), why)
         },
-        .Remove => (.None, ""),
+        .Remove { gen } => if gen == 0 || gen == n.gen { (.None, "") } else { (.Some(n), "") },
     }
 }
 

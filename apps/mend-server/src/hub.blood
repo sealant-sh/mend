@@ -342,7 +342,7 @@ pub shareable service Hub {
     /// Whether terminal `id` of `session`, in incarnation `inc`, may be attached to again.
     fn terminal_attachable(session: str, id: str, inc: i64) -> bool
     /// Gives a connected terminal a new ticket, for a viewer to attach again.
-    fn rearm_terminal(id: str, who: access.Actor, cred: Vec<u8>, browser: bool, ticket: Vec<u8>, until_ms: u64) -> bool
+    fn rearm_terminal(id: str, who: access.Actor, cred: Vec<u8>, browser: bool, ticket: Vec<u8>, until_ms: u64, node_ticket: Vec<u8>) -> Rearm
     /// A terminal minted whose `terminal.opened` could not be written: it goes, unrecorded.
     fn unmint_terminal(id: str)
     /// Spends a ticket, on the reactor: the terminal it opens.
@@ -1041,8 +1041,8 @@ pub layer mend.server.Hub.Memory: Hub {
     fn stand_in() -> bool { std.sync.Shared.with_mutex(st, { mut s => s.stand_in }) }
     fn mint_terminal(e: TermEntry) -> Result<(), Full> { std.sync.Shared.with_mutex(st, { mut s => s.terms.mint(e) }) }
     fn terminal_attachable(session: str, id: str, inc: i64) -> bool { std.sync.Shared.with_mutex(st, { mut s => s.terms.attachable(session, id, inc) }) }
-    fn rearm_terminal(id: str, who: access.Actor, cred: Vec<u8>, browser: bool, ticket: Vec<u8>, until_ms: u64) -> bool {
-        std.sync.Shared.with_mutex(st, { mut s => s.terms.rearm(id, who, cred, browser, ticket, until_ms) })
+    fn rearm_terminal(id: str, who: access.Actor, cred: Vec<u8>, browser: bool, ticket: Vec<u8>, until_ms: u64, node_ticket: Vec<u8>) -> Rearm {
+        std.sync.Shared.with_mutex(st, { mut s => s.terms.rearm(id, who, cred, browser, ticket, until_ms, node_ticket) })
     }
     fn unmint_terminal(id: str) {
         std.sync.Shared.with_mutex(st, { mut s =>

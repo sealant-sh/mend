@@ -13,6 +13,7 @@ mend.server.a console that cannot be served says why, and its pages say how to f
 mend.server.a database URL gets another database name
 mend.server.a deleted project's repositories go by their names, another project's stay, and a directory that cannot be listed is not done
 mend.server.a detached terminal its owner closes frees its place at once, and its stop is for its node
+mend.server.a detached terminal on a node is attached to again with a ticket for its viewer and one for its node, and stays detached if either never comes
 mend.server.a failure's log is its last lines, saying how many were left out, each record in brief
 mend.server.a file the build does not have is 404 and never cached, whatever its name
 mend.server.a head that is not the commit the landing pushed is said, on either forge, and one that is says nothing
@@ -39,6 +40,7 @@ mend.server.a push to a URL is refused in words by a git older than 2.37, which 
 mend.server.a pushed branch whose pull request is another, opened before this call, is said so: this call opened none and its text was not used
 mend.server.a pushed branch whose pull request the forge refused is half done: the branch is there, and the agent is told why there is no pull request
 mend.server.a pusher goes on past each landing it does nothing with, and stops at the first it pushes
+mend.server.a reattach its node refuses leaves the terminal detached, its shell running
 mend.server.a refusal is said once for each host and kind in a turn, again in the next, and outside a turn once until the next
 mend.server.a refusal of several changes names each at fault, and a name that is not one only by its place
 mend.server.a refused host is said in a person's words: what they typed, and never the proxy's own list
@@ -64,6 +66,7 @@ mend.server.a viewer the relay never took ends its terminal within the time it h
 mend.server.a viewer's end detaches when it went without closing, the server stops, or the line to its machine dropped
 mend.server.a viewer's frame the protocol does not allow closes it with the right code
 mend.server.a viewer's frames: bytes, a resize, a ping, and a partial frame left for later
+mend.server.a viewer's ticket for a terminal that detached before it was spent opens nothing, and the next attach asks its node
 mend.server.a wait is said in seconds, then in minutes
 mend.server.a whole build is read, and its page and files are served with their headers
 mend.server.a workspace's search names where the token is, says each canary it did not find, and refuses an agent that reads root's

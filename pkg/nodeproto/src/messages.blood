@@ -16,8 +16,10 @@ namespace nodeproto
 /// `Run.project`), where a node before it would keep none (docs/blood-kept-packs.md).
 /// 25: a terminal's life on
 /// its node (`ToNode.TerminalStop`, `ToServer.TerminalEnded`, `TermOut.Ended`, `Hello.terminals`):
-/// a node before it would stop a shell whenever its connection ended.
-pub const VERSION: u8 = 25
+/// a node before it would stop a shell whenever its connection ended. 26: attaching to a running
+/// shell again (`Terminal.attach`, `TermOut.Replay`, `TermOut.Live`): a node before it would start
+/// a second shell of the terminal's id, and refuse it.
+pub const VERSION: u8 = 26
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -281,7 +283,7 @@ pub enum ToNode {
     /// as the agent has them. The node dials `TERMINAL_PATH` with `ticket` (one use, 30 s) and
     /// relays the shell's bytes there; or says `TerminalRefused`. A workspace in another
     /// incarnation here is refused.
-    Terminal { session: str, id: str, inc: u64, rows: u64, cols: u64, ticket: TermTicket }
+    Terminal { session: str, id: str, inc: u64, rows: u64, cols: u64, ticket: TermTicket, attach: bool = false }
     /// The repositories this node may keep a copy of, whole (docs/blood-kept-packs.md): each
     /// project and repository address of a session on it whose owner has access. Sent after
     /// `Welcome` and at each change. The node drops every kept one not on it before it takes
@@ -355,6 +357,11 @@ pub enum TermOut {
     Ended { why: str }
     /// Nothing but that the node is there, as `TermIn.Beat`.
     Beat
+    /// On an attach: the shell's recent output follows, `bytes` of it in `Output`, and the viewer
+    /// resets its screen first.
+    Replay { bytes: u64 }
+    /// On an attach: what came before was the replay, and what follows is the shell's, live.
+    Live
 }
 
 /// A variable of a project's, or a Direct secret's value: never shown, since one body carries

@@ -433,26 +433,28 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
             d.stops.push((session.clone(), id.clone(), why.clone()))
             offer_stops(mut d, keep)
         },
-        .Terminal { session, id, inc, rows, cols, ticket } => {
+        .Terminal { session, id, inc, rows, cols, ticket, attach } => {
             // Checked here, where the link thread never waits: the workspace is here, in that
             // incarnation, and a worker is free. The worker does the rest.
             let why = terminal_problem(d.root, session, inc)
-            let refused = if !why.is_empty() { why } else {
+            let again = if attach { attach_problem(d.root, session, id, inc) } else { "" }
+            let refused = if !why.is_empty() { why } else if !again.is_empty() { again } else {
                 let ws = workspace_of(session)
                 let rec: Option<WorkspaceRecord> = load_workspace(workspace_dir(d.root, ws)) ?? .None
                 let user = match rec { .Some(r) => r.user.clone(), .None => "" }
                 let env = terminal_env(user, env_of(env_held(d, session)))
-                let job = TermJob { session: session.clone(), id: id.clone(), ws, inc, user, rows, cols, ticket, env }
+                let job = TermJob { kind: if attach { "attach" } else { "open" }, session: session.clone(), id: id.clone(), ws, inc, user, rows, cols, ticket, env }
                 let full = "this machine has ${nodeproto.TERMINALS_ON_NODE} terminals open, its most: close one first"
                 // Shells are counted, detached ones with their records too, and at most one each for
                 // the workers: none waits for a worker to be free.
-                if terminals_here(d) >= nodeproto.TERMINALS_ON_NODE { full } else {
+                // An attach is to a shell counted already.
+                if !attach && terminals_here(d) >= nodeproto.TERMINALS_ON_NODE { full } else {
                     match std.sync.Channel.try_send(terms, move job) {
                         .Ok(()) => {
-                            d.terminals.push(id.clone())
+                            if !attach { d.terminals.push(id.clone()) }
                             ""
                         },
-                        .Err(_) => full,
+                        .Err(_) => if attach { "every one of this machine's terminal workers is busy: try again" } else { full },
                     }
                 }
             }

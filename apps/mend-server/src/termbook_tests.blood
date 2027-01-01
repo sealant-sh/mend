@@ -71,13 +71,13 @@ test "a viewer attaches again only to a connected terminal of the same session a
     assert !b.attachable("s1", "aaaaaaaaaaaaaaaa", 2)
     assert !b.attachable("s1", "ffffffffffffffff", 1)
     let bob = access.Actor { person: "ann", org: "o1", role: .Member, credential: "web:w1" }
-    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [8], 60_000)
+    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [8], 60_000) == Rearm.Viewer
     // The new ticket is the new credential's; the old credential cannot spend it.
     assert b.spend("s1", [8], [1, 2, 3], true, 3_000) == .None
-    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [8], 60_000)
+    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [8], 60_000) == Rearm.Viewer
     assert b.spend("s1", [8], [4], true, 3_000) == .Some("aaaaaaaaaaaaaaaa")
     // An expired ticket of a connected terminal only goes: the terminal stays.
-    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [7], 4_000)
+    assert b.rearm("aaaaaaaaaaaaaaaa", bob, [4], true, [7], 4_000) == Rearm.Viewer
     b.expire(5_000)
     assert b.attachable("s1", "aaaaaaaaaaaaaaaa", 1)
     assert b.take_ends().is_empty()
@@ -143,7 +143,7 @@ test "a viewer the relay never took ends its terminal within the time it has, an
     assert c.mint(entry("bbbbbbbbbbbbbbbb", "s1", [9], false)) is .Ok(())
     assert c.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
     c.taken("bbbbbbbbbbbbbbbb")
-    assert c.rearm("bbbbbbbbbbbbbbbb", ann(), [1, 2, 3], false, [8], 60_000)
+    assert c.rearm("bbbbbbbbbbbbbbbb", ann(), [1, 2, 3], false, [8], 60_000) == Rearm.Viewer
     assert c.spend("s1", [8], [1, 2, 3], false, 3_000) is .Some(_)
     c.expire(3_000 + TERM_TAKE_MS)
     assert c.counts("s1") == (1, 1) && c.take_ends().is_empty()
@@ -380,4 +380,63 @@ test "a node's word is said to its viewer in its own words, never as a terminal 
     assert said_close("closed") == (1000, "", .None, "closed")
     // A word a viewer has no ending for is a stop, not a failure.
     assert said_close("unattached").0 == 4002
+}
+
+test "a detached terminal on a node is attached to again with a ticket for its viewer and one for its node, and stays detached if either never comes" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 5_000, 0, 0)
+    assert b.attachable("s1", "aaaaaaaaaaaaaaaa", 2)
+    // Another session's, another incarnation, or one no node holds: not attached to.
+    assert !b.attachable("s2", "aaaaaaaaaaaaaaaa", 2) && !b.attachable("s1", "aaaaaaaaaaaaaaaa", 3)
+    let c = TermBook {}
+    assert c.mint(entry("bbbbbbbbbbbbbbbb", "s1", [1], false)) is .Ok(())
+    assert !c.attachable("s1", "bbbbbbbbbbbbbbbb", 0)
+    // With no node ticket nothing is armed; with one, its node must dial again.
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000) == Rearm.No
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    // A wrong credential spends the ticket and ends nothing: it is still there, detached.
+    assert b.spend("s1", [8], [4, 4, 4], false, 6_000) is .None
+    assert b.holds("aaaaaaaaaaaaaaaa") && b.take_ends().is_empty() && b.of_session("s1").len() == 1
+    // Nobody spends the next one, and the node never dials: detached again, not ended.
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    b.expire(61_000)
+    assert b.holds("aaaaaaaaaaaaaaaa") && b.take_ends().is_empty()
+    assert b.of_session("s1").len() == 1 && !b.of_session("s1")[0].attached
+    // It comes: the viewer spends its ticket, the node its own, and it is attached.
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 90_000, [9]) == Rearm.Node
+    assert b.spend("s1", [8], [1, 2, 3], false, 62_000) == .Some("aaaaaaaaaaaaaaaa")
+    assert b.spend_node("aaaaaaaaaaaaaaaa", "n1", [9], 62_000)
+    b.touched("aaaaaaaaaaaaaaaa", "", true, 62_000)
+    assert b.of_session("s1")[0].attached
+}
+
+test "a reattach its node refuses leaves the terminal detached, its shell running" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 5_000, 0, 0)
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000, [9]) == Rearm.Node
+    assert b.spend("s1", [8], [1, 2, 3], false, 6_000) == .Some("aaaaaaaaaaaaaaaa")
+    assert b.refused_by("aaaaaaaaaaaaaaaa", "n1", "every one of this machine's terminal workers is busy: try again")
+    // The relay tells the viewer, and ends its connection as refused: the terminal is detached again.
+    b.closed("aaaaaaaaaaaaaaaa", 7_000, 0, 0, "refused")
+    assert b.holds("aaaaaaaaaaaaaaaa") && b.take_ends().is_empty()
+    assert b.attachable("s1", "aaaaaaaaaaaaaaaa", 2)
+    // One never attached to again is ended by a refusal, as before.
+    let c = TermBook {}
+    open_on_node(mut c, "bbbbbbbbbbbbbbbb", "s1")
+    c.closed("bbbbbbbbbbbbbbbb", 7_000, 0, 0, "refused")
+    assert !c.holds("bbbbbbbbbbbbbbbb")
+}
+
+test "a viewer's ticket for a terminal that detached before it was spent opens nothing, and the next attach asks its node" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    // Asked for while the old viewer was still there: a viewer's ticket only.
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [8], 60_000) == Rearm.Viewer
+    b.detached("aaaaaaaaaaaaaaaa", 5_000, 0, 0)
+    assert b.spend("s1", [8], [1, 2, 3], false, 6_000) is .None
+    assert b.holds("aaaaaaaaaaaaaaaa") && b.take_ends().is_empty()
+    assert b.rearm("aaaaaaaaaaaaaaaa", ann(), [1, 2, 3], false, [7], 60_000, [9]) == Rearm.Node
+    assert b.spend("s1", [7], [1, 2, 3], false, 7_000) == .Some("aaaaaaaaaaaaaaaa")
 }

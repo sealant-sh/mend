@@ -225,7 +225,7 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
         .Welcome { server, name, .. } => if server.len() > MAX_LABEL || name.len() > 200 { .Some("welcome") } else { .None },
         .Beat => .None,
         .Reports { to } => if reports_word(to) { .None } else { .Some("reports") },
-        .Terminal { session, id, inc, rows, cols, ticket } => {
+        .Terminal { session, id, inc, rows, cols, ticket, .. } => {
             if !is_uuid(session) || !is_terminal_id(id) || inc == 0 { return .Some("terminal") }
             if rows == 0 || rows > 500 || cols == 0 || cols > 1_000 { return .Some("size") }
             if ticket.value.len() != 64 || !all_hex(ticket.value) { return .Some("ticket") }
@@ -383,11 +383,15 @@ pub fn TermIn.problem(m: TermIn) -> Option<str> {
 pub fn TermOut.problem(m: TermOut) -> Option<str> {
     match m {
         .Output { data } => if data.len() <= MAX_TERM_BYTES { .None } else { .Some("output") },
-        .Exited { .. } | .Beat => .None,
+        .Exited { .. } | .Beat | .Live => .None,
+        .Replay { bytes } => if bytes <= REPLAY_MAX_BYTES { .None } else { .Some("replay") },
         .Failed { why } => if why.len() <= MAX_REASON { .None } else { .Some("failed") },
         .Ended { why } => if term_word(why) { .None } else { .Some("ended") },
     }
 }
+
+/// The most a replay may say it holds: the node's tail and the modes before it.
+pub const REPLAY_MAX_BYTES: u64 = 270_336
 
 /// A word a terminal's end is said in, on either side.
 pub fn term_word(w: str) -> bool {

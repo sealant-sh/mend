@@ -1,40 +1,47 @@
 namespace node
 
-// A terminal's record, explored with its three writers interleaved, each change one `term_step`
-// taken whole under the records' lock: its worker (opens it, detaches it or removes it at the
-// shell's exit), a stop the server asked for (marks it, then forgets it when nobody is attached),
-// and the sweep (a pass, then the stop its pass decided, then the same forgetting). A record that
-// was removed never comes back, one whose viewer went is never attached again, and a stop's word,
-// once written, stays until the record goes.
+// A terminal's record, explored with its writers interleaved, each change one `term_step` taken
+// whole under the records' lock: the worker that opened it (it detaches it, or removes it at the
+// shell's exit), a second worker that attaches a new viewer while the first may still take its
+// dead connection for alive, a stop the server asked for (marks it, then forgets it when nobody is
+// attached), and the sweep (a pass, then the stop its pass decided, then the same forgetting). A
+// record that was removed never comes back; it says attached only while its current worker is;
+// only the newer worker's writes count; and a stop's word, once written, stays until it goes.
 
 priv const TM_SWEEP: u64 = 30_000
-priv const TM_PASSES: u8 = 4
+priv const TM_PASSES: u8 = 3
 
 @derive(Copy, Eq, Hash)
 priv struct TermWorld {
     present: bool
     attached: bool
     stopping: bool
+    gen: u8
     /// How many passes found nobody attached, and how many passes were made.
     unatt: u8
     passes: u8
-    /// 0 not begun, 1 its shell runs with a viewer, 2 detached, 3 ended.
-    worker: u8
+    /// Each worker: 0 not begun, 1 its viewer's connection is open, 2 detached, 3 ended; and the
+    /// generation it holds.
+    w1: u8
+    w2: u8
+    w2gen: u8
     /// The server's stop: 0 none, 1 marked, 2 done.
     stop: u8
     /// The sweep: 0 idle, 1 read (the planted bug's stale copy), 2 a stop decided, 3 marked.
     sweep: u8
     snap_attached: bool
     removed: bool
-    detached: bool
     marked: bool
 }
 
 @derive(Copy, Eq, Hash)
 priv enum TermAct {
     Open
-    Detach
-    Exit
+    Detach1
+    Exit1
+    Attach2
+    Detach2
+    Exit2
     StopMark
     StopForget
     Sweep
@@ -48,14 +55,19 @@ priv struct TermModel {
     /// The sweep of before: it reads the record, and writes back what it read, `attached` with it,
     /// over whatever changed meanwhile.
     stale_sweep: bool = false
+    /// A worker that writes with whatever generation the record has now, not the one it holds.
+    any_gen: bool = false
 }
 
 impl verify.Named<TermAct> for TermModel {
     fn action_name(_m: TermModel, a: TermAct) -> str {
         match a {
             .Open => "open",
-            .Detach => "detach",
-            .Exit => "exit",
+            .Detach1 => "detach 1",
+            .Exit1 => "exit 1",
+            .Attach2 => "attach 2",
+            .Detach2 => "detach 2",
+            .Exit2 => "exit 2",
             .StopMark => "stop mark",
             .StopForget => "stop forget",
             .Sweep => "sweep",
@@ -71,7 +83,7 @@ priv fn tm_rec(w: TermWorld) -> Option<TermRecord> {
     .Some(TermRecord {
         id: "0123456789abcdef", session: "s", ws: "w", inc: 1, opened_ms: 1, attached: w.attached,
         unattached_ms: w.unatt.to_u64() * TM_SWEEP, last_pass_ms: if w.passes == 0 { 0 } else { w.passes.to_u64() * TM_SWEEP + 1 },
-        stop_why: if w.stopping { "access" } else { "" },
+        stop_why: if w.stopping { "access" } else { "" }, gen: w.gen.to_u64(),
     })
 }
 
@@ -84,6 +96,7 @@ priv fn tm_with(w: TermWorld, r: Option<TermRecord>) -> TermWorld {
             n.attached = x.attached
             n.stopping = !x.stop_why.is_empty()
             n.unatt = (x.unattached_ms / TM_SWEEP).to_u8()
+            n.gen = x.gen.to_u8()
         },
         .None => {
             if w.present { n.removed = true }
@@ -103,21 +116,33 @@ priv fn tm_apply(w: TermWorld, c: TermChange) -> (TermWorld, str) {
 
 /// `forget_if_detached`: the record goes when nobody is attached to it.
 priv fn tm_forget(w: TermWorld) -> TermWorld {
-    if w.present && !w.attached { return tm_apply(w, .Remove).0 }
+    if w.present && !w.attached { return tm_apply(w, .Remove { gen: 0 }).0 }
     w
 }
 
 priv fn tm_now(w: TermWorld) -> u64 { (w.passes.to_u64() + 1) * TM_SWEEP + 1 }
 
+/// The generation worker 1 or 2 writes with: its own, or with the planted bug the record's.
+priv fn tm_gen(m: TermModel, s: TermWorld, mine: u8) -> u64 { if m.any_gen { s.gen.to_u64() } else { mine.to_u64() } }
+
+/// Whether the record's current worker, the one whose generation it holds, has its viewer.
+priv fn tm_current_open(s: TermWorld) -> bool {
+    if s.w2 != 0 && s.w2gen == s.gen { return s.w2 == 1 }
+    s.w1 == 1
+}
+
 impl verify.Model<TermWorld, TermAct> for TermModel {
     fn init(_m: TermModel, mut out: Vec<TermWorld>) {
-        out.push(TermWorld { present: false, attached: false, stopping: false, unatt: 0, passes: 0, worker: 0, stop: 0, sweep: 0, snap_attached: false, removed: false, detached: false, marked: false })
+        out.push(TermWorld { present: false, attached: false, stopping: false, gen: 0, unatt: 0, passes: 0, w1: 0, w2: 0, w2gen: 0, stop: 0, sweep: 0, snap_attached: false, removed: false, marked: false })
     }
 
     fn actions(_m: TermModel, _s: TermWorld, mut out: Vec<TermAct>) {
         out.push(.Open)
-        out.push(.Detach)
-        out.push(.Exit)
+        out.push(.Detach1)
+        out.push(.Exit1)
+        out.push(.Attach2)
+        out.push(.Detach2)
+        out.push(.Exit2)
         out.push(.StopMark)
         out.push(.StopForget)
         out.push(.Sweep)
@@ -129,31 +154,57 @@ impl verify.Model<TermWorld, TermAct> for TermModel {
     fn step(m: TermModel, s: TermWorld, a: TermAct) -> Option<TermWorld> {
         match a {
             .Open => {
-                if s.worker != 0 { return .None }
+                if s.w1 != 0 { return .None }
                 let rec = TermRecord { id: "0123456789abcdef", session: "s", ws: "w", inc: 1, opened_ms: 1, attached: true }
                 let (n, _) = tm_apply(s, .Open { rec })
                 let k = n
-                k.worker = 1
+                k.w1 = 1
                 .Some(k)
             },
-            .Detach => {
-                if s.worker != 1 { return .None }
-                let (n, _) = tm_apply(s, .Detach)
+            .Detach1 => {
+                // Its viewer's connection ended, or it only now sees that it did.
+                if s.w1 != 1 { return .None }
+                let (n, _) = tm_apply(s, .Detach { gen: tm_gen(m, s, 1) })
                 let k = n
-                k.worker = 2
-                k.detached = true
+                k.w1 = 2
                 .Some(k)
             },
-            .Exit => {
-                // Its shell exits, on its own or stopped, while its viewer is attached.
-                if s.worker != 1 { return .None }
-                let (n, _) = tm_apply(s, .Remove)
+            .Exit1 => {
+                if s.w1 != 1 { return .None }
+                let (n, _) = tm_apply(s, .Remove { gen: tm_gen(m, s, 1) })
                 let k = n
-                k.worker = 3
+                k.w1 = 3
+                .Some(k)
+            },
+            .Attach2 => {
+                // A new viewer, whether or not worker 1 still takes its connection for open.
+                if s.w2 != 0 || s.w1 == 0 || !s.present { return .None }
+                let (n, why) = tm_apply(s, .Attach { rows: 24, cols: 80 })
+                let k = n
+                if why.is_empty() {
+                    k.w2 = 1
+                    k.w2gen = n.gen
+                } else {
+                    k.w2 = 3
+                }
+                .Some(k)
+            },
+            .Detach2 => {
+                if s.w2 != 1 { return .None }
+                let (n, _) = tm_apply(s, .Detach { gen: tm_gen(m, s, s.w2gen) })
+                let k = n
+                k.w2 = 2
+                .Some(k)
+            },
+            .Exit2 => {
+                if s.w2 != 1 { return .None }
+                let (n, _) = tm_apply(s, .Remove { gen: tm_gen(m, s, s.w2gen) })
+                let k = n
+                k.w2 = 3
                 .Some(k)
             },
             .StopMark => {
-                if s.stop != 0 || s.worker == 0 { return .None }
+                if s.stop != 0 || s.w1 == 0 { return .None }
                 let (n, _) = tm_apply(s, .Stopping { why: "access" })
                 let k = n
                 k.stop = 1
@@ -209,14 +260,15 @@ impl verify.Model<TermWorld, TermAct> for TermModel {
     }
 
     fn check(_m: TermModel, s: TermWorld, mut broken: Vec<verify.FailureId>) {
-        if s.detached && s.attached { broken.push(verify.FailureId.invariant("state", .Custom("attached after detach"))) }
+        if s.present && s.attached && !tm_current_open(s) { broken.push(verify.FailureId.invariant("state", .Custom("attached after detach"))) }
+        if s.present && s.w2 == 1 && s.w2gen == s.gen && !s.attached { broken.push(verify.FailureId.invariant("state", .Custom("stale write"))) }
         if s.removed && s.present { broken.push(verify.FailureId.invariant("state", .Custom("came back"))) }
         if s.marked && s.present && !s.stopping { broken.push(verify.FailureId.invariant("state", .Custom("stop lost"))) }
     }
 }
 
 @timeout(ms: 300_000)
-test "a terminal's record, changed by its worker, a stop and the sweep in any order, never comes back, never attaches again and never loses its stop" {
+test "a terminal's record, changed by two workers, a stop and the sweep in any order, never comes back, says attached only while its current worker is, and never loses its stop" {
     verify.spec<TermModel, TermWorld, TermAct>(TermModel {}).try_explore(.{ name: "termrec" }).verdict.assert_proved()
 }
 
@@ -224,4 +276,10 @@ test "a terminal's record, changed by its worker, a stop and the sweep in any or
 test "the model catches a sweep that writes back a stale copy of the record" {
     let p = verify.spec<TermModel, TermWorld, TermAct>(TermModel { stale_sweep: true }).try_explore(.{ name: "termrec" }).verdict
     verify.breaks("stale_sweep", p, .{ op: .Some("state"), kind: .Some(.Custom("attached after detach")) }).assert_caught()
+}
+
+@timeout(ms: 300_000)
+test "the model catches an old worker whose writes are taken after a newer one attached" {
+    let p = verify.spec<TermModel, TermWorld, TermAct>(TermModel { any_gen: true }).try_explore(.{ name: "termrec" }).verdict
+    verify.breaks("any_gen", p, .{ op: .Some("state"), kind: .Some(.Custom("stale write")) }).assert_caught()
 }

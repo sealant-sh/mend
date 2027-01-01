@@ -1,0 +1,102 @@
+namespace node
+
+// The replay's tail, cut at every offset of a short sample with escape sequences, a title, and
+// characters of two and three bytes: it never starts inside any of them, starts at a line when
+// the window holds one, and says first the modes set before the cut.
+
+/// A full-screen program's bytes, without a line's end: the alternate screen, the cursor hidden,
+/// bracketed paste, a colour, a title, and é and €.
+priv fn sample() -> Vec<u8> { std.bytes.of_str("ab\u{1b}[?1049h\u{1b}[?25l\u{1b}[31mé€x\u{1b}]0;tïtle\u{7}yz\u{1b}[?2004hq\u{1b}[0mé").view_of().to_vec() }
+
+/// Where each escape sequence and each character of more than one byte in `sample` spans, [from,
+/// to): a tail that starts strictly inside one is broken.
+priv fn spans(s: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        if b == 0x1b && i + 1 < s.len() && s[i + 1] == '[' {
+            let j = i + 2
+            while j < s.len() && !(s[j] >= 0x40 && s[j] <= 0x7e) { j += 1 }
+            out.push((i, j + 1))
+            i = j + 1
+        } else if b == 0x1b && i + 1 < s.len() && s[i + 1] == ']' {
+            let j = i + 2
+            while j < s.len() && s[j] != 0x07 { j += 1 }
+            out.push((i, j + 1))
+            i = j + 1
+        } else if b >= 0xc0 {
+            let n: u64 = if b >= 0xf0 { 4 } else if b >= 0xe0 { 3 } else { 2 }
+            out.push((i, i + n))
+            i += n
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+test "a replay's tail never starts inside an escape sequence or a character, whatever the cut, and however the stream came" {
+    let s = sample()
+    let sp = spans(s.view_of())
+    for max in 1u64..s.len() {
+        for split in 0u64..s.len() + 1 {
+            let t = Tail.new(max)
+            t.push(s[0..split])
+            t.push(s[split..])
+            let (first, start) = t.cut_at()
+            // Never more than the window, and never before it.
+            assert start >= s.len() - max && start <= s.len()
+            for (a, b) in sp { assert !(start > a && start < b) }
+            // What is shown is the modes, then the stream from there.
+            let want = first.clone()
+            for i in start..s.len() { want.push(s[i]) }
+            assert t.finish() == want
+        }
+    }
+}
+
+test "the modes set before the cut are said first, and none set after it, or reset before it" {
+    let s = sample()
+    // The cut after `?2004h`: all three modes were set before it.
+    let t = Tail.new(4)
+    t.push(s.view_of())
+    let out = std.text.from_utf8_lossy(t.finish().view_of())
+    assert out.starts_with("\u{1b}[?1049h\u{1b}[?25l\u{1b}[?2004h")
+    // The whole stream fits: nothing is said first, it is all there.
+    let whole = Tail.new(1_000)
+    whole.push(s.view_of())
+    assert whole.finish() == s
+    // A mode set and reset before the cut is not said.
+    let r = Tail.new(3)
+    r.push(std.bytes.of_str("\u{1b}[?1049h\u{1b}[?1049l\u{1b}[?1hxyz").view_of())
+    let o = std.text.from_utf8_lossy(r.finish().view_of())
+    assert o == "\u{1b}[?1hxyz"
+    // Several modes in one sequence, and the keypad.
+    let m = Tail.new(1)
+    m.push(std.bytes.of_str("\u{1b}[?1000;1006h\u{1b}=z").view_of())
+    assert std.text.from_utf8_lossy(m.finish().view_of()) == "\u{1b}[?1000h\u{1b}[?1006h\u{1b}=z"
+}
+
+test "a replay's tail starts at a line when its window holds one" {
+    let t = Tail.new(12)
+    t.push(std.bytes.of_str("first line\r\nsecond\r\nthird").view_of())
+    assert std.text.from_utf8_lossy(t.finish().view_of()) == "third"
+    // A line's end inside a title is not one.
+    let u = Tail.new(8)
+    u.push(std.bytes.of_str("xxxxxxxx\u{1b}]0;a\nb\u{7}tail").view_of())
+    assert std.text.from_utf8_lossy(u.finish().view_of()) == "tail"
+    // Output lost before the window: cut as any other, even when the rest fits.
+    let l = Tail.new(100)
+    l.lost()
+    l.push(std.bytes.of_str("half\r\nwhole").view_of())
+    assert std.text.from_utf8_lossy(l.finish().view_of()) == "whole"
+}
+
+test "a tail of many small pieces keeps only its window, and stays linear" {
+    let t = Tail.new(1_000)
+    let base: u8 = 'a'
+    for i in 0u64..100_000 { t.push([(base.to_u64() + i % 26).to_u8()]) }
+    let out = t.finish()
+    assert out.len() == 1_000
+}

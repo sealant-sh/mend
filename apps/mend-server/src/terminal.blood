@@ -81,10 +81,14 @@ pub fn answer_terminals(meta: http.RequestMeta, req: http.Request) -> http.Outco
     if ticket.is_empty() { return error_reply(503, "unavailable", "the server could not make a ticket; try again") }
     let until = now_ms() + api.TICKET_SECONDS * 1_000
     if !draft.attach.is_empty() {
-        if !api.is_terminal_id(draft.attach) || !Hub.terminal_attachable(id, draft.attach, inc) || !Hub.rearm_terminal(draft.attach, actor, cred, browser, key_hash(ticket), until) {
-            return error_reply(404, "no_terminal", "the session has no such terminal open")
+        // A detached one on a node: its node dials again, with a ticket of its own.
+        let node_ticket = if node.is_empty() { "" } else { random_hex(32) }
+        let done = if !api.is_terminal_id(draft.attach) || !Hub.terminal_attachable(id, draft.attach, inc) { Rearm.No } else { Hub.rearm_terminal(draft.attach, actor, cred, browser, key_hash(ticket), until, if node_ticket.is_empty() { [] } else { key_hash(node_ticket) }) }
+        if done == .No { return error_reply(404, "no_terminal", "the session has no such terminal open") }
+        if done == .Node {
+            Hub.ask_node_terminal(node, nodeproto.ToNode.Terminal { session: id.clone(), id: draft.attach.clone(), inc: if inc < 0 { 0 } else { inc.to_u64() }, rows: draft.rows, cols: draft.cols, ticket: nodeproto.TermTicket { value: node_ticket }, attach: true })
         }
-        std.Log.log(.Info, "server.terminal", "a viewer asked to attach to a terminal again", [.Str(telemetry.SESSION_ID, id), .Str(telemetry.TERMINAL_ID, draft.attach)])
+        std.Log.log(.Info, "server.terminal", "a viewer asked to attach to a terminal again", [.Str(telemetry.SESSION_ID, id), .Str(telemetry.TERMINAL_ID, draft.attach), .Str(telemetry.STATE, if done == .Node { "detached" } else { "attached" })])
         return json_reply(201, api.TerminalTicket { terminal: draft.attach.clone(), ticket, expires_in: api.TICKET_SECONDS })
     }
     let terminal = random_hex(8)

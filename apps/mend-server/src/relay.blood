@@ -354,6 +354,9 @@ priv fn Viewer.from_node(mut v: Viewer, now: u64) -> bool needs { std.Log, std.s
                 v.end(e.close_code(), "the terminal ended: ${e.word()}", .Some((e, .None)), e.word(), now)
             },
             .Beat => (),
+            // An attach: the viewer resets, takes the shell's recent output, then what is live.
+            .Replay { bytes } => v.text(api.replay_frame(bytes)),
+            .Live => v.text(api.live_frame()),
         }
     }
     v.node = .Some(move nn)

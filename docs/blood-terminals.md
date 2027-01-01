@@ -132,7 +132,8 @@ memory:
 **Frames.** Binary frames are the terminal's bytes, both ways. Text frames are one JSON object
 each: `{"t":"resize","rows":R,"cols":C}` from the viewer; from the server, `ended` (`why`: `exit`
 with its `status`, `idle`, `stopped`, `moved`, `access`, `replaced`) just before the close,
-`skipped` (`bytes`) exactly where output was cut, and `replay` (`bytes`) before a journal's tail.
+`skipped` (`bytes`) exactly where output was cut, `replay` (`bytes`) before a journal's tail, and
+`live` after it.
 A viewer's frames are masked and whole; anything else closes 1002, and one over 64 KiB 1009. Each
 ending closes with a code of its own, so the console says it in its own words: 4000 exit (the
 reason is its status), 4001 idle, 4002 stopped or saved, 4003 moved, 4004 access, 4005 replaced.
@@ -168,8 +169,22 @@ first is said to the viewer at once. A node that cannot start it says so on its 
 (`ToServer.TerminalRefused { session, id, why }`: the workspace is not here, or in another
 incarnation, or it runs 16 terminals already), and the viewer closes 1011 with those words. So does one
 that never dials within 30 s. **A reattach is checked** by the server: the id must be a terminal
-of this session, in the workspace's incarnation `inc`; any other is refused as missing. Until
-piece 3 a reattach takes the viewer's place only: the node's connection stays as it was.
+of this session, in the workspace's incarnation `inc`; any other is refused as missing. A viewer
+still connected is replaced, and the node's connection stays as it was. A **detached** one is
+attached to again (piece 3b): the `POST` makes a node ticket too, and the node is asked as for an
+open (`ToNode.Terminal { attach: true }`, nodeproto 26). The node takes it for a shell it holds,
+of that session and incarnation, that it is not stopping, even one whose record still says
+attached: the viewer before may have gone without the node knowing yet. The record goes one
+generation on, and the worker before, which may still take its dead connection for open, writes
+nothing more (`termrec_model_tests.blood` models two workers of one terminal). The new worker
+reads the guest's journal from its start to where it ends now and keeps the last 256 KiB, scanning
+what falls before for the private modes in force there (the alternate screen, the cursor, keys,
+bracketed paste, the mouse: `replay.blood`). It cuts the tail at the first line's start, or where
+no escape sequence and no character is cut in two, and sends `Replay`, the modes, the tail and
+`Live`. It then sets the new viewer's size, one row less and back when the size is the same, so a
+full-screen program draws itself again. A viewer that never comes, or a node that refuses or never
+dials, leaves the terminal detached, not ended; a ticket asked for while the terminal still had
+its viewer, spent once it had detached, opens nothing, and the client's one retry asks the node.
 
 **Node to guest:** a guest connection of the node's own for each terminal (the guest takes 64
 clients), opened with `connect` as a slot's is, on one of the node's 16 terminal workers, so the
@@ -303,10 +318,12 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
      terminals decided again, the close route and close code 1000, the limits counting shells,
      the final save's stop, activity, input held in order, the guest connected before the server
      is dialed.
-   - **3b, reattach with replay** (the next number): the `POST`'s `attach` dials the node again
-     for a running shell, which attaches from near the guest's journal's end, cut at a line's
-     start; `replay`, then `live`, so the console drops what the old output asks of the
-     terminal; reattach after the server and after the node start again.
+   - **3b, reattach with replay** (nodeproto 26): the `POST`'s `attach` dials the node again for
+     a running shell; the journal's last 256 KiB, cut at a line's start or outside any sequence
+     and character, with the modes in force before it; `replay`, then `live`, and the size
+     jiggled; a record's generation so the newer attach wins; reattach after the server and after
+     the node start again. Left for later: a node terminal's viewer 1 MiB behind is not yet reset
+     as the stand-in's is (SLNT-1811).
 
    Tests: each row, the slow viewer, a reattach of another session's id refused. Two things it
    must cover that piece 2 leaves:
