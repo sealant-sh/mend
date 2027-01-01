@@ -1,0 +1,138 @@
+namespace mend.server
+
+// A session of a project of several repositories (docs/blood-repositories.md), made in a test
+// only (`MEND_SERVER_TEST_SEVERAL_REPOSITORIES`): each repository comes into its own directory of
+// `/workspace/repo`, one after another; the note and the links are there; the first that fails ends
+// the start by its name, and the next start is clean; a stop between two ends the start there; and
+// the start's time on the forge is one allowance for them all.
+
+/// A project of `urls`, by name `name`: its id.
+priv fn several_project(port: u16, key: str, name: str, urls: Vec<str>, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let p = call(port, "POST", "/projects", key, "{\"name\":${std.json.encode(name)},\"repositories\":${std.json.encode(urls)}}")?
+    check(mut failures, p.status == 201, "the project $name of ${urls.len()} repositories is made: ${p.status} ${p.body}")
+    json_field(p.body, "id")
+}
+
+/// What `script` printed in session `sid`'s workspace as the agent, trimmed, or why it did not run.
+priv fn several_ws(r: Rig, sid: str, script: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    match try in_workspace(r, sid, "agent", script) {
+        .Ok(o) => if o.status == (std.sys.Exit.Code { code: 0 }) { o.stdout.trim() } else { "<exit ${std.text.show(o.status)}: ${o.stderr.trim()}>" },
+        .Err(e) => "<${std.text.show(e)}>",
+    }
+}
+
+/// A turn of session `sid`, to its end: its outcome and its words.
+priv fn several_turn(port: u16, key: str, sid: str, mut failures: Vec<str>) -> (str, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let t = prompt(port, key, sid, "hello", mut failures)?
+    let seen = read_until_settled(port, key, sid, t, 600_000)?
+    let (text, outcome) = turn_text(seen.view_of(), t)
+    (outcome, text)
+}
+
+@tag("db")
+@timeout(ms: 1_500_000)
+test "a session of several repositories brings each into its own directory with the note and links, ends the start by name at the first that fails, starts clean after, and a stop between ends it there" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a session of several repositories brings each into its own directory"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        // Three repositories on the node's machine: api, with rules, a command, a skill with a file
+        // of its own, MCP servers, and a skill that is a link out of it; web; and docs, made later.
+        let api = rig_path(r, "api")
+        let web = rig_path(r, "web")
+        let docs = rig_path(r, "docs")
+        for d in [api.clone(), web.clone()] {
+            std.sys.Fs.make_dir_all(d)?
+            make_repo(d, "normal", 4)?
+        }
+        let dressed = sh_run(std.text.join([
+            "set -e",
+            "cd '$api'",
+            "printf '# api rules\\n' > AGENTS.md",
+            "mkdir -p .claude/commands .claude/skills/check .agents/skills",
+            "printf 'say hi\\n' > .claude/commands/hello.md",
+            "printf -- '---\\nname: check\\ndescription: check it\\n---\\nRead helper.txt beside this file.\\n' > .claude/skills/check/SKILL.md",
+            "printf 'the helper\\n' > .claude/skills/check/helper.txt",
+            "ln -s /etc .claude/skills/out",
+            "printf '{\"mcpServers\":{}}\\n' > .mcp.json",
+            "git -c user.email=t@example.com -c user.name=t add -A",
+            "git -c user.email=t@example.com -c user.name=t commit -qm dressed",
+        ], "\n"))?
+        check(mut failures, dressed.status == (std.sys.Exit.Code { code: 0 }), "api is dressed: ${dressed.stderr}")
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        // The hook that stops a start between its repositories is kept from firing until the test
+        // takes its file away.
+        let between = rig_path(r, "between")
+        std.sys.Fs.write(between, std.bytes.of_str("not yet\n"))?
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], ["MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1"], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        check(mut failures, wait_said(server_log, "MEND_SERVER_TEST_SEVERAL_REPOSITORIES is set", 1, 10_000), "the server says at its start that its test hook is set")
+        let node = try bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_END_IN_START=between:$between"])
+        let ran = try {
+            check(mut failures, wait_said(node_log, "this machine is", 1, 60_000), "the node is connected to its server")
+            connect_test_login(port, r.key, "codex")?
+            // 1. Two repositories, each in its own directory; the top is no git repository.
+            let two = several_project(port, r.key, "two", [api.clone(), web.clone()], mut failures)?
+            let s1 = session_in(port, r.key, two, mut failures)?
+            let (o1, t1) = several_turn(port, r.key, s1, mut failures)?
+            check(mut failures, o1 == "completed", "the turn in a session of two completed: $o1 $t1")
+            check(mut failures, several_ws(r, s1, "git -C /workspace/repo/api rev-parse HEAD") == sh_out("git -C '$api' rev-parse HEAD"), "api is at /workspace/repo/api, at its commit")
+            check(mut failures, several_ws(r, s1, "git -C /workspace/repo/web rev-parse HEAD") == sh_out("git -C '$web' rev-parse HEAD"), "web is at /workspace/repo/web, at its commit")
+            check(mut failures, several_ws(r, s1, "test -d /workspace/repo/.git && echo git || echo plain") == "plain", "the top directory is no git repository")
+            // The note, and Claude Code's name for it.
+            let note = several_ws(r, s1, "cat /workspace/repo/AGENTS.md; readlink /workspace/repo/CLAUDE.md")
+            check(mut failures, note.contains("- `api/`: on branch") && note.contains("Its rules are in `api/AGENTS.md`: read them before your first change in `api/`") && note.contains("api's MCP servers aren't started") && !note.contains("web's MCP servers") && note.ends_with("AGENTS.md"), "the note names each repository, api's rules and its servers, and CLAUDE.md is linked to it: $note")
+            check(mut failures, !note.contains("# api rules"), "the note copies no rules: $note")
+            // The links: api's command and skill, the skill's own file through its link, and never
+            // the skill that is a link out of api.
+            check(mut failures, several_ws(r, s1, "readlink /workspace/repo/.claude/commands/api") == "/workspace/repo/api/.claude/commands", "api's commands are linked as .claude/commands/api")
+            check(mut failures, several_ws(r, s1, "cat /workspace/repo/.claude/skills/api-check/helper.txt") == "the helper", "api's skill is linked as api-check, and finds its own file through the link")
+            check(mut failures, several_ws(r, s1, "test -e /workspace/repo/.claude/skills/api-out && echo there || echo absent") == "absent", "the skill that is a link out of api is not linked")
+            check(mut failures, wait_said(node_log, "api's skill 'out' (.claude/skills) is not linked: it leads out of api", 1, 10_000), "and the node says so")
+            // Nothing of the layout is in either repository.
+            check(mut failures, several_ws(r, s1, "git -C /workspace/repo/api status --porcelain --untracked-files=all | grep -v ' changes.txt$$' | wc -l") == "0", "nothing of the note or the links is in api")
+
+            // 2. A third that is not there: the start ends at it, by its name, and no repository
+            // after it is brought in.
+            let three = several_project(port, r.key, "three", [api.clone(), docs.clone(), web.clone()], mut failures)?
+            let s2 = session_in(port, r.key, three, mut failures)?
+            let (o2, t2) = several_turn(port, r.key, s2, mut failures)?
+            check(mut failures, o2 == "failed" && t2.contains("docs couldn't be brought in"), "the start ends at docs, by its name: $o2 $t2")
+            check(mut failures, wait_said(node_log, "repository 2 of 3, docs, did not come in, and the start ends there", 1, 10_000), "the node says where the start ended")
+            check(mut failures, !(std.sys.Fs.read_text(node_log) ?? "").contains("repository 3 of 3, web, came in"), "web, after it, is never brought in")
+            // Once docs is there, the next start is clean and whole; api comes from what the
+            // machine kept of its first start.
+            std.sys.Fs.make_dir_all(docs)?
+            make_repo(docs, "normal", 4)?
+            let (o3, t3) = several_turn(port, r.key, s2, mut failures)?
+            check(mut failures, o3 == "completed", "the next start, docs there, completed: $o3 $t3")
+            check(mut failures, several_ws(r, s2, "for d in api docs web; do git -C /workspace/repo/$$d rev-parse --verify -q HEAD >/dev/null && echo $$d; done | tr '\\n' ' '") == "api docs web", "all three are in, each whole")
+            check(mut failures, wait_said(node_log, "came in from the pack this machine kept for its refs", 1, 10_000), "a repository the failed start brought in came from what the machine kept")
+
+            // 3. A stop between two repositories ends the start there; the next comes in whole.
+            std.sys.Fs.remove(between)?
+            let s3 = session_in(port, r.key, two, mut failures)?
+            let (o4, t4) = several_turn(port, r.key, s3, mut failures)?
+            check(mut failures, wait_said(node_log, "between its repositories", 1, 10_000), "the start was stopped between its repositories")
+            let nlog = std.sys.Fs.read_text(node_log) ?? ""
+            let stop_at = match try nlog.find("between its repositories") { .Ok(i) => i, .Err(_) => 0 }
+            let after = nlog[stop_at..nlog.len()].clone()
+            check(mut failures, after.contains("web, did not come in, and the start ends there"), "that start ended at web, the one after the stop")
+            check(mut failures, o4 == "completed" && several_ws(r, s3, "for d in api web; do git -C /workspace/repo/$$d rev-parse --verify -q HEAD >/dev/null && echo $$d; done | tr '\\n' ' '") == "api web", "the next start came in whole: $o4 $t4")
+        }
+        check(mut failures, ran.is_ok(), "ran without errors: ${std.text.show(ran.err())}")
+        if node is .Ok(b) { kill_bg(b) }
+        kill_bg(srv)
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- server\n${std.sys.Fs.read_text(server_log) ?? ""}--- node\n${std.sys.Fs.read_text(node_log) ?? ""}---")
+        }
+        end_rig(r)
+        assert report(failures)
+    }
+}
