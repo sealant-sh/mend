@@ -214,7 +214,7 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
         check(mut failures, again.is_ok() && node2.is_ok(), "the node started again without I/O errors: ${std.text.show(again)}")
         if node2 is .Ok(n) { kill_bg(n) }
         kill_bg(srv)
-        if !failures.is_empty() { std.sys.Stdio.eprintln("node's last lines:\n${tn_tail(node_log, 60)}\nserver's last lines:\n${tn_tail(server_log, 60)}") }
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node's last lines:\n${tn_tail(node_log, 40)}\nthe node started again, its last lines:\n${tn_tail(rig_path(r, "node2.log"), 60)}\nserver's last lines:\n${tn_tail(server_log, 60)}") }
         assert report(failures)
     }
 }
