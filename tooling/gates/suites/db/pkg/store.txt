@@ -48,6 +48,7 @@ store.a session goes back to the node that still holds its worktree when the nod
 store.a session is gone to those who saw it by its project when it is made private or deleted, and to no one else
 store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone
 store.a session's wait is written when its words change and only then, a hundred looks or two at once alike
+store.a shared project with another member's session is its creator's to delete no more, an owner's still, and never one that gained a session since it was shown
 store.a stop and a prompt at the same time: the prompt is stopped only when it came first, and then the session stops
 store.a stop asked again while its first final save ships is saved once every chain lands
 store.a stop asks the final save and stops the open turn at once, so a prompt sent just after it is not stopped by it

@@ -15612,6 +15612,7 @@
     "project.renamed",
     "project.taken_over",
     "project.repository_changed",
+    "project.deleted",
     "project.network_changed",
     "project.env_changed",
     "git_login.consented",

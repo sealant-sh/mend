@@ -179,6 +179,8 @@ still works but opens more than the change would.
   the project has no session left to purge and no object in the store, a last step of
   retention's removes the repositories on disk once more, then its repositories' rows, consents
   and policy, its checkpoint cache and what is left of its key.
+- **Its variables and secrets go at once** too, in the deletion's transaction
+  (`drop_project_env`): no workspace is given them again, and no sealed secret of it is left.
 - **The sealed key goes at once,** in the deletion's transaction, so whatever the store still holds
   is unreadable from that moment (crypto-shredding), and the purge only reclaims space there. The
   server's repositories on disk are not sealed: they are unreadable only once retention's first

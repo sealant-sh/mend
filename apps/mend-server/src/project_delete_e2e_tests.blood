@@ -35,6 +35,8 @@ priv fn project_deleted(name: str) -> bool needs { linux.Sys, std.sys.Net, std.s
         std.sys.Fs.write(pw, std.bytes.of_str("$LEND_PASSWORD\n"))?
         let _ = sh_run("printf '%s\\n' '${s.r.key}' | $at login http://127.0.0.1:${s.port}")?
         let ref = api.project_ref(pid)
+        // A secret of the project's, as its row is kept: sealed, with no value in the clear.
+        check(mut failures, db_run(s.r, "INSERT INTO project_env (project_id, name, lane, sealed, bytes) VALUES ('$pid'::uuid, 'STRIPE_KEY', 'secret', decode('00', 'hex'), 1)"), "the project has a secret")
         // Shown first: what would go, and the code; nothing deleted.
         let shown = sh_run("$at project delete $ref --login ada --password-file '$pw' 2>&1")?
         check(mut failures, shown.status != (std.sys.Exit.Code { code: 0 }) && shown.stdout.contains("nothing was deleted") && shown.stdout.contains("1 session(s)"), "the deletion is shown first: ${shown.stdout}")
@@ -53,6 +55,7 @@ priv fn project_deleted(name: str) -> bool needs { linux.Sys, std.sys.Net, std.s
         let said = db_text(s.r, "SELECT data::text FROM session_events WHERE session_id = '${s.sid}'::uuid AND kind = 'session.deleted' ORDER BY seq DESC LIMIT 1")
         check(mut failures, said.contains("deleted the project"), "its session says the project was deleted, and by whom: $said")
         check(mut failures, db_num(s.r, "SELECT count(*) FROM project_keys WHERE project_id = '$pid'::uuid") == 0, "its key is gone")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM project_env WHERE project_id = '$pid'::uuid") == 0, "and its secret's row, at once")
         // Its workspace is removed by its node, on the ledger; then what is left goes.
         let live = db_num_until(s.r, "SELECT count(*) FROM workspaces WHERE session_id = '${s.sid}'::uuid AND removal <> 'removed'", 0, 180_000)
         check(mut failures, live == 0, "its workspace is removed: $live left")

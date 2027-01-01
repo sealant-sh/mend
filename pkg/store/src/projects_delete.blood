@@ -149,10 +149,12 @@ pub fn delete_project(g: access.Grant, code: str, discard_unsaved: bool, words: 
         }
         // Hidden at once; a private project's name goes with it, a shared one's stays.
         let _ = tx.exec(sql"UPDATE projects SET deleted_at = now(), deleted_by = $by::uuid, name = CASE WHEN shared THEN name ELSE '' END, hidden_xid = pg_current_xact_id() WHERE id = $id::uuid")?
-        // Its key goes now: what the store still holds of it is unreadable from here on.
+        // Its key goes now: what the store still holds of it is unreadable from here on. Its
+        // variables and secrets go with it: no workspace is given them again.
         let _ = tx.exec(sql"DELETE FROM project_keys WHERE project_id = $id::uuid")?
+        let _ = drop_project_env(tx, id)?
         let n = locked.len().to_i64()
-        audit(tx, org, by, "project.deleted", id, sql"jsonb_build_object('sessions', $n::bigint, 'discarded_unsaved', ${unsaved.len().to_i64()}::bigint)")?
+        audit(tx, org, by, api.AuditAction.ProjectDeleted, id, sql"jsonb_build_object('sessions', $n::bigint, 'discarded_unsaved', ${unsaved.len().to_i64()}::bigint)")?
         ProjectDeleted.Done { sessions: locked.len() }
     })?
 }

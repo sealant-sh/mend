@@ -13,6 +13,8 @@ test "a project is deleted with its sessions as shown, signed in, never around w
                 let (ada, sid, w) = held_session("n1")?
                 let p = project_of(w)?
                 let _ = sql"INSERT INTO project_keys (project_id, public, sealed) VALUES ($p::uuid, decode(repeat('00', 32), 'hex'), decode('00', 'hex')) ON CONFLICT DO NOTHING".exec()?
+                let _ = sql"INSERT INTO project_env (project_id, name, lane, value) VALUES ($p::uuid, 'PORT', 'variable', '8080')".exec()?
+                let _ = sql"INSERT INTO project_env (project_id, name, lane, sealed, bytes) VALUES ($p::uuid, 'STRIPE_KEY', 'secret', decode('00', 'hex'), 1)".exec()?
                 assert grant_as(ada, .ReadProject, p)? is .Some(_)
                 assert grant_signed(ada, .ReadProject, p)? is .Some(_)
                 // Never by key: a sign-in.
@@ -55,6 +57,8 @@ test "a project is deleted with its sessions as shown, signed in, never around w
                 // A shared project keeps its name; its key is gone, and none is made again.
                 assert sql"SELECT name FROM projects WHERE id = $p::uuid".scalar<str>()? != ""
                 assert sql"SELECT count(*)::bigint FROM project_keys WHERE project_id = $p::uuid".scalar<i64>()? == 0
+                // Its variables and secrets go with it, at once.
+                assert sql"SELECT count(*)::bigint FROM project_env WHERE project_id = $p::uuid".scalar<i64>()? == 0
                 assert project_key_gone(p)?
                 // Each session says who, and is discarded on the ledger.
                 let said = last_data(sid, "session.deleted")?
