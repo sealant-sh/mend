@@ -57,8 +57,14 @@ priv fn rn_sign_in(r: Rig, port: u16) -> str needs { std.sys.Process, std.sys.Fs
     let file = rig_path(r, "ada.key")
     if !(std.sys.Fs.exists(file) ?? false) {
         std.sys.Fs.write(file, std.bytes.of_str("${r.key}\n"))?
-        let set = sh_run("chmod 600 '$file'; printf '%s\\n' '$RN_PASSWORD' | '${r.kit.server}' set-password --key-file '$file' --login ada --database-url '${r.db_url}' 2>&1")?
-        if set.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "set-password: ${set.stdout.trim()}" } }
+        // Each file and the URL as an argument of its own, never quoted into a shell line: the
+        // password has an apostrophe, and the URL may hold anything.
+        let pw = rig_path(r, "ada.password")
+        std.sys.Fs.write(pw, std.bytes.of_str("$RN_PASSWORD\n"))?
+        let set = std.sys.command("sh")
+        set.args = ["-c", "chmod 600 \"$$1\" \"$$3\" && exec \"$$0\" set-password --key-file \"$$1\" --login ada --database-url \"$$2\" < \"$$3\"", r.kit.server.clone(), file.clone(), r.db_url.clone(), pw.clone()]
+        let out = std.sys.Process.run_status(set)?
+        if out.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "mend-server set-password ended ${std.text.show(out.status)}: ${out.stdout.trim()} ${out.stderr.trim()}" } }
     }
     sign_in_as(port, "http://127.0.0.1:$port", "ada", RN_PASSWORD)?
 }
