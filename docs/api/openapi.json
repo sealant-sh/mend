@@ -11268,6 +11268,117 @@
           }
         ]
       }
+    },
+    "/sessions/{id}/terminals/{terminal}/close": {
+      "post": {
+        "operationId": "CloseTerminal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Done"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden, not_owner, origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden",
+              "not_owner",
+              "origin"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found, no_terminal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found",
+              "no_terminal"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
     }
   },
   "components": {

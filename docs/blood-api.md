@@ -262,8 +262,10 @@ A terminal is asked for, then opened (docs/blood-terminals.md). The wire is `pkg
   a session, 64 on the server, unused tickets counted), `400 size`. A server started with the test hook
   `MEND_SERVER_TEST_TERMINALS` answers with a stand-in shell and no node, and refuses with
   `503 stand_in` once a node connects.
-- `GET /sessions/{id}/terminals` lists the open terminals, newest first: `terminal`, `attached`,
-  `opened_at`, `last_key_at`. A page reloaded finds its ids here.
+- `GET /sessions/{id}/terminals` lists the open terminals, newest first, detached ones among
+  them: `terminal`, `attached`, `opened_at`, `last_key_at`. A page reloaded finds its ids here.
+- `POST /sessions/{id}/terminals/{terminal}/close` ends one, attached or detached: its shell stops.
+  `200 {result: "closed"}`, or `404 no_terminal`. Its access is the `POST`'s.
 - `GET /sessions/{id}/terminal` is the WebSocket (version 13). Its `Sec-WebSocket-Protocol` offers
   `mend.terminal.v1` and `mend.ticket.<ticket>`, and its credential is the one that asked for the
   ticket: the same key, or the same cookie from an `Origin` the server is reached at. The 101
@@ -274,6 +276,8 @@ A terminal is asked for, then opened (docs/blood-terminals.md). The wire is `pkg
   from the client; `ended` (`why`: `exit` with its `status`, `idle`, `stopped`, `moved`, `access`,
   `replaced`), `skipped` (`bytes`, where output was cut) and `replay` (`bytes`, before a journal's
   tail) from the server. A client's frames are masked and whole; anything else closes 1002.
+- A client's close frame of 1000 closes the terminal on purpose: its shell stops. Any other close,
+  or a connection lost, only detaches it, and its shell runs on.
 - Each ending closes with its own code: 4000 `exit` (reason: its status), 4001 `idle`, 4002
   `stopped`, 4003 `moved`, 4004 `access`, 4005 `replaced` (one viewer at a time: a newer attach
   takes it over). 1001 is the server stopping, and 1011 its own failure. The server pings every

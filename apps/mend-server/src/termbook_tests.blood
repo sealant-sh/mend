@@ -90,12 +90,12 @@ test "the feeder's answer lets bytes flow, or ends the terminal for access, and 
     assert b.spend("s1", [9], [1, 2, 3], false, 2_000) is .Some(_)
     assert b.viewers().len() == 1
     assert b.orders() == [TermOrder { id: "aaaaaaaaaaaaaaaa", checked: false, end: .None }]
-    b.decided("aaaaaaaaaaaaaaaa", true)
+    let _ = b.decided("aaaaaaaaaaaaaaaa", true, 0)
     assert b.orders() == [TermOrder { id: "aaaaaaaaaaaaaaaa", checked: true, end: .None }]
-    b.decided("aaaaaaaaaaaaaaaa", false)
+    let _ = b.decided("aaaaaaaaaaaaaaaa", false, 0)
     assert b.orders() == [TermOrder { id: "aaaaaaaaaaaaaaaa", checked: true, end: .Some(.Access) }]
     // Ending for access is final: a later yes does not undo it.
-    b.decided("aaaaaaaaaaaaaaaa", true)
+    let _ = b.decided("aaaaaaaaaaaaaaaa", true, 0)
     assert b.orders()[0].end == .Some(.Access)
     assert b.of_session("s1").is_empty()
     b.closed("aaaaaaaaaaaaaaaa", 11_500, 10, 20, "access")
@@ -226,4 +226,73 @@ test "a node that dials before its viewer keeps its terminal, and its connection
     b.node_lost("aaaaaaaaaaaaaaaa", "the machine's connection for this terminal ended")
     assert b.spend("s1", [9], [1, 2, 3], false, 4_000) is .Some(_)
     assert b.orders()[0].refused == "the machine's connection for this terminal ended"
+}
+
+priv fn open_on_node(mut b: TermBook, id: str, session: str) {
+    let e = node_entry(id, session, [1], [2])
+    assert b.mint(e) is .Ok(())
+    assert b.spend(session, [1], [1, 2, 3], false, 2_000) is .Some(_)
+    assert b.spend_node(id, "n1", [2], 2_000)
+}
+
+test "a viewer that goes without closing detaches a node's terminal, which stays in the list and the limits, and a stand-in's ends" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 5_000, 3, 4)
+    assert b.counts("s1") == (1, 1)
+    assert b.take_ends().is_empty()
+    let l = b.of_session("s1")
+    assert l.len() == 1 && !l[0].attached
+    // Nothing for the relay to do for it, and its access is still checked.
+    assert b.orders().is_empty()
+    assert b.viewers().len() == 1
+    let c = TermBook {}
+    assert c.mint(entry("bbbbbbbbbbbbbbbb", "s1", [1], false)) is .Ok(())
+    assert c.spend("s1", [1], [1, 2, 3], false, 2_000) is .Some(_)
+    c.detached("bbbbbbbbbbbbbbbb", 5_000, 0, 0)
+    assert c.counts("s1") == (0, 0) && c.take_ends()[0].why == "closed"
+}
+
+test "every stop reaches the terminal's node, a detached one's end is recorded at once, and an attached one's viewer is told" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    open_on_node(mut b, "bbbbbbbbbbbbbbbb", "s1")
+    b.detached("bbbbbbbbbbbbbbbb", 5_000, 0, 0)
+    let stops = b.stop_session("s1", "stopped", 6_000)
+    assert stops.len() == 2 && stops[0].node == "n1" && stops[0].why == "stopped"
+    // The detached one is recorded now; the attached one waits for its viewer's close.
+    let ends = b.take_ends()
+    assert ends.len() == 1 && ends[0].terminal == "bbbbbbbbbbbbbbbb" && ends[0].why == "stopped"
+    assert b.orders()[0].end == .Some(.Stopped)
+    // A close of an attached one closes its viewer as a close, not as an ending.
+    let c = TermBook {}
+    open_on_node(mut c, "cccccccccccccccc", "s2")
+    assert c.stop("cccccccccccccccc", "closed", 6_000) is .Some(_)
+    assert c.orders()[0].closed && c.orders()[0].end is .None
+    // Access ended for a detached one: stopped on its node, and recorded.
+    let d = TermBook {}
+    open_on_node(mut d, "dddddddddddddddd", "s3")
+    d.detached("dddddddddddddddd", 5_000, 0, 0)
+    assert d.decided("dddddddddddddddd", false, 7_000) is .Some(_)
+    assert d.take_ends()[0].why == "access" && d.counts("s3") == (0, 0)
+}
+
+test "a node's word ends only its own terminals, and activity is an attached terminal typed in within the hour" {
+    let b = TermBook {}
+    open_on_node(mut b, "aaaaaaaaaaaaaaaa", "s1")
+    b.detached("aaaaaaaaaaaaaaaa", 5_000, 0, 0)
+    assert !b.ended_by("aaaaaaaaaaaaaaaa", "n2", "unattached", 9_000)
+    assert b.ended_by("aaaaaaaaaaaaaaaa", "n1", "unattached", 9_000)
+    assert b.take_ends()[0].why == "unattached" && !b.holds("aaaaaaaaaaaaaaaa")
+    let c = TermBook {}
+    open_on_node(mut c, "bbbbbbbbbbbbbbbb", "s2")
+    assert c.active_sessions(10_000).is_empty()
+    c.touched("bbbbbbbbbbbbbbbb", "2027-01-01T00:00:00Z", true, 10_000)
+    assert c.active_sessions(10_000 + 3_599_000) == ["s2"]
+    assert c.active_sessions(10_000 + 3_600_000).is_empty()
+}
+
+test "a viewer's end detaches only when it went without closing, or the server stops" {
+    assert detaches("closed") && detaches("gone") && detaches("server_stopping")
+    assert !detaches("exit") && !detaches("access") && !detaches("node_gone") && !detaches("protocol") && !detaches("refused")
 }

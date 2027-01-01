@@ -110,3 +110,62 @@ test "the stand-in answers only while no node is connected, and a real server sa
         assert got? == [409, 200, 503, 200]
     }
 }
+
+priv fn tm_signed(person: str, act: access.Action, subject: str) -> access.Grant needs { sql.Db } fails { sql.Error } {
+    let a = store.actor_of_person(person)? ?? fail sql.Error.NotFound
+    a.via = access.Via.Browser
+    store.ask(a, act, subject)?.ok() ?? fail sql.Error.NotFound
+}
+
+@tag("db")
+@tag("access")
+test "a terminal a machine still holds goes on only where its session runs, in that incarnation, and while whoever opened it owns the session" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("terminal adopt") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x41), "")?.id
+                let _ = store.create_invitation(tm_signed(ada, .Invite, "")?, .Member, 7, "", Vec.filled<u8>(32, 2))? ?? fail sql.Error.NotFound
+                let .Joined { person: carol, .. } = store.accept_invitation_new(Vec.filled<u8>(32, 2), "Carol", "carol", "$$scrypt$$test", .Some(Vec.filled<u8>(32, 3)), "laptop")? else { fail sql.Error.NotFound }
+                let p = store.create_project(store.grant_as(ada, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], true)? ?? fail sql.Error.NotFound
+                let sid = (store.create_session(store.grant_as(carol, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
+                let _ = store.move_session(sid, "", "n1", "")?
+                let _ = store.open_ask(sid, "n1", "turn", "first")?
+                let t = "0123456789abcdef"
+                assert store.terminal_opened(store.grant_as(carol, .OpenTerminal, sid)? ?? fail sql.Error.NotFound, sid, t, 24, 80)?
+                let mark = nodeproto.TermMark { session: sid.clone(), id: t.clone(), inc: 1 }
+                let answers: Vec<str> = []
+                let (keep, why, _) = terminal_may_go_on(mark, "n1", 1, "")?
+                answers.push(if keep is .Some(e) && e.detached && e.who.person == carol { "kept" } else { "lost: $why" })
+                // Another machine, or another incarnation: it runs elsewhere now.
+                let (_, w2, _) = terminal_may_go_on(mark, "n2", 1, "")?
+                answers.push(w2)
+                let later = nodeproto.TermMark { session: sid.clone(), id: t.clone(), inc: 2 }
+                let (_, w3, _) = terminal_may_go_on(later, "n1", 1, "")?
+                answers.push(w3)
+                // A terminal this server never opened: no one may have it.
+                let stranger = nodeproto.TermMark { session: sid.clone(), id: "fedcba9876543210", inc: 1 }
+                let (_, w4, _) = terminal_may_go_on(stranger, "n1", 1, "")?
+                answers.push(w4)
+                // Carol removed while the machine was away: hers may not go on.
+                let _ = store.remove_member(tm_signed(ada, .RemoveMember, carol)?)?
+                let (gone, w5, opener) = terminal_may_go_on(mark, "n1", 1, "")?
+                answers.push(if gone is .None && opener is .Some(o) && o.person == carol { w5 } else { "kept after removal" })
+                answers
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let a = got?
+        let _ = dbg(std.text.show(a))
+        assert a == ["kept", "moved", "moved", "access", "access"]
+    }
+}

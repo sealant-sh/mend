@@ -58,6 +58,14 @@ pub fn answer_terminals(meta: http.RequestMeta, req: http.Request) -> http.Outco
         .Err(_) => return not_found(),
     }
     if route == .ListTerminals { return json_reply(200, api.TerminalList { terminals: Hub.terminals_of(id) }) }
+    if route == .CloseTerminal {
+        // Any terminal of the session, attached or detached: its shell stops on its node.
+        let terminal = req.param(1) ?? ""
+        let mine = Hub.terminals_of(id).any({ t => t.terminal == terminal })
+        if !api.is_terminal_id(terminal) || !mine || !Hub.stop_terminal(terminal, "closed", now_ms()) { return error_reply(404, "no_terminal", "the session has no such terminal open") }
+        std.Log.log(.Info, "server.terminal", "a terminal was closed by its owner", [.Str(telemetry.SESSION_ID, id), .Str(telemetry.TERMINAL_ID, terminal)])
+        return json_reply(200, api.Done { result: "closed" })
+    }
     let draft = match move read_body<api.TerminalDraft>(req) {
         .Ok(d) => d,
         .Err(refusal) => return refusal,
@@ -159,7 +167,7 @@ pub fn terminal_upgrade(meta: http.RequestMeta, req: http.Request) -> http.Outco
 /// Decides again, for each connected terminal, that its viewer may still have it: one read for
 /// each credential and each session however many terminals share them, as `recheck_streams` reads
 /// the streams', on the feeder. Returns how many it ended.
-pub fn recheck_terminals() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
+pub fn recheck_terminals() -> u64 needs { sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
     let vs = Hub.terminal_viewers()
     if vs.is_empty() { return 0 }
     let actors: Map<str, Option<access.Actor>> = Map.new()
@@ -170,7 +178,7 @@ pub fn recheck_terminals() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
         if !actors.contains(key) { actors.insert(key.clone(), store.actor_for_credential(who)?) }
         let now = actors.lookup(key) ?? .None
         let .Some(a) = now else {
-            Hub.terminal_decided(id, false)
+            Hub.terminal_decided(id, false, now_ms())
             ended += 1
             continue
         }
@@ -178,7 +186,7 @@ pub fn recheck_terminals() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
         if !targets.contains(tk) { targets.insert(tk.clone(), store.target_of(a, access.Action.OpenTerminal, session)?) }
         let t = targets.lookup(tk) ?? access.Target.Server
         let allowed = access.decide(a, access.Action.OpenTerminal, t) == access.Verdict.Allow
-        Hub.terminal_decided(id, allowed)
+        Hub.terminal_decided(id, allowed, now_ms())
         if !allowed { ended += 1 }
     }
     ended

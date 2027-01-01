@@ -23,6 +23,7 @@ mend.server.a node sends where its server says only as it can, and the operator'
 mend.server.a node that dials before its viewer keeps its terminal, and its connection lost first is said to the viewer
 mend.server.a node's refusal reaches the viewer, only from its own node and only before it dialed, and a node that never dials refuses it
 mend.server.a node's ticket opens its terminal's connection once, for the node the terminal was asked of
+mend.server.a node's word ends only its own terminals, and activity is an attached terminal typed in within the hour
 mend.server.a part of an export's bundle is written only whole, within the bound, and with room left on the disk
 mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
 mend.server.a policy's hosts are checked as the proxy checks them, and kept normalized
@@ -53,7 +54,9 @@ mend.server.a ticket opens its terminal once, for its session and its credential
 mend.server.a turn says at most its bound and then that more was refused, and the next turn says what is new again
 mend.server.a value is a person's own login only by the login's secret values, never by its endpoint or what else it holds
 mend.server.a viewer attaches again only to a connected terminal of the same session and incarnation, and a new ticket replaces its viewer
+mend.server.a viewer that goes without closing detaches a node's terminal, which stays in the list and the limits, and a stand-in's ends
 mend.server.a viewer the relay never took ends its terminal within the time it has, and an attach that never arrived leaves the viewer there
+mend.server.a viewer's end detaches only when it went without closing, or the server stops
 mend.server.a viewer's frame the protocol does not allow closes it with the right code
 mend.server.a viewer's frames: bytes, a resize, a ping, and a partial frame left for later
 mend.server.a wait is said in seconds, then in minutes
@@ -81,6 +84,7 @@ mend.server.every code the server's sources send is one of its words
 mend.server.every kind of slot the hub counts has its bound, in the same order, and nothing else
 mend.server.every route asks what the walk's own table says it asks
 mend.server.every route the front serves has an id of its own: the API's, the node's, the captures' and the machines'
+mend.server.every stop reaches the terminal's node, a detached one's end is recorded at once, and an attached one's viewer is told
 mend.server.everything a push sends is searched: a key committed and removed, a PEM, a binary file, a login, and the names
 mend.server.git cut short at the bound is a cut list; output git does not write is refused
 mend.server.git's list of a real change past a small bound comes back as 413, not as no files

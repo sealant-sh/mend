@@ -6,6 +6,10 @@ pub fn words() -> Vec<str> {
     [
         // Terminals (terminal.blood): the target, and why one ended or was refused.
         "node.terminal",
+        "unattached",
+        "stopped",
+        "lost",
+        "idle",
         "refused",
         "exit",
         "closed",

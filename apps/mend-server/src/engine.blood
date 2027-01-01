@@ -372,6 +372,7 @@ priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, p
             // It runs elsewhere now: nothing of this log is applied again, and the node pauses it.
             tell(mut e, i, .Ack { session: m.session.clone(), upto: m.last })
             tell(mut e, i, .Moved { session: m.session.clone() })
+            Hub.stop_session_terminals(m.session, "moved", now_ms())
             continue
         }
         // A session the server does not have is acknowledged as it is, so the node stops sending it.
@@ -446,13 +447,15 @@ priv fn ensure_login(mut e: Engine, i: u64, session_id: str, owner: str, agent: 
 /// them before it is saved and removed. Whether it is drained is read from the stop's own row (the
 /// engine's copy of the machines is up to a second old, and a drain made since would otherwise send
 /// the stop first and the withdrawal after it, at a workspace already saved), or the copy.
-priv fn stop_on(mut e: Engine, i: u64, a: store.AskRow, target: str, inc: u64, wask: u64) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn stop_on(mut e: Engine, i: u64, a: store.AskRow, target: str, inc: u64, wask: u64) needs { std.Log, sql.Db, std.sys.Clock, Hub } fails { sql.Error } {
     if a.drained || machine_drained(e, target) {
         let agent = store.session_agent(a.session_id)? ?? "codex"
         withdraw_login(mut e, i, a.session_id, agent, "the machine it ran on is drained: the session goes on on another machine")?
         withdraw_git(mut e, i, a.session_id)?
     }
     tell(mut e, i, .Stop { session: a.session_id.clone(), ask: a.ask.to_u64(), inc, wask })
+    // Its terminals end with it, detached ones too: the node stops each before its freeze.
+    Hub.stop_session_terminals(a.session_id, "stopped", now_ms())
     e.links[i].stops.insert(a.session_id.clone(), a.ask)
 }
 
@@ -506,6 +509,7 @@ priv fn on_entries(mut e: Engine, i: u64, session_id: str, entries: Vec<nodeprot
     if a.elsewhere {
         tell(mut e, i, .Ack { session: session_id.clone(), upto: last })
         tell(mut e, i, .Moved { session: session_id.clone() })
+        Hub.stop_session_terminals(session_id, "moved", now_ms())
         return
     }
     if a.gap { fail Broke { why: "its log for session $session_id skipped from ${a.upto}" } }
@@ -562,9 +566,10 @@ priv fn on_know(mut e: Engine, i: u64, turn: str, known: bool) needs { sql.Db, H
 priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error, Broke } {
     if m.problem() is .Some(why) { fail Broke { why: "a message with a bad $why" } }
     match m {
-        .Hello { node, sessions, program, platform, slots, sentry, .. } => {
+        .Hello { node, sessions, program, platform, slots, sentry, terminals, .. } => {
             if e.links[i].hello { fail Broke { why: "a second hello" } }
             on_hello(mut e, i, node, sessions, program, platform, slots, sentry)?
+            adopt_terminals(mut e, i, terminals)?
         },
         .Room { memory_mib, disk_mib } => {
             if !e.links[i].hello { fail Broke { why: "its room before its hello" } }
@@ -606,6 +611,12 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
             let node = e.links[i].node.clone()
             if Hub.terminal_refused(id, node, why) {
                 std.Log.log(.Info, "server.terminal", "a machine could not open a terminal: $why", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.NODE_ID, node), .Str(telemetry.REASON, "refused")])
+            }
+        },
+        .TerminalEnded { session, id, why } => {
+            let node = e.links[i].node.clone()
+            if Hub.terminal_ended(id, node, why, now_ms()) {
+                std.Log.log(.Info, "server.terminal", "a machine ended a terminal nobody was attached to", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.REASON, why)])
             }
         },
         .Beat => {},
@@ -1185,6 +1196,11 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
         // channel now is refused at once.
         let asks = Hub.take_terminal_asks()
         if !asks.is_empty() { provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { tell_terminals(mut e, asks) } }
+        // Stops for terminals' shells, each to its node. One whose node has no channel now is
+        // decided again at its next hello, which names every shell it holds.
+        for t in Hub.take_terminal_stops() {
+            if link_of(e, t.node) is .Some(i) { tell(mut e, i, .TerminalStop { session: t.session.clone(), id: t.id.clone(), why: t.why.clone() }) }
+        }
         // Each change of where error reports go reaches every node at once, and the operator's
         // page lists the nodes that would send nothing.
         let reports = Hub.reports()
@@ -1412,5 +1428,48 @@ priv fn tell_terminals(mut e: Engine, asks: Vec<(str, nodeproto.ToNode)>) needs 
             continue
         }
         tell(mut e, i, m)
+    }
+}
+
+/// Whether terminal `m`, which node `node` says it holds, may go on: the session still runs
+/// there, in that incarnation, and whoever opened the terminal (the server's own `terminal.opened`
+/// row, never the node's word) still owns the session. The terminal to keep, detached, or why not
+/// (`moved` or `access`), with who opened it when the server knows.
+pub fn terminal_may_go_on(m: nodeproto.TermMark, node: str, now: u64, wall: str) -> (Option<TermEntry>, str, Option<store.TermOpener>) needs { sql.Db } fails { sql.Error } {
+    let place = store.terminal_place_now(m.session)?
+    let here = place is .Some(p) && p.node == node && p.inc.to_u64() == m.inc
+    let opener = store.terminal_opener(m.id)?
+    let who: Option<access.Actor> = match opener {
+        .Some(o) if o.session == m.session && !o.person.is_empty() => store.actor_in(o.person, o.org)?,
+        _ => .None,
+    }
+    let allowed = match who {
+        .Some(a) => access.decide(a, access.Action.OpenTerminal, store.target_of(a, access.Action.OpenTerminal, m.session)?) == access.Verdict.Allow,
+        .None => false,
+    }
+    if !here { return (.None, "moved", opener) }
+    if !allowed { return (.None, "access", opener) }
+    let .Some(a) = who else { return (.None, "access", opener) }
+    let inc = match place { .Some(p) => p.inc, .None => 0 }
+    (.Some(TermEntry { id: m.id.clone(), session: m.session.clone(), who: a.clone(), cred: [], browser: false, node: node.clone(), inc, opened_ms: now, opened_at: wall.clone(), detached: true }), "", opener)
+}
+
+/// The terminals a node still holds, in its hello, decided again (`terminal_may_go_on`): each
+/// that may go on is kept, detached, in its places; any other is stopped on the node, and its
+/// end recorded.
+priv fn adopt_terminals(mut e: Engine, i: u64, marks: Vec<nodeproto.TermMark>) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
+    let node = e.links[i].node.clone()
+    for m in marks {
+        if Hub.terminal_holds(m.id) { continue }
+        let (keep, why, opener) = terminal_may_go_on(m, node, now_ms(), wall_text())?
+        if keep is .Some(entry) {
+            if Hub.adopt_terminal(entry) { std.Log.log(.Info, "server.terminal", "a machine's terminal was kept, detached, after the server started again", [.Str(telemetry.SESSION_ID, m.session), .Str(telemetry.TERMINAL_ID, m.id), .Str(telemetry.NODE_ID, node)]) }
+            continue
+        }
+        tell(mut e, i, .TerminalStop { session: m.session.clone(), id: m.id.clone(), why: why.clone() })
+        if opener is .Some(o) && !o.person.is_empty() {
+            store.terminals_closed([store.TermEnd { terminal: m.id.clone(), session: m.session.clone(), person: o.person.clone(), org: o.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: why.clone() }])?
+        }
+        std.Log.log(.Info, "server.terminal", "a machine's terminal may not go on: stopped", [.Str(telemetry.SESSION_ID, m.session), .Str(telemetry.TERMINAL_ID, m.id), .Str(telemetry.REASON, why)])
     }
 }

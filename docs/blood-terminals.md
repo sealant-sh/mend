@@ -23,6 +23,10 @@ skill: what is quoted here is what each state must say, not its wording.
   shows the recent screen (below). After them the node stops it (HUP, then KILL after 5 s), and
   everything the shell started goes with it, a job run with nohup too. A shell that exits by
   itself (`exit`, Ctrl-D) leaves its background jobs running, as a terminal's shell does.
+  Closing the terminal on purpose (its close button; `exit` or Ctrl-D in it) ends the shell at
+  once: the console and `mend shell` send a close frame of 1000 for that, and any other close
+  detaches. A detached terminal counts toward the 4 until it ends, so the list shows it, with a
+  way to close it (`POST /sessions/{id}/terminals/{terminal}/close`).
 - **The workspace stopped or moved** ends every terminal of the session; the tab says why.
 - **The phone:** the same terminal at the phone's width, with a row of the keys a phone lacks
   (Esc, Tab, Ctrl, arrows); usable for a short command.
@@ -207,18 +211,31 @@ grew 37 MiB. With a terminal open and idle, the server's CPU was the same 0.4 % 
 
 | What | What happens |
 | :--- | :--- |
-| Nobody attached for 10 minutes | the node stops it, from the guest's list of `term-` processes: so it holds with the server and the node both started again |
+| Its owner closes it | a close frame of 1000 from its viewer, or `POST /sessions/{id}/terminals/{terminal}/close` for one attached or detached: the server stops its shell on its node (`ToNode.TerminalStop`) and records it closed |
+| Its viewer goes without closing it | a page closing (1001), a connection lost, or any close but 1000 only detaches it: its shell runs on, it stays in the list and counts toward the session's 4 |
+| Nobody attached for 10 minutes | the node's sweep stops it, from the terminal's record on the node's disk, and says so (`ToServer.TerminalEnded`): so it holds with the server and the node both started again. Time the machine slept or the node was down gives a fresh 10 minutes rather than counting |
 | No key typed for 12 hours | stopped, attached or not, and the tab says so |
 | The session stopped, or a final save | every terminal of the session is stopped before the save freezes the workspace |
 | The session moved | its terminals end with the old workspace's agent |
-| The node started again | the shell keeps running (the guest owns it); the viewer reattaches when the node dials again |
+| The node started again | the shell keeps running (the guest owns it); the node names it in its hello (`Hello.terminals`), and the server keeps it. A shell no record names, a node before it left, is stopped by the node's first sweep |
 | The server stopped | each viewer closes with 1001; once the relay and the feeder have both stopped, `terminal.closed` is written for each as `server_stopping`, and for each unused ticket as never connected |
 | The server died | nothing is written as it dies: the next server to hold the engine lease writes `terminal.closed` as `server_lost` for each terminal opened in the last two days that has none |
-| The server started again | the WebSocket drops; the page reconnects and reattaches by the terminal's id (piece 3: until then a terminal ends with its viewer) |
-| The owner removed, disabled, or their key revoked | checked each second, as event streams are (`recheck_streams`): closed, and the shell stopped |
+| The server started again | the WebSocket drops; the node names its terminals in its hello, and the server decides again for each: the session still runs there, in that incarnation, and whoever opened it (the server's own `terminal.opened` row, never the node's word) still owns it. It keeps those, detached, and stops the rest. A terminal it finds open in its audit and no node names within 15 minutes is recorded `server_lost` |
+| The owner removed, disabled, or their key revoked | checked each second, as event streams are (`recheck_streams`), for detached terminals too: closed, and the shell stopped on its node; a node away meanwhile is told at its hello |
 
 **Activity:** only an attached terminal with a key typed in the last hour touches the session's
-`active_at`, so a forgotten `top` does not keep a session from its idle stop.
+`active_at` (the feeder, once a minute), so a forgotten `top` does not keep a session from its
+idle stop.
+
+**On the node.** Each terminal has a record on the node's disk, written before its shell starts
+(no ticket, no variable; "last typed" at most once a minute). The sweep runs at the node's start,
+over every running workspace's list of processes, and every 30 s after, over the records only. It
+never starts, thaws or wakes a workspace: a guest that does not answer at once, a fenced one or a
+frozen one is left alone. Limits count shells, detached ones among them, on the node (16) and on
+the server (4 for a session), across either side starting again. A final save stops the session's
+terminals just before its freeze, in a function of its own. What is typed goes to the guest a
+piece at a time, in order, without waiting on the shell: a piece refused for want of room goes
+again before the next, and while a megabyte waits the server's connection is read no more.
 
 ## Is it saved?
 
@@ -263,9 +280,19 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
    exit's status, and the shells gone afterwards; the node tickets and refusals in the book; the
    shell's environment on the node. The policy refusing a host is not tested here: changing a
    policy needs a signed-in owner, and the shell's proxy is what the agent's is.
-3. **Lifecycle:** detach and reattach with the journal's last 256 KiB, each row of the table, the
-   limits, the audit rows, activity. Tests: each row, the slow viewer, a reattach of another
-   session's id refused. Two things it must cover that piece 2 leaves:
+3. **Lifecycle**, in two:
+   - **3a, the lifecycle on the node and every stop** (nodeproto 24): the node's records and
+     sweep, detaching, the stops (`TerminalStop`, `TerminalEnded`, `TermOut.Ended`), the hello's
+     terminals decided again, the close route and close code 1000, the limits counting shells,
+     the final save's stop, activity, input held in order, the guest connected before the server
+     is dialed.
+   - **3b, reattach with replay** (the next number): the `POST`'s `attach` dials the node again
+     for a running shell, which attaches from near the guest's journal's end, cut at a line's
+     start; `replay`, then `live`, so the console drops what the old output asks of the
+     terminal; reattach after the server and after the node start again.
+
+   Tests: each row, the slow viewer, a reattach of another session's id refused. Two things it
+   must cover that piece 2 leaves:
    - A node that dies leaves its `term-` shells running in their guests with nobody attached:
      the node's sweep of the guest's list of processes, which the table's first row needs anyway,
      must stop them when it starts again.
