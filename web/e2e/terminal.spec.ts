@@ -35,6 +35,59 @@ const typeIn = async (page: Page, text: string) => {
   await page.keyboard.type(text);
 };
 
+/**
+ * Every frame each page's terminal sockets sent and received, from each test's start, and where
+ * the test last saw the screen as it waited for it: a miss reports what came after that.
+ */
+interface Line {
+  readonly at: number;
+  readonly way: "sent" | "received" | "closed";
+  readonly what: string;
+}
+const lines = new WeakMap<Page, { readonly all: Line[]; mark: number }>();
+const recorded = (page: Page) => {
+  const had = lines.get(page);
+  if (had !== undefined) return had;
+  const r = { all: [] as Line[], mark: 0 };
+  lines.set(page, r);
+  const as = (p: string | Buffer) => (typeof p === "string" ? p : p.toString("utf8")).slice(0, 300);
+  page.on("websocket", (ws) => {
+    if (!ws.url().endsWith("/terminal")) return;
+    ws.on("framesent", (f) => r.all.push({ at: Date.now(), way: "sent", what: as(f.payload) }));
+    ws.on("framereceived", (f) => r.all.push({ at: Date.now(), way: "received", what: as(f.payload) }));
+    ws.on("close", () => r.all.push({ at: Date.now(), way: "closed", what: "" }));
+  });
+  return r;
+};
+test.beforeEach(({ page }) => {
+  recorded(page);
+});
+
+/**
+ * `text` shown on the terminal's screen, as typed keys echo. If it never is, the failure says
+ * which side lost it: the page's and the frame's active element and focus, and every frame the
+ * socket sent and received since the test last saw the screen.
+ */
+const echoed = async (page: Page, text: string | RegExp, options: { readonly timeout?: number } = {}) => {
+  const r = recorded(page);
+  const rows = shownFrame(page).locator(".xterm-rows");
+  try {
+    await expect(rows).toContainText(text, options);
+    r.mark = r.all.length;
+  } catch (e) {
+    const outer = await page.evaluate(() => ({ active: `${document.activeElement?.tagName.toLowerCase()}.${(document.activeElement as HTMLElement | null)?.className ?? ""}`.slice(0, 120), focus: document.hasFocus() })).catch((x: unknown) => String(x));
+    const inner = await shownFrame(page)
+      .locator("body")
+      .evaluate(() => ({ active: `${document.activeElement?.tagName.toLowerCase()}.${(document.activeElement as HTMLElement | null)?.className ?? ""}`.slice(0, 120), focus: document.hasFocus() }))
+      .catch((x: unknown) => String(x));
+    const since = r.all.slice(r.mark);
+    const t0 = since[0]?.at ?? Date.now();
+    const said = [`waited for ${JSON.stringify(String(text))} on the terminal's screen`, `page: ${JSON.stringify(outer)}`, `frame: ${JSON.stringify(inner)}`, `the socket since the screen was last seen (${since.length}):`, ...since.map((l) => `  +${l.at - t0} ms ${l.way} ${JSON.stringify(l.what)}`)].join("\n");
+    await test.info().attach("terminal-line", { body: said, contentType: "text/plain" });
+    throw new Error(said, { cause: e });
+  }
+};
+
 /** What the console sends on the terminal's socket, each frame as text. */
 const sent = (page: Page): string[] => {
   const out: string[] = [];
@@ -92,7 +145,7 @@ const openOne = async (page: Page, server: Server, sid: string) => {
   await page.goto(`${server.url}/s/${sid}`);
   await page.getByRole("tab", { name: "Terminal" }).click();
   await page.getByRole("button", { name: "Open a terminal" }).click();
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("size", { timeout: 15_000 });
+  await echoed(page, "size", { timeout: 15_000 });
 };
 
 test("only the session's owner is offered a terminal, and it opens in words that say what to know", async ({ page, server, ada }) => {
@@ -120,7 +173,7 @@ test("a terminal takes what is typed, says its size, and a phone's Ctrl+C reache
   await signIn(page, server, ada);
   await openOne(page, server, sid);
   await typeIn(page, "echo hi\r");
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("echo hi");
+  await echoed(page, "echo hi");
   expect(frames.join("")).toContain("echo hi\r");
   // A narrower window: the frame's new size goes as the protocol's resize.
   await page.setViewportSize({ width: 390, height: 844 });
@@ -145,7 +198,7 @@ test("a shell's end is said in words, with its status; its last screen stays, an
   await expect(page.getByRole("tabpanel").getByText("The shell exited with status 3.", { exact: true })).toBeVisible();
   await expect(page.getByRole("list", { name: "Terminals" }).getByRole("button", { name: /Terminal 1.*ended/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "Close Terminal 1" })).toBeVisible();
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText(":end exit 3");
+  await echoed(page, ":end exit 3");
   await page.getByRole("button", { name: "Open a new terminal" }).click();
   await expect(page.getByRole("list", { name: "Terminals" }).getByRole("button", { name: /^Terminal 2/ })).toHaveAttribute("aria-current", "true");
   await expectAccessible(page);
@@ -192,7 +245,7 @@ test("a copy goes to the clipboard through the console, just after the person's 
   await signIn(page, server, ada);
   await openOne(page, server, sid);
   await typeIn(page, "copy me\r");
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("copy me");
+  await echoed(page, "copy me");
   // Select a word with the mouse (a double-click), then copy with the terminal's own keys.
   const row = shownFrame(page).locator(".xterm-rows > div", { hasText: "copy me" }).last();
   const box = await row.boundingBox();
@@ -265,14 +318,14 @@ test("a terminal runs on while another tab of the session is looked at, its scre
   await signIn(page, server, ada);
   await openOne(page, server, sid);
   await typeIn(page, "started\r");
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("started");
+  await echoed(page, "started");
   await page.getByRole("tab", { name: /^Change/ }).click();
   await expect(page.locator("iframe[title^=Terminal]")).toBeHidden();
   await page.getByRole("tab", { name: "Conversation" }).click();
   await page.getByRole("tab", { name: "Terminal" }).click();
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("started");
+  await echoed(page, "started");
   await typeIn(page, "still here\r");
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("still here");
+  await echoed(page, "still here");
   expect(r.sockets).toHaveLength(1);
   expect(r.closes).toEqual([]);
 });
@@ -285,7 +338,7 @@ test("a terminal's × ends its shell with 1000; leaving the session leaves it ru
   await page.getByRole("button", { name: "End Terminal 1" }).click();
   await expect.poll(() => r.closes).toEqual([1000]);
   await page.getByRole("button", { name: "Open a terminal" }).click();
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("size");
+  await echoed(page, "size");
   await page.getByRole("link", { name: "Home" }).click();
   await expect.poll(() => r.closes).toEqual([1000, 4100]);
 });
@@ -345,7 +398,7 @@ test("a socket that closes before it opens is tried once more, and the terminal 
   await openOne(page, server, sid);
   expect(r.sockets).toHaveLength(2);
   await typeIn(page, "after the retry\r");
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("after the retry");
+  await echoed(page, "after the retry");
   expect(frames.join("")).toContain("after the retry\r");
 });
 
@@ -362,7 +415,7 @@ test("the terminal's answers to old questions in a replay aren't sent, and a key
   ws.send(JSON.stringify({ t: "replay", bytes: 20 }));
   ws.send(Buffer.from("old prompt $ \u001b[6n\u001b[c"));
   ws.send(JSON.stringify({ t: "live" }));
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("old prompt $");
+  await echoed(page, "old prompt $");
   await typeIn(page, "z");
   await expect.poll(() => frames.slice(before).join("")).toContain("z");
   // No answer went: a cursor report (ESC [ r ; c R) or the terminal's attributes (ESC [ ? … c).
@@ -383,7 +436,7 @@ test("a phone's arrows follow the program: ESC [ at the prompt, ESC O once it as
   await page.keyboard.press("Escape");
   await page.keyboard.type("[?1h mode on\r");
   // Drawn after the mode's sequence in the echo: the terminal has read it.
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("mode on");
+  await echoed(page, "mode on");
   await page.getByRole("button", { name: "↑ up" }).click();
   await expect.poll(() => frames.includes("\u001bOA")).toBe(true);
 });
@@ -398,7 +451,7 @@ test("a paste over 64 KiB goes whole, its bracketed paste's end too", async ({ p
   await page.keyboard.press("Escape");
   await page.keyboard.type("[?2004h paste on\r");
   // Drawn after the mode's sequence in the echo: the terminal has read it.
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("paste on");
+  await echoed(page, "paste on");
   const text = `${"a".repeat(70_000)}😀${"b".repeat(30_000)}`;
   const before = frames.length;
   await shownFrame(page)
@@ -490,7 +543,7 @@ test("a terminal running without a window is closed from the list: its shell sto
   expect(closed).toEqual([`/sessions/${sid}/terminals/${left}/close`]);
   // The terminal here runs on.
   await typeIn(page, "still here\r");
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("still here");
+  await echoed(page, "still here");
 });
 
 /**
@@ -545,10 +598,10 @@ test("a line that drops comes back by itself: said, the last screen kept, the re
   await signIn(page, server, ada);
   await openOne(page, server, sid);
   await typeIn(page, "before the drop\r");
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("before the drop");
+  await echoed(page, "before the drop");
   await dropLine(line.sockets[0], line.ups[0]);
   await expect.poll(() => asked.length).toBe(1);
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("the screen as it is now");
+  await echoed(page, "the screen as it is now");
   await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("list", { name: "Terminals" }).getByRole("button", { name: /^Terminal 1/ })).not.toContainText("ended");
   await typeIn(page, "z");
@@ -566,7 +619,7 @@ test("a server gone a while: the console tries again after growing waits, and co
   await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toBeVisible();
   await expect(page.locator("iframe[title^=Terminal]:visible")).toHaveClass(/opacity-70/);
   await expect.poll(() => asked.length, { timeout: 30_000 }).toBe(3);
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("back again");
+  await echoed(page, "back again");
   await expect(page.getByText("Connection lost. Reconnecting…", { exact: true })).toHaveCount(0);
 });
 
@@ -644,7 +697,7 @@ test("a hidden page tries nothing while hidden, and tries at once when shown", a
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await expect.poll(() => asked.length).toBe(1);
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("shown again");
+  await echoed(page, "shown again");
 });
 
 /**
@@ -708,7 +761,7 @@ test("a line that stood its few seconds and drops again is tried at once, as a n
   await openOne(page, server, sid);
   await dropLine(line.sockets[0], line.ups[0]);
   await expect.poll(() => asked.length).toBe(1);
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("steady $");
+  await echoed(page, "steady $");
   // Up past its few seconds: forgotten, so its next drop is a first one.
   await page.clock.runFor(5_500);
   await dropLine(line.sockets[1]);
@@ -745,7 +798,7 @@ test("the terminal's rows stay whole in its frame through widths, phone and keyb
     // The stand-in answers the resize first ("size R C"): typed after it, the line comes back whole.
     await expect.poll(async () => ((await shownFrame(page).locator(".xterm-rows").textContent()) ?? "").split("size ").length).toBeGreaterThan(sizes);
     await typeIn(page, `echo at ${w} wide\r`);
-    await expect(shownFrame(page).locator(".xterm-rows")).toContainText(`echo at ${w} wide`);
+    await echoed(page, `echo at ${w} wide`);
     const at = await rowsPlace(page);
     // The frame's own padding (8 px) before the first column; the last column inside the frame.
     expect(at.left, `${w}×${h}: the first column at ${at.left}`).toBeGreaterThanOrEqual(8);
@@ -762,7 +815,7 @@ test("narrowed with the cursor far right, a focus before xterm draws again shift
   await shownFrame(page).locator(".xterm-helper-textarea").focus();
   await page.keyboard.press("Enter");
   await page.keyboard.type(`agent@s-${"f".repeat(32)}:/workspace/repo$ `);
-  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("workspace/repo$");
+  await echoed(page, "workspace/repo$");
   await page.setViewportSize({ width: 390, height: 844 });
   // Before xterm draws again its textarea is still where the wide screen's cursor was, past the
   // narrowed frame's edge. Focused there, the browser scrolls what holds it to bring it into view,
