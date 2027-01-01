@@ -271,6 +271,9 @@ priv fn forget(mut g: Guest, i: u64) needs { Sys } {
     let key = g.procs[i].key
     for c in mut g.clients { c.atts.retain { a => a.key != key } }
     let p = g.procs.remove(i) ?? return
+    // A shell on a terminal that a stop hung up ends at once, and is forgotten before its grace is
+    // out: the KILL still due goes to its session now, or a job it started with nohup runs on.
+    if p.pty && p.kill_at is .Some(_) { let _ = Sys.kill_session(p.pid, SIGKILL) }
     if p.cur_fd >= 0 { let _ = Sys.close(p.cur_fd) }
     if p.prev_fd >= 0 { let _ = Sys.close(p.prev_fd) }
     let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, p.journal.cur.gen)).view_of())
@@ -489,7 +492,9 @@ priv fn tick(mut g: Guest, now: u64) needs { Sys } {
     let ep = g.ep
     for p in mut g.procs {
         if p.kill_at is .Some(at) && now >= at {
-            let _ = Sys.kill_group(p.pid, SIGKILL)
+            // A shell on a terminal: its jobs run in groups of their own, and a program started
+            // with nohup outlives the HUP, so the KILL goes to its whole session.
+            let _ = if p.pty { Sys.kill_session(p.pid, SIGKILL) } else { Sys.kill_group(p.pid, SIGKILL) }
             p.kill_at = .None
         }
         let .Some(exit) = p.exit else { continue }
@@ -554,7 +559,15 @@ priv fn timeout(g: Guest, now: u64) -> i32 {
     if due <= now { 0 } else { (due - now).to_i32() }
 }
 
+/// TERM to the process's group, and KILL after `grace_ms`. A process on a terminal is hung up
+/// first, as a terminal that closes does: HUP to the group in its foreground and to its own, since
+/// an interactive shell ignores TERM.
 priv fn stop(mut p: Proc, now: u64, grace_ms: u64) needs { Sys } {
+    if p.pty {
+        let fg = if p.out_fd >= 0 { Sys.foreground(p.out_fd) } else { -1 }
+        if fg > 1 && fg != p.pid { let _ = Sys.kill_group(fg, SIGHUP) }
+        let _ = Sys.kill_group(p.pid, SIGHUP)
+    }
     let _ = Sys.kill_group(p.pid, SIGTERM)
     p.stopping = true
     p.kill_at = .Some(now + grace_ms)

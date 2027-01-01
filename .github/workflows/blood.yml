@@ -103,7 +103,8 @@ jobs:
         env:
           MEND_CLI_BIN: ${{ github.workspace }}/out/mend
         run: python3 -I tooling/gates/gates.py run cli-bin
-      # The guest daemon on its socket: pipes, a terminal, reconnects, orphans, group stops.
+      # The guest daemon on its socket: pipes, a terminal, reconnects, orphans, group stops, a
+      # terminal's stop.
       - name: Run the guest daemon end to end
         run: |
           blood --frozen build guest.main -o out/mend-guest

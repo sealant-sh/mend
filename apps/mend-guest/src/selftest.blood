@@ -252,6 +252,50 @@ priv fn check_stop(mut c: Conn) needs { Sys } fails { Broke } {
     if !group_gone(stubborn, 2_000) { fail broke("stubborn: its sleep outlived the kill") }
 }
 
+/// `Stop` of a process on a terminal hangs it up first, as a terminal that closes does: a shell
+/// that ignores TERM, as an interactive one does, ends at once, not after its grace; and a job in
+/// a group of its own started with nohup, which outlives the HUP, ends with the KILL after it, or
+/// when its shell, ended at the HUP, is forgotten before then.
+priv fn check_stop_pty(mut c: Conn) needs { Sys } fails { Broke } {
+    let io: guestproto.Io = .Pty { size: guestproto.Size { rows: 24, cols: 80 } }
+    let _ = begin(mut c, spec("hup", sh(r"trap '' TERM; echo ready; sleep 100 & wait"), io, .Current))?
+    let h = attach(mut c, "hup", 0)?
+    read_until(mut c, mut h, "hup", .Some("ready"), 5_000)?
+    let asked = now()
+    expect_done(c.call(.Stop { name: "hup", grace_ms: 5_000 })?, "stop")?
+    read_until(mut c, mut h, "hup", .None, 5_000)?
+    let took = now() - asked
+    expect_exit(h, "hup", .Signal { signal: 1, core: false })?
+    if took >= 2_000 { fail broke("hup: ended after $took ms, its grace waited out") }
+
+    let _ = begin(mut c, spec("nohup", sh(r"trap '' TERM HUP; set -m; nohup sleep 100 >/dev/null 2>&1 & echo job=$! end; wait"), io, .Current))?
+    let n = attach(mut c, "nohup", 0)?
+    read_until(mut c, mut n, "nohup", .Some(" end"), 5_000)?
+    let out = text(n.out)
+    let after = out.split("job=")
+    let pid = if after.len() < 2 { 0 } else { std.num.parse_u64(after[1].split(" end")[0].trim()) ?? 0 }
+    if pid <= 1 { fail broke("nohup: no job's pid in ${std.text.show(out)}") }
+    expect_done(c.call(.Stop { name: "nohup", grace_ms: 400 })?, "stop")?
+    read_until(mut c, mut n, "nohup", .None, 5_000)?
+    expect_exit(n, "nohup", .Signal { signal: 9, core: false })?
+    if !group_gone(pid.to_u32(), 2_000) { fail broke("nohup: its job $pid outlived the stop") }
+
+    // The ordinary case: the shell ends at the HUP, and is forgotten at once, long before its
+    // grace; its nohup'd job ends then too.
+    let _ = begin(mut c, spec("hupped", sh(r"trap '' TERM; set -m; nohup sleep 100 >/dev/null 2>&1 & echo job=$! end; wait"), io, .Current))?
+    let u = attach(mut c, "hupped", 0)?
+    read_until(mut c, mut u, "hupped", .Some(" end"), 5_000)?
+    let uout = text(u.out)
+    let uafter = uout.split("job=")
+    let upid = if uafter.len() < 2 { 0 } else { std.num.parse_u64(uafter[1].split(" end")[0].trim()) ?? 0 }
+    if upid <= 1 { fail broke("hupped: no job's pid in ${std.text.show(uout)}") }
+    expect_done(c.call(.Stop { name: "hupped", grace_ms: 30_000 })?, "stop")?
+    read_until(mut c, mut u, "hupped", .None, 5_000)?
+    expect_exit(u, "hupped", .Signal { signal: 1, core: false })?
+    expect_done(c.call(.Remove { name: "hupped" })?, "remove")?
+    if !group_gone(upid.to_u32(), 2_000) { fail broke("hupped: its job $upid outlived its shell's removal, with the KILL still due") }
+}
+
 /// One reader stops reading while a process writes far more than the journal holds. Another
 /// reader still gets everything up to the exit, the guest's memory stays small, and the stalled
 /// reader, when it reads again, is told what it missed and then gets the rest.
@@ -410,6 +454,7 @@ priv fn scenarios(socket: str) -> bool needs { Sys, std.sys.Stdio, std.sys.Fs } 
     ok = check(mut mark, "reconnect mid-output", try check_reconnect(socket, mut c)) && ok
     ok = check(mut mark, "orphan", try check_orphan(mut c)) && ok
     ok = check(mut mark, "group stop", try check_stop(mut c)) && ok
+    ok = check(mut mark, "terminal stop", try check_stop_pty(mut c)) && ok
     ok = check(mut mark, "stalled reader", try check_slow(socket, mut c, guest_pid)) && ok
     ok = check(mut mark, "errors", try check_errors(mut c)) && ok
     ok = check(mut mark, "files", try check_files(mut c)) && ok
