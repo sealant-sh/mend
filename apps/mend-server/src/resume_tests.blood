@@ -778,12 +778,16 @@ test "a machine back after another's restore failed, or while another restores, 
             let b_said = std.sys.Fs.read_text(b.log) ?? ""
             check(mut failures, !b_said.contains("took the worktree under epoch"), "node B never took the worktree")
             // Node B's workspace held nothing of the session's: it is no stale workspace, nor one
-            // kept waiting for its machine's word, and it goes as never held too.
+            // kept waiting for its machine's word, and it goes as never held too. Looked at once the
+            // remover has abandoned it: until its next look after the session went back, the row
+            // rightly waits for its machine's word.
+            let node_b_id = db_text(r, "SELECT node_id FROM workspaces WHERE session_id = '${s.sid}'::uuid AND node_id <> '$node_a_id' ORDER BY inc DESC LIMIT 1")
+            let abandoned_b = "SELECT coalesce((SELECT never_held::text FROM workspaces WHERE session_id = '${s.sid}'::uuid AND node_id = '$node_b_id' ORDER BY inc DESC LIMIT 1), '')"
+            check(mut failures, !node_b_id.is_empty() && wait_db_text(r, abandoned_b, "true", 180_000), "node B's second workspace is abandoned: '${db_text(r, abandoned_b)}'")
             let sv = saves_body(port, r.key, s.sid)
             check(mut failures, !sv.contains("another workspace took over"), "node B's workspace is not kept as stale: $sv")
             // Node B's workspaces alone: node A's, with its turn's ask open, rightly waits for its word.
-            let node_b_id = db_text(r, "SELECT node_id FROM workspaces WHERE session_id = '${s.sid}'::uuid AND node_id <> '$node_a_id' ORDER BY inc DESC LIMIT 1")
-            check(mut failures, !node_b_id.is_empty() && !on_node(sv, node_b_id).any({ w => w.contains("kept until its machine says how it went") }), "node B's workspace is not kept for its machine's word: $sv")
+            check(mut failures, !on_node(sv, node_b_id).any({ w => w.contains("kept until its machine says how it went") }), "node B's workspace is not kept for its machine's word: $sv")
             // Node B refuses its removal on its own record, for good, saying so as an error; the
             // server asks no more, and its owner may discard it.
             let kept_q = "SELECT coalesce(string_agg(kept_held::text, ','), '') FROM workspaces WHERE session_id = '${s.sid}'::uuid AND node_id <> '$node_a_id' AND removal <> 'removed'"
