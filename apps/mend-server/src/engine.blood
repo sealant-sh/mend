@@ -851,11 +851,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
     if logins_due { e.next_logins_ms = now_ms() + STOPS_MS }
     // What each node may keep, told again when a project went, an owner lost access, or a
     // session left or came.
-    if logins_due {
-        for i in 0..e.links.len() {
-            if e.links[i].hello && !e.links[i].replaced { tell_kept(mut e, i)? }
-        }
-    }
+    if logins_due { tell_kept_all(mut e)? }
     // A login lent to a workspace is withdrawn at once when its owner removed it or left the
     // organization, or was disabled, and replaced at once when its owner connected another or it
     // was refreshed: whether a turn runs there or not, and after this server or the node started
@@ -1047,14 +1043,36 @@ priv fn accept(mut e: Engine) needs { Hub, std.sys.Net, std.sys.Clock } {
     }
 }
 
-/// Tells channel `i` where its node's error reports go now (`r.to`), and notes that it was told.
 /// Tells channel `i`'s node what it may keep (docs/blood-kept-packs.md), when that changed since it
 /// was last told: each project and repository of a live session of it whose owner has access.
 priv fn tell_kept(mut e: Engine, i: u64) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
     let rows = store.kept_for_node(e.links[i].node)?
+    tell_kept_rows(mut e, i, rows)
+}
+
+/// `tell_kept` for every connected node at once, from one query: the logins sweep's.
+priv fn tell_kept_all(mut e: Engine) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
+    let nodes: Vec<str> = []
+    for l in e.links { if l.hello && !l.replaced && !nodes.contains(l.node) { nodes.push(l.node.clone()) } }
+    if nodes.is_empty() { return }
+    let all = store.kept_for_nodes(nodes)?
+    for i in 0..e.links.len() {
+        if !e.links[i].hello || e.links[i].replaced { continue }
+        let mine: Vec<store.KeptRow> = []
+        for r in all { if r.node == e.links[i].node { mine.push(store.KeptRow { project: r.project.clone(), repo: r.repo.clone() }) } }
+        tell_kept_rows(mut e, i, mine)
+    }
+}
+
+/// Tells channel `i` the list `rows`, in one frame: it stops at `nodeproto.MAX_KEPT` and at
+/// `nodeproto.MAX_KEPT_BYTES` of addresses, the rest not kept.
+priv fn tell_kept_rows(mut e: Engine, i: u64, rows: Vec<store.KeptRow>) needs { std.Log, std.sys.Clock } {
     let list: Vec<nodeproto.Kept> = []
     let lines: Vec<str> = []
+    let bytes: u64 = 0
     for r in rows {
+        bytes += r.project.len() + r.repo.len()
+        if list.len() >= nodeproto.MAX_KEPT || bytes > nodeproto.MAX_KEPT_BYTES { break }
         list.push(nodeproto.Kept { project: r.project.clone(), repo: r.repo.clone() })
         lines.push("${r.project} ${r.repo}")
     }
@@ -1065,6 +1083,7 @@ priv fn tell_kept(mut e: Engine, i: u64) needs { std.Log, sql.Db, std.sys.Clock 
     e.links[i].kept_told = true
 }
 
+/// Tells channel `i` where its node's error reports go now (`r.to`), and notes that it was told.
 priv fn tell_reports(mut e: Engine, i: u64, r: Reports) needs { std.Log, std.sys.Clock } {
     tell(mut e, i, .Reports { to: r.to.name() })
     e.links[i].reports_gen = r.gen

@@ -292,8 +292,10 @@ pub struct Kept {
     pub repo: str
 }
 
-/// The most repositories one `Kept` names.
+/// The most repositories one `Kept` names, and the most bytes of their projects and addresses
+/// together: one frame holds it whole (`MAX_FRAME`).
 pub const MAX_KEPT: u64 = 1_024
+pub const MAX_KEPT_BYTES: u64 = 1_048_576
 
 /// A session's tools token, never shown.
 @derive(bind.Pack, Eq, Show)

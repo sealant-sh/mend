@@ -129,6 +129,11 @@ test "ids, sizes and positions are checked" {
     assert ToNode.Kept { kept: [Kept { project: "not a uuid", repo: "/srv/src/app" }] }.problem() == .Some("kept")
     assert ToNode.Kept { kept: [Kept { project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378", repo: "" }] }.problem() == .Some("kept")
     assert ToNode.Kept { kept: [] }.session() == ""
+    // Past its total of addresses it is refused, so a whole list always fits one frame.
+    let long: Vec<Kept> = []
+    for i in 0u64..300 { long.push(Kept { project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378", repo: "/srv/${std.text.repeat("x", 4_000)}$i" }) }
+    assert ToNode.Kept { kept: long }.problem() == .Some("kept")
+    assert MAX_KEPT_BYTES + MAX_KEPT * 64 < MAX_FRAME
     // A turn says its session's project, for what its machine may keep; '' from a server that
     // says none, and never anything but a project's id.
     assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378" }.problem().is_none()

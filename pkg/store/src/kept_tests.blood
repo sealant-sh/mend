@@ -23,6 +23,9 @@ test "a machine may keep the repository of each live session on it whose owner h
                 // The project's first repository, once, though two sessions hold it.
                 assert kept_for_node("n1")? == [KeptRow { project: pid.clone(), repo: "/tmp/repo" }]
                 assert kept_for_node("n2")?.is_empty()
+                // All connected machines at once: the engine's sweep, one query.
+                assert kept_for_nodes(["n1", "n2"])? == [KeptNodeRow { node: "n1", project: pid.clone(), repo: "/tmp/repo" }]
+                assert kept_for_nodes([])?.is_empty()
                 // Its owner leaves: the other session still holds it.
                 let _ = sql"DELETE FROM memberships WHERE person_id = $ada::uuid".exec()?
                 assert kept_for_node("n1")?.len() == 1

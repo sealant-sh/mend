@@ -970,6 +970,9 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export
     // No list is heard yet: nothing kept is served until the server names it. With keeping off,
     // everything kept goes now.
     kept_forget_list(cfg.ctx.root)
+    // And what a node killed between a rename and a remove left there, before any start runs.
+    let left = kept_clear_leftovers(cfg.ctx.root, true)
+    if left > 0 { std.Log.log(.Info, "node.keep", "removed $left half-made or half-dropped kept repositories an earlier start left", [.Uint(telemetry.COUNT, left)]) }
     if cfg.no_keep {
         let n = kept_forget_all(cfg.ctx.root)
         std.Log.log(.Info, "node.keep", "this machine keeps no repositories (--no-keep)${if n > 0 { ": it forgot the $n it kept" } else { "" }}", [.Str(telemetry.STATE, "kept.off"), .Uint(telemetry.COUNT, n)])

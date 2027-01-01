@@ -10,6 +10,7 @@ node.a call's post carries the session's tools token as the server decodes it, a
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
 node.a child started while SIGTERM and SIGINT are watched blocks no signal, whichever way it starts
 node.a failed preparation tries again further and further apart, at most ten minutes
+node.a first start on a fresh machine takes the pair's lock and keeps its pack, and a second start meanwhile goes unkept
 node.a guest that no longer has the process, or has it stopped already, counts as stopped
 node.a hello waits a quarter of a second for each proxy's word, three seconds for all, well inside the server's ten
 node.a host the session's own agent calls by itself is marked as that, only when refused as not listed
@@ -20,6 +21,7 @@ node.a node keeps what is named, and forgets its own a day after it was last nam
 node.a node's own fetch the store did not give is asked for again within the same wait, and the person is told only after a second miss or 5 s
 node.a pack a start made is kept for its set, picked again for that set alone, and dropped when its index does not agree
 node.a pack is kept within the machine's limit and margin, and a kept one goes a day unused
+node.a pack kept once the list stopped naming it is dropped at once, and what a killed node left goes
 node.a post the server refused says nothing was done only if no post of it was heard, and 408 and 429 are waits
 node.a project's Brokered secret joins the proxy's one set, never opening a host, and a new value leaves the agent as it is
 node.a project's variables and secrets wake no slot, go with the seat before the turn, and reach a slot that has the session at once
@@ -61,6 +63,7 @@ node.one that may still run, or whose runtime cannot say, is never made again
 node.only a workspace this start made, not running, with no base or no record, is made again
 node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else
+node.room is made in what is kept together, least recently used first, and only a kept pack's own fault drops it
 node.the agent starts with the project's variables and secrets, and starts again only for another revision
 node.the agents a session remembers survive a node restart, and records from before them still read
 node.the names git index-pack and sha1sum give are read only when they are names

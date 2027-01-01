@@ -112,15 +112,17 @@ The node's git now reads bytes a forge chose. It runs as the server's own git do
 ## Too big to keep
 
 A repository whose pack passes the machine's limit is not kept:
-- `--keep-max`, by default 2 GiB, or less if the disk holds less than five times that free;
+- 2 GiB for one pack, or less if the disk holds less than five times that free;
+- all that is kept together stays within a fifth of what the disk holds for it (what is free and
+  what is kept): room for a new pack is made by dropping the least recently used first;
 - beyond it, the start goes on unkept, as now, and says once, as a record for the machine's
   operator, that this project's repository is too big to keep here;
 - a fetch into a kept repository that would pass the limit is ended, and the repository dropped.
 
 ## The list a node may keep for: protocol version 21 (the number 24)
 
-- The server sends the list of (project, address) pairs as the answer to the node's hello, and
-  again when it changes. A pair is there while its project exists and a session of it on this
+- The server sends the list of (project, address) pairs as the answer to the node's hello, before
+  each turn, and again when it changes, at most 1,024 pairs and 1 MiB of them, so one frame holds it. A pair is there while its project exists and a session of it on this
   machine has an owner with access.
 - A node of this version applies it before it serves anything from that hello: no `Run` is taken until every
   kept repository not on the list is removed.
@@ -140,17 +142,23 @@ A machine that is off at the time drops it at its next hello, before anything is
 
 ## A full disk, a damaged one, two starts at once
 
-- **A full disk:** keeping is the first thing dropped. Room for the pack and a margin is checked
-  before it's made; `ENOSPC` drops what was written; the sweep drops the least recently used while
-  free space is under the margin. The start goes on unkept.
-- **A damaged one:** before use, its recorded sum and its index must agree with the pack's trailer;
-  the guest's hash must equal the node's, and the workspace's `fsck --connectivity-only` must pass.
-  Any failure drops it, and the start makes a new one and goes on, never failing for it. Each drop
-  is a record.
-- **Two starts at once:** one lock per pair. What is made is renamed into place whole, its sum
-  written last, and a reader opens only final names whose sum is there, so none reads a half-made
-  one. A second start that finds the lock taken doesn't wait: it goes unkept. Dropping takes the
-  same lock; a stream already reading keeps its open file until it closes.
+- **A full disk:** keeping is the first thing dropped. A 2 GiB margin of free space is checked
+  before a pack is kept; the sweep drops the least recently used while free space is under it. The
+  start goes on unkept.
+- **A damaged one:** before use, the pack's trailer must be the one its index names, and both its
+  sum and its index's own sum must be written; as it goes in, the SHA-1 of each, here and in the
+  guest, must be the one it was kept with, and the workspace's `fsck --connectivity-only` must pass.
+  A failure of the kept pack's own drops it, clears what came in of it, and the start packs its
+  repository again, never failing for it. Any other failure (the workspace's disk full, its guest
+  gone) is the start's: the pack, good, stays. Each drop is a record.
+- **Two starts at once:** one lock per pair, its directories made 0700 before it is taken. What is
+  made is renamed into place whole, its sums written last, and a reader opens only final names
+  whose sum is there, so none reads a half-made one. A second start that finds the lock taken
+  doesn't wait: it goes unkept. Dropping takes no lock: it renames a pair away whole, and a stream
+  already reading keeps its open file until it closes. A start that keeps a pack looks at the list
+  again once it is in place, and drops it at once when the list stopped naming it meanwhile.
+- **A node killed half way:** what a rename left (`.drop-*`, `.new-*`) is removed when the node
+  starts to serve, before any start; the sweep removes the ones no start is making.
 
 ## Later: keeping before the first message
 

@@ -232,6 +232,9 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
         },
         .Kept { kept } => {
             if kept.len() > MAX_KEPT { return .Some("kept") }
+            let bytes: u64 = 0
+            for k in kept { bytes += k.project.len() + k.repo.len() }
+            if bytes > MAX_KEPT_BYTES { return .Some("kept") }
             for k in kept { if !is_uuid(k.project) || k.repo.is_empty() || k.repo.len() > MAX_REPO { return .Some("kept") } }
             .None
         },

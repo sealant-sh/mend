@@ -30,6 +30,25 @@ priv fn make_rich_repo(r: Rig, repo: str, mib: u64) needs { std.sys.Process, std
     if out.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the repository: ${out.stderr}" } }
 }
 
+/// The milliseconds said after each `word` in `log`, in order: "came in in 431 ms" gives 431.
+priv fn ms_said(log: str, word: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for l in log.lines() {
+        let found = try l.find(word)
+        let .Ok(at) = found else { continue }
+        let rest = l[at + word.len()..l.len()]
+        let digits = ""
+        for i in 0..rest.len() {
+            let c = rest.byte(i)
+            if c < '0' || c > '9' { break }
+            digits.push_byte(c)
+        }
+        let n: Option<u64> = try std.num.parse_u64(digits)
+        if n is .Some(v) { out.push(v) }
+    }
+    out
+}
+
 /// What `script` printed in session `sid`'s workspace as the agent, trimmed, or why it did not run.
 priv fn in_ws(r: Rig, sid: str, script: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     match try in_workspace(r, sid, "agent", script) {
@@ -112,6 +131,10 @@ test "a repository on the node's machine comes in whole, with what came in befor
             let (text2, outcome2) = turn_text(seen2.view_of(), turn2)
             check(mut failures, outcome2 == "completed", "the second session's first turn completed: $outcome2 $text2")
             check(mut failures, wait_said(node_log, "came in from the pack this machine kept for its refs", 1, 10_000), "the second session's code came in from the pack kept on the machine")
+            // What the second start took against the first: its pack and its index, each as it went in.
+            let came = ms_said(std.sys.Fs.read_text(node_log) ?? "", "came in in ")
+            let idx = ms_said(std.sys.Fs.read_text(node_log) ?? "", "went in ")
+            if came.len() >= 2 && idx.len() >= 2 { std.sys.Stdio.eprintln("kept: the first start's pack came in in ${came[0]} ms and its index, made as it came, ${idx[0]} ms after; the second's, kept, in ${came[1]} ms and ${idx[1]} ms") }
             check(mut failures, in_ws(r, sid2, "git -C /workspace/repo fsck --no-dangling >/dev/null 2>&1 && echo whole") == "whole", "the second session's repository is whole")
             check(mut failures, in_ws(r, sid2, "git -C /workspace/repo rev-parse HEAD") == sh_out("git -C '$repo' rev-parse HEAD"), "the second session's repository is at the repository's commit")
             // A shallow clone on the machine: its session says what to do, not git's words.

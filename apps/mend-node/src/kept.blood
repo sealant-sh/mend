@@ -8,11 +8,12 @@ namespace node
 // Kept only for a (project, address) the server's last `Kept` names, never from a workspace, and
 // never listed, mounted or sent but as the bytes a start streams.
 
-/// What a kept pair holds, all or nothing: the pack, its index, the set it was made for, and its
-/// SHA-1, written last.
+/// What a kept pair holds, all or nothing: the pack, its index, the set it was made for, the
+/// index's SHA-1, and the pack's, written last.
 pub const KEPT_PACK: str = "kept.pack"
 pub const KEPT_IDX: str = "kept.idx"
 pub const KEPT_SET: str = "set"
+pub const KEPT_IDX_SUM: str = "idx.sum"
 pub const KEPT_SUM: str = "sum"
 /// When it was last used, in ms: the sweep forgets one a day unused.
 pub const KEPT_USED: str = "used"
@@ -49,6 +50,9 @@ pub fn kept_key(repo: str) -> str {
 
 pub fn kept_dir(root: str, project: str, repo: str) -> str { std.path.join(std.path.join(keep_root(root), project), kept_key(repo)) }
 
+/// The lock a start holds on a pair while it uses or makes what is kept of it.
+pub fn kept_lock_path(root: str, project: str, key: str) -> str { std.path.join(std.path.join(keep_root(root), project), "$key.lock") }
+
 /// Whether `list` names `project`'s repository `repo`. Pure.
 pub fn kept_listed(list: [KeptPair], project: str, repo: str) -> bool {
     if project.is_empty() { return false }
@@ -84,6 +88,30 @@ pub fn kept_fits(bytes: u64, free: u64, max: u64 = KEPT_MAX_BYTES, margin: u64 =
     bytes <= kept_max(free + bytes, max) && free >= margin
 }
 
+/// One kept pair as the sweep and a keep weigh it: when it was last used, and its pack's size.
+@derive(Eq, Show)
+pub struct KeptUse {
+    pub pair: (str, str)
+    pub used: u64
+    pub bytes: u64
+}
+
+/// Which of what is kept (`kept`) go, least recently used first, so that all of it together with
+/// `adding` more stays within `total`: a fifth of what the disk holds for it. Pure.
+pub fn kept_make_room(kept: Vec<KeptUse>, adding: u64, total: u64) -> Vec<(str, str)> {
+    let sorted = kept.clone()
+    sorted.sort_by { a, b => a.used.cmp(b.used) }
+    let sum: u64 = adding
+    for k in sorted { sum += k.bytes }
+    let out: Vec<(str, str)> = []
+    for k in sorted {
+        if sum <= total { break }
+        out.push(k.pair.clone())
+        sum -= k.bytes
+    }
+    out
+}
+
 /// Whether a pack's last 20 bytes (its trailer, the SHA-1 of the rest) are the ones its index
 /// names: an index of version 2 ends with the pack's SHA-1 and then its own. Pure.
 pub fn kept_trailer_ok(pack_tail: [u8], idx_tail: [u8]) -> bool {
@@ -109,12 +137,37 @@ pub fn kept_key_ok(name: str) -> bool {
     true
 }
 
+/// `dir`, made 0700 when it is not there. Whether it is there now.
+priv fn kept_made(dir: str) -> bool needs { std.sys.Fs } {
+    if std.sys.Fs.exists(dir) ?? false { return true }
+    let _ = try std.sys.Fs.create_dir_mode(dir, 0o700) // discard: whether it is there is looked at next, and one made meanwhile by another start is as good
+    std.sys.Fs.exists(dir) ?? false
+}
+
+/// The pair's lock, for a start that uses or makes what is kept of it: `None` when another start
+/// holds it (that start goes unkept), or when it cannot be taken, which is said. Its directories
+/// are made 0700 first: a lock's own would make them with the lock file's mode.
+pub fn kept_lock(root: str, project: str, repo: str) -> Option<std.sys.Fs.Lock> needs { std.Log, std.sys.Fs } {
+    if !kept_made(keep_root(root)) || !kept_made(std.path.join(keep_root(root), project)) {
+        std.Log.log(.Warn, "node.keep", "the repository of project $project is not kept: its directory in ${keep_root(root)} cannot be made", [.Str(telemetry.STATE, "kept.unmade")])
+        return .None
+    }
+    let got = try std.sys.Fs.try_lock_path(kept_lock_path(root, project, kept_key(repo)))
+    match move got {
+        .Ok(l) => l,
+        .Err(e) => {
+            std.Log.log(.Warn, "node.keep", "the repository of project $project is not kept: its lock cannot be taken: ${std.text.show(e.kind)}", [.Str(telemetry.STATE, "kept.unlocked")])
+            .None
+        },
+    }
+}
+
 /// What is kept now, as `(project, key)` pairs: directories only, never a name this node did not
 /// make.
 pub fn kept_on_disk(root: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     let out: Vec<(str, str)> = []
     for p in std.sys.Fs.list(keep_root(root)) ?? [] {
-        if !runtime.valid_id(p.name) && p.name.len() != 36 { continue }
+        if p.name.len() != 36 { continue }
         for k in std.sys.Fs.list(std.path.join(keep_root(root), p.name)) ?? [] {
             if kept_key_ok(k.name) { out.push((p.name.clone(), k.name.clone())) }
         }
@@ -122,28 +175,70 @@ pub fn kept_on_disk(root: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     out
 }
 
+/// Removes `dir` and all in it.
+priv fn kept_remove(dir: str) needs { std.sys.Process } {
+    let rm = std.sys.command("rm")
+    rm.args = ["-rf", "--", dir.clone()]
+    let _ = try std.sys.Process.run_status(rm) // discard: what is left goes in the next start's or sweep's look for leftovers
+}
+
 /// Drops the kept pair `(project, key)`: renamed away whole first, so no start opens half of it,
-/// then removed. A start that streams from it keeps its open file until it closes.
+/// then removed. It takes no lock: a start that streams from it keeps its open file until it
+/// closes, and a start that makes one in its place looks at the list again once it is in place.
 pub fn kept_drop(root: str, project: str, key: str, code: str, why: str) needs { std.Log, std.sys.Fs, std.sys.Process, std.sys.Random } {
     let dir = std.path.join(std.path.join(keep_root(root), project), key)
     if !(std.sys.Fs.exists(dir) ?? false) { return }
     let away = std.path.join(keep_root(root), ".drop-${random_hex(6) ?? "x"}")
     let moved = try std.sys.Fs.rename(dir, away)
-    let gone = if moved.is_ok() { away } else { dir }
-    let rm = std.sys.command("rm")
-    rm.args = ["-rf", "--", gone.clone()]
-    let _ = try std.sys.Process.run_status(rm) // discard: what is left is dropped again at the next start of the node, as the scratch is
+    kept_remove(if moved.is_ok() { away } else { dir })
     std.Log.log(.Info, "node.keep", "dropped the repository kept for project $project: $why", [.Str(telemetry.STATE, "kept.dropped"), .Str(telemetry.REASON, code)])
+}
+
+/// What a node killed between a rename and a remove left: `.drop-*` in the keep root, and
+/// `.new-<key>-*` beside a project's pairs. With `all` (the serve's start, before any start runs),
+/// every one; else only a made one whose pair no start holds now. Returns how many it removed.
+pub fn kept_clear_leftovers(root: str, all: bool) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let n: u64 = 0
+    for e in std.sys.Fs.list(keep_root(root)) ?? [] {
+        if e.name.starts_with(".drop-") {
+            kept_remove(std.path.join(keep_root(root), e.name))
+            n += 1
+            continue
+        }
+        if e.name.len() != 36 { continue }
+        let parent = std.path.join(keep_root(root), e.name)
+        for k in std.sys.Fs.list(parent) ?? [] {
+            if !k.name.starts_with(".new-") || k.name.len() < 5 + 64 { continue }
+            let key = k.name[5..69]
+            if !kept_key_ok(key) { continue }
+            if all {
+                kept_remove(std.path.join(parent, k.name))
+                n += 1
+                continue
+            }
+            let got = try std.sys.Fs.try_lock_path(kept_lock_path(root, e.name, key))
+            match move got {
+                .Ok(.Some(l)) => {
+                    kept_remove(std.path.join(parent, k.name))
+                    n += 1
+                    l.release()
+                },
+                .Ok(.None) => {},
+                .Err(_) => {},
+            }
+        }
+    }
+    n
 }
 
 /// The server's list heard: kept for this serve's starts, and every kept repository it does not
 /// name dropped before anything more is taken. With keeping off, the list is not kept and
 /// everything kept goes. Returns how many it dropped.
 pub fn kept_heard(root: str, list: Vec<KeptPair>, on: bool) -> u64 needs { std.Log, std.sys.Fs, std.sys.Process, std.sys.Random } {
-    let _ = try std.sys.Fs.make_dir_all(keep_root(root)) // discard: a list that cannot be kept is none heard, and nothing is kept or served kept
     if on {
+        let made = kept_made(keep_root(root))
         let body = std.json.encode(list)
-        let _ = try std.sys.Fs.write_atomic(kept_list_path(root), std.bytes.of_str(body).view_of()) // discard: without it this serve keeps and serves nothing kept
+        if made { let _ = try std.sys.Fs.write_atomic(kept_list_path(root), std.bytes.of_str(body).view_of()) } // discard: without it this serve keeps and serves nothing kept
     } else {
         let _ = try std.sys.Fs.remove(kept_list_path(root)) // discard: none is there when keeping was always off
     }
@@ -166,7 +261,7 @@ pub fn kept_forget_list(root: str) needs { std.sys.Fs } {
     let _ = try std.sys.Fs.remove(kept_list_path(root)) // discard: none is there on a first start
 }
 
-/// A kept pack a start may use: its files, and its size and SHA-1 as kept.
+/// A kept pack a start may use: its files, its size, and the SHA-1s it and its index were kept with.
 @derive(Eq, Show)
 pub struct KeptPack {
     pub pack: str
@@ -174,10 +269,11 @@ pub struct KeptPack {
     /// The pack's name, git's: the SHA-1 its trailer holds, in hex.
     pub name: str
     pub sum: str
+    pub idx_sum: str
     pub bytes: u64
 }
 
-/// The pack kept for `(project, repo)` when it was made for `set` and is whole: its sum written,
+/// The pack kept for `(project, repo)` when it was made for `set` and is whole: both sums written,
 /// its size, and its trailer the one its index names. `None` else; one that is there and not whole
 /// is dropped.
 pub fn kept_pick(root: str, project: str, repo: str, set: str) -> Option<KeptPack> needs { std.Log, std.sys.Fs, std.sys.Process, std.sys.Random } {
@@ -185,11 +281,12 @@ pub fn kept_pick(root: str, project: str, repo: str, set: str) -> Option<KeptPac
     let sum = (std.sys.Fs.read_text(std.path.join(dir, KEPT_SUM)) ?? "").trim()
     if sum.is_empty() { return .None }
     if (std.sys.Fs.read_text(std.path.join(dir, KEPT_SET)) ?? "") != set { return .None }
+    let idx_sum = (std.sys.Fs.read_text(std.path.join(dir, KEPT_IDX_SUM)) ?? "").trim()
     let pack = std.path.join(dir, KEPT_PACK)
     let idx = std.path.join(dir, KEPT_IDX)
-    let whole = kept_whole(pack, idx)
+    let whole: Option<(u64, str)> = if idx_sum.is_empty() { .None } else { kept_whole(pack, idx) }
     match whole {
-        .Some((bytes, name)) => .Some(KeptPack { pack, idx, name, sum, bytes }),
+        .Some((bytes, name)) => .Some(KeptPack { pack, idx, name, sum, idx_sum, bytes }),
         .None => {
             kept_drop(root, project, kept_key(repo), "kept.damaged", "its pack and index do not agree")
             .None
@@ -224,40 +321,83 @@ pub fn kept_touch(root: str, project: str, repo: str, now_ms: u64) needs { std.s
     let _ = try std.sys.Fs.write_atomic(std.path.join(kept_dir(root, project, repo), KEPT_USED), std.bytes.of_str("$now_ms\n").view_of()) // discard: one not marked is forgotten a day after it was made
 }
 
+/// What is kept now, each with when it was last used and its pack's size.
+pub fn kept_uses(root: str) -> Vec<KeptUse> needs { std.sys.Fs } {
+    let out: Vec<KeptUse> = []
+    for d in kept_on_disk(root) {
+        let dir = std.path.join(std.path.join(keep_root(root), d.0), d.1)
+        let used = std.num.parse_u64((std.sys.Fs.read_text(std.path.join(dir, KEPT_USED)) ?? "").trim()) ?? 0
+        let st = try std.sys.Fs.stat(std.path.join(dir, KEPT_PACK))
+        let bytes: u64 = match st { .Ok(s) => s.len, .Err(_) => 0 }
+        out.push(KeptUse { pair: d.clone(), used, bytes })
+    }
+    out
+}
+
+/// The SHA-1 of the file at `path`, in hex, "" when it cannot be read.
+priv fn kept_file_sum(path: str) -> str needs { std.sys.Fs } {
+    let got = try std.sys.Fs.read(path)
+    let .Ok(data) = got else { return "" }
+    if data.is_empty() { return "" }
+    let h = std.crypto.Sha1.new()
+    h.update(data.view_of())
+    let hex = ""
+    let d = h.finish()
+    std.enc.push_hex(mut hex, d[0..20], 20)
+    hex
+}
+
 /// Keeps the pack a start just made in `scratch` (named `name`, of `bytes`, its SHA-1 `sum`) for
-/// `(project, repo)` and `set`, in place of what was kept: the files moved (the scratch is on the
-/// same disk, so it costs no room), the set written, and the sum last, then the whole renamed into
-/// place. Not kept when it passes the machine's limit or the disk is short of room, said once as a
-/// record. Returns whether it was kept.
+/// `(project, repo)` and `set`, in place of what was kept, under the pair's lock its caller holds:
+/// the files moved (the scratch is on the same disk, so it costs no room), the set and the index's
+/// SHA-1 written, and the pack's last, then the whole renamed into place. Not kept when it passes
+/// what one pack may be or the disk is short of room, said once as a record; room is made for it
+/// in what is kept together, least recently used first. Once in place, the list is looked at
+/// again: one it stopped naming while the start ran is dropped at once. Returns whether it was
+/// kept.
 pub fn kept_keep(root: str, project: str, repo: str, set: str, scratch: str, name: str, sum: str, bytes: u64, now_ms: u64, margin: u64 = KEPT_MARGIN_BYTES) -> bool needs { std.Log, std.sys.Fs, std.sys.Process, std.sys.Random, linux.Sys } {
-    // Its directory first: a disk's free space is asked of a path that is there.
-    let _ = try std.sys.Fs.make_dir_all(keep_root(root)) // discard: the free space asked next then says none, and nothing is kept
+    let parent = std.path.join(keep_root(root), project)
+    if !kept_made(keep_root(root)) || !kept_made(parent) { return false }
     let free = linux.disk_free(keep_root(root)) ?? 0
     if !kept_fits(bytes, free, KEPT_MAX_BYTES, margin) {
         std.Log.log(.Info, "node.keep", "the repository of project $project is not kept here: its pack of ${bytes / 1_048_576} MiB passes what this machine keeps, with ${free / 1_048_576} MiB free", [.Str(telemetry.STATE, "kept.too_big"), .Uint(telemetry.BYTES, bytes)])
         return false
     }
-    let parent = std.path.join(keep_root(root), project)
-    let made = try std.sys.Fs.make_dir_all(parent)
-    if made.is_err() { return false }
-    let new = std.path.join(parent, ".new-${random_hex(6) ?? "x"}")
+    let key = kept_key(repo)
+    // All that is kept together stays within a fifth of what the disk holds for it: the least
+    // recently used goes first. This pair's own pack is about to be replaced: not counted.
+    let others: Vec<KeptUse> = []
+    let held: u64 = 0
+    for u in kept_uses(root) {
+        if u.pair.0 == project && u.pair.1 == key { continue }
+        held += u.bytes
+        others.push(u.clone())
+    }
+    for d in kept_make_room(others, bytes, (free + held + bytes) / 5) { kept_drop(root, d.0, d.1, "kept.room", "room for a more recently used one, within what this machine keeps together") }
+    let new = std.path.join(parent, ".new-$key-${random_hex(6) ?? "x"}")
     let steps = try {
-        std.sys.Fs.make_dir_all(new)?
+        std.sys.Fs.create_dir_mode(new, 0o700)?
         std.sys.Fs.rename(std.path.join(scratch, "objects/pack/pack-$name.pack"), std.path.join(new, KEPT_PACK))?
         std.sys.Fs.rename(std.path.join(scratch, "objects/pack/pack-$name.idx"), std.path.join(new, KEPT_IDX))?
         std.sys.Fs.write_atomic(std.path.join(new, KEPT_SET), std.bytes.of_str(set).view_of())?
         std.sys.Fs.write_atomic(std.path.join(new, KEPT_USED), std.bytes.of_str("$now_ms\n").view_of())?
+        let idx_sum = kept_file_sum(std.path.join(new, KEPT_IDX))
+        if idx_sum.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the kept index" } }
+        std.sys.Fs.write_atomic(std.path.join(new, KEPT_IDX_SUM), std.bytes.of_str("$idx_sum\n").view_of())?
         std.sys.Fs.write_atomic(std.path.join(new, KEPT_SUM), std.bytes.of_str("$sum\n").view_of())?
     }
-    let key = kept_key(repo)
     let placed = steps.is_ok() && {
         kept_drop(root, project, key, "kept.replaced", "a pack for a newer set of refs takes its place")
         (try std.sys.Fs.rename(new, std.path.join(parent, key))).is_ok()
     }
     if !placed {
-        let rm = std.sys.command("rm")
-        rm.args = ["-rf", "--", new.clone()]
-        let _ = try std.sys.Process.run_status(rm) // discard: a half-made one has no sum, is never read, and goes at the next start of the node
+        kept_remove(new)
+        return false
+    }
+    // The list may have stopped naming it while the start ran (access removed, the project gone):
+    // then it is not kept a moment longer.
+    if !kept_listed(kept_list(root).view_of(), project, repo) {
+        kept_drop(root, project, key, "kept.unlisted", "the server's list stopped naming it while its start ran")
         return false
     }
     std.Log.log(.Info, "node.keep", "kept the repository of project $project, a pack of ${bytes / 1_048_576} MiB, for the next start of its set of refs", [.Str(telemetry.STATE, "kept.made"), .Uint(telemetry.BYTES, bytes)])
@@ -272,14 +412,23 @@ pub fn kept_forget_all(root: str) -> u64 needs { std.Log, std.sys.Fs, std.sys.Pr
     all.len()
 }
 
-/// The sweep: each kept pair a day unused forgotten, and what a dropped or half-made one left.
-pub fn kept_sweep(root: str, now_ms: u64, grace_ms: u64 = KEPT_GRACE_MS) -> u64 needs { std.Log, std.sys.Fs, std.sys.Process, std.sys.Random } {
+/// The sweep: leftovers no start is making; each kept pair a day unused; and while the disk is
+/// short of the margin, the least recently used, so that keeping is the first thing a full disk
+/// drops. Returns how many pairs it dropped.
+pub fn kept_sweep(root: str, now_ms: u64, grace_ms: u64 = KEPT_GRACE_MS, margin: u64 = KEPT_MARGIN_BYTES) -> u64 needs { std.Log, std.sys.Fs, std.sys.Process, std.sys.Random, linux.Sys } {
+    let _ = kept_clear_leftovers(root, false)
     let used: Vec<((str, str), u64)> = []
-    for d in kept_on_disk(root) {
-        let at = std.num.parse_u64((std.sys.Fs.read_text(std.path.join(std.path.join(std.path.join(keep_root(root), d.0), d.1), KEPT_USED)) ?? "").trim()) ?? 0
-        used.push((d.clone(), at))
-    }
+    for u in kept_uses(root) { used.push((u.pair.clone(), u.used)) }
     let stale = kept_stale(used, now_ms, grace_ms)
     for s in stale { kept_drop(root, s.0, s.1, "kept.unused", "unused for a day") }
-    stale.len()
+    let n = stale.len()
+    let rest = kept_uses(root)
+    rest.sort_by { a, b => a.used.cmp(b.used) }
+    for u in rest {
+        let free = linux.disk_free(keep_root(root)) ?? margin
+        if free >= margin { break }
+        kept_drop(root, u.pair.0, u.pair.1, "kept.room", "the disk is short of room")
+        n += 1
+    }
+    n
 }

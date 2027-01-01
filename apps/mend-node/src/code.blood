@@ -302,9 +302,9 @@ priv fn send_kept(mut c: guesthost.Conn<runtime.Channel>, user: str, kp: KeptPac
         fail broke("writing the kept pack in the workspace: ${wrote.why()}")
     }
     let mine = hex_of(h.finish())
-    if mine != kp.sum { fail broke("the kept pack is not the one it was kept as: its SHA-1 here is $mine, not ${kp.sum}") }
+    if mine != kp.sum { fail broke("$KEPT_PACK_CHANGED: its SHA-1 here is $mine, not ${kp.sum}") }
     let theirs = guest_sum(mut c, user, to)?
-    if theirs != kp.sum { fail broke("the kept pack came in changed: its SHA-1 in the workspace is '$theirs', not ${kp.sum}") }
+    if theirs != kp.sum { fail broke("$KEPT_PACK_CAME_CHANGED: its SHA-1 in the workspace is '$theirs', not ${kp.sum}") }
     kp.bytes
 }
 
@@ -377,17 +377,20 @@ priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, pa
     // again; else the one made now is kept in its place (docs/blood-kept-packs.md).
     let set = kept_set(refs, format)
     let listed = !keep.root.is_empty() && kept_listed(kept_list(keep.root), keep.project, repo)
-    let lock: Option<std.sys.Fs.Lock> = if listed { (try std.sys.Fs.try_lock_path("${kept_dir(keep.root, keep.project, repo)}.lock")).ok() ?? .None } else { .None }
+    let lock: Option<std.sys.Fs.Lock> = if listed { kept_lock(keep.root, keep.project, repo) } else { .None }
     let kept: Option<KeptPack> = if lock.is_some() { kept_pick(keep.root, keep.project, repo, set) } else { .None }
     let sent: Result<(str, str, u64), Broke> = match host_git(["init", "--bare", "-q", "--object-format=$format", "--", scratch.clone()]) {
         .Ok(_) => {
             let first = try pack_sent(mut c, user, repo, path, refs, scratch, format, kept)
             match move first {
-                .Err(b) if kept.is_some() => {
-                    // A kept pack that does not go in whole is dropped, and the start goes on with
-                    // one made now: it never fails for what was kept.
+                // A kept pack at fault (its SHA-1, its index's, what git checks of it) is dropped,
+                // and the start goes on with one made now, in a repository cleared of what came
+                // in of it: it never fails for what was kept. Any other fault (the workspace's
+                // disk, the guest) is the start's, and the pack, good, stays.
+                .Err(b) if kept.is_some() && kept_fault(b.why) => {
                     kept_drop(keep.root, keep.project, kept_key(repo), "kept.damaged", "it did not go in whole: ${b.why}")
-                    try pack_sent(mut c, user, repo, path, refs, scratch, format)
+                    let cleared = try exec(mut c, user, clear_args(REPO, "/tmp"), "/", [])
+                    if cleared is .Ok(r) && r.ok() { try pack_sent(mut c, user, repo, path, refs, scratch, format) } else { .Err(b) }
                 },
                 other => other,
             }
@@ -414,6 +417,19 @@ priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, pa
     rm.args = ["-rf", "--", scratch.clone()]
     let _ = try std.sys.Process.run_status(rm) // discard: a directory of the node's own state, 0700; what is left of it goes when the node next starts to serve
     let _ = sent?
+}
+
+/// What a kept pack at fault says first: its own bytes, its index, or what came in of it. Each
+/// drops it, and the start packs its repository again.
+pub const KEPT_PACK_CHANGED: str = "the kept pack is not the one it was kept as"
+pub const KEPT_PACK_CAME_CHANGED: str = "the kept pack came in changed"
+pub const KEPT_INDEX_CHANGED: str = "the kept index is not the one it was kept as"
+/// What the workspace's git says when the objects of a pack put in place do not reach from its refs.
+pub const PLACED_WORDS: str = "putting the pack of"
+
+/// Whether a failed start with a kept pack failed for the pack's own fault. Pure.
+pub fn kept_fault(why: str) -> bool {
+    why.starts_with(KEPT_PACK_CHANGED) || why.starts_with(KEPT_PACK_CAME_CHANGED) || why.starts_with(KEPT_INDEX_CHANGED) || why.starts_with(PLACED_WORDS)
 }
 
 /// Where a start may keep what it makes: the node's root and the session's project ('' for a
@@ -451,6 +467,12 @@ priv fn pack_sent(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
     let idx_path = match kept { .Some(kp) => kp.idx.clone(), .None => "$scratch/objects/pack/pack-$pack.idx" }
     let t1 = std.sys.Clock.now()
     let idx = std.sys.Fs.read(idx_path) catch { e => fail broke("reading the pack's index on this machine: ${std.text.show(e.kind)}") }
+    if kept is .Some(kp) {
+        let h = std.crypto.Sha1.new()
+        h.update(idx.view_of())
+        let mine = hex_of(h.finish())
+        if mine != kp.idx_sum { fail broke("$KEPT_INDEX_CHANGED: its SHA-1 here is $mine, not ${kp.idx_sum}") }
+    }
     send_file(mut c, user, idx.view_of(), "$tmp.idx", "the pack's index")?
     let t2 = std.sys.Clock.now()
     let placing = exec_start(mut c, user, ["sh", "-c", PLACE_SCRIPT, REPO, "$tmp.pack", "$tmp.idx", pack.clone(), refs.branch.clone(), refs.head.clone(), repo.clone(), short_branch(refs.branch)], "/", [])?

@@ -79,10 +79,11 @@ test "a pack a start made is kept for its set, picked again for that set alone, 
         assert name.len() == 40
         let set = kept_set(refs_of("c1", [("c1", "refs/heads/main")]), "sha1")
         let bytes = std.sys.Fs.stat(std.path.join(root, "scratch/objects/pack/pack-$name.pack"))?.len
+        let _ = kept_heard(root, [KeptPair { project: P1, repo: "/srv/src/app" }], true)
         // Kept whatever this test's disk holds: the margin is a machine's, given here as none.
         assert kept_keep(root, P1, "/srv/src/app", set, std.path.join(root, "scratch"), name, "sum-of-it", bytes, 1_000, 0)
         let got = kept_pick(root, P1, "/srv/src/app", set)
-        assert got is .Some(KeptPack { name: n, sum: "sum-of-it", bytes: b, .. }) && n == name && b == bytes
+        assert got is .Some(KeptPack { name: n, sum: "sum-of-it", bytes: b, idx_sum: x, .. }) && n == name && b == bytes && x.len() == 40
         // Another set is not given this pack; another project's or address's never was kept.
         assert kept_pick(root, P1, "/srv/src/app", kept_set(refs_of("c2", [("c2", "refs/heads/main")]), "sha1")).is_none()
         assert kept_pick(root, P2, "/srv/src/app", set).is_none() && kept_pick(root, P1, "/srv/src/other", set).is_none()
@@ -104,6 +105,7 @@ test "what the server's list no longer names, what is a day unused, and everythi
         let name = made_pack(root)?
         let set = kept_set(refs_of("c1", [("c1", "refs/heads/main")]), "sha1")
         let bytes = std.sys.Fs.stat(std.path.join(root, "scratch/objects/pack/pack-$name.pack"))?.len
+        let _ = kept_heard(root, [KeptPair { project: P1, repo: "/srv/src/app" }], true)
         assert kept_keep(root, P1, "/srv/src/app", set, std.path.join(root, "scratch"), name, "s", bytes, 1_000, 0)
         // Named: kept, and the list is there for this serve's starts.
         assert kept_heard(root, [KeptPair { project: P1, repo: "/srv/src/app" }], true) == 0
@@ -123,5 +125,90 @@ test "what the server's list no longer names, what is a day unused, and everythi
         assert kept_heard(root, [], false) == 0
         assert kept_list(root).is_empty()
         assert kept_forget_all(root) == 0
+    }
+}
+
+test "room is made in what is kept together, least recently used first, and only a kept pack's own fault drops it" {
+    let kept: Vec<KeptUse> = [KeptUse { pair: (P1, "a"), used: 30, bytes: 40 }, KeptUse { pair: (P1, "b"), used: 10, bytes: 40 }, KeptUse { pair: (P2, "c"), used: 20, bytes: 40 }]
+    assert kept_make_room(kept, 10, 200).is_empty()
+    assert kept_make_room(kept, 40, 130) == [(P1, "b")]
+    assert kept_make_room(kept, 40, 90) == [(P1, "b"), (P2, "c")]
+    assert kept_fault("$KEPT_PACK_CHANGED: its SHA-1 here is x") && kept_fault("$KEPT_PACK_CAME_CHANGED: y") && kept_fault("$KEPT_INDEX_CHANGED: z")
+    assert kept_fault("putting the pack of /srv/src/app in place, with its refs: fsck")
+    assert !kept_fault("the workspace's disk is full: the kept pack, 20 MiB, did not fit in /workspace/repo")
+    assert !kept_fault("the guest of ws-1 went away")
+}
+
+test "a first start on a fresh machine takes the pair's lock and keeps its pack, and a second start meanwhile goes unkept" {
+    provide { std.sys.Host, linux.Sys, std.Log.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-kept-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.path.join(tmp.path(), "state")
+        std.sys.Fs.make_dir_all(root)?
+        let name = made_pack(tmp.path())?
+        let set = kept_set(refs_of("c1", [("c1", "refs/heads/main")]), "sha1")
+        let bytes = std.sys.Fs.stat(std.path.join(tmp.path(), "scratch/objects/pack/pack-$name.pack"))?.len
+        // As pack_in does it: the list heard, the lock on a machine that keeps nothing yet.
+        let _ = kept_heard(root, [KeptPair { project: P1, repo: "/srv/src/app" }], true)
+        let lock = kept_lock(root, P1, "/srv/src/app")
+        assert lock.is_some()
+        // Another start of the pair meanwhile goes unkept, never waits.
+        let second = kept_lock(root, P1, "/srv/src/app")
+        let taken = second.is_none()
+        match move second {
+            .Some(l) => l.release(),
+            .None => {},
+        }
+        assert taken
+        assert kept_pick(root, P1, "/srv/src/app", set).is_none()
+        let kept = kept_keep(root, P1, "/srv/src/app", set, std.path.join(tmp.path(), "scratch"), name, "s", bytes, 1_000, 0)
+        match move lock {
+            .Some(l) => l.release(),
+            .None => {},
+        }
+        assert kept
+        // The directories a lock would have made 0600 are 0700, and usable: the next start picks it.
+        assert (std.sys.Fs.stat(std.path.join(keep_root(root), P1))?.mode & 0o777) == 0o700
+        let again = kept_lock(root, P1, "/srv/src/app")
+        assert again.is_some() && kept_pick(root, P1, "/srv/src/app", set).is_some()
+        match move again {
+            .Some(l) => l.release(),
+            .None => {},
+        }
+    }
+}
+
+test "a pack kept once the list stopped naming it is dropped at once, and what a killed node left goes" {
+    provide { std.sys.Host, linux.Sys, std.Log.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-kept-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.path.join(tmp.path(), "state")
+        std.sys.Fs.make_dir_all(root)?
+        let name = made_pack(tmp.path())?
+        let set = kept_set(refs_of("c1", [("c1", "refs/heads/main")]), "sha1")
+        let bytes = std.sys.Fs.stat(std.path.join(tmp.path(), "scratch/objects/pack/pack-$name.pack"))?.len
+        let _ = kept_heard(root, [KeptPair { project: P1, repo: "/srv/src/app" }], true)
+        let lock = kept_lock(root, P1, "/srv/src/app")
+        // Access removed while the start ran: the list heard meanwhile no longer names it.
+        let _ = kept_heard(root, [], true)
+        assert !kept_keep(root, P1, "/srv/src/app", set, std.path.join(tmp.path(), "scratch"), name, "s", bytes, 1_000, 0)
+        assert kept_on_disk(root).is_empty()
+        // A half-dropped one, and a half-made one of a pair a start holds, and of one none holds.
+        let key = kept_key("/srv/src/app")
+        std.sys.Fs.make_dir_all(std.path.join(keep_root(root), ".drop-abc")) ?? ()
+        std.sys.Fs.make_dir_all(std.path.join(std.path.join(keep_root(root), P1), ".new-$key-abc")) ?? ()
+        let other = kept_key("/srv/src/other")
+        std.sys.Fs.make_dir_all(std.path.join(std.path.join(keep_root(root), P1), ".new-$other-abc")) ?? ()
+        // The sweep leaves the one a start holds the lock of.
+        assert kept_clear_leftovers(root, false) == 2
+        assert std.sys.Fs.exists(std.path.join(std.path.join(keep_root(root), P1), ".new-$key-abc")) ?? false
+        match move lock {
+            .Some(l) => l.release(),
+            .None => {},
+        }
+        assert kept_clear_leftovers(root, false) == 1
+        // A serve's start takes all, whatever is held.
+        std.sys.Fs.make_dir_all(std.path.join(keep_root(root), ".drop-def"))?
+        assert kept_clear_leftovers(root, true) == 1
     }
 }
