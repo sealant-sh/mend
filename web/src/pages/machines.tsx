@@ -26,8 +26,19 @@ import { sentence, type Words } from "#/lib/words.ts";
  */
 
 const READ_MS = 30_000;
+/**
+ * Read again this soon while a machine is being removed with nothing on it: the server's next pass
+ * (each second) cuts it off, so the page shows it gone, not "Being removed" for half a minute.
+ */
+const GOING_MS = 2_000;
 
-const machinesQuery = () => queryOptions({ queryKey: ["machines"], queryFn: () => read(listMachines()), retry: false, refetchInterval: READ_MS });
+const machinesQuery = () =>
+  queryOptions({
+    queryKey: ["machines"],
+    queryFn: () => read(listMachines()),
+    retry: false,
+    refetchInterval: (q) => ((q.state.data?.machines ?? []).some((m) => isIn(m, "removing") && (m.sessions ?? 0) === 0) ? GOING_MS : READ_MS),
+  });
 
 function PageHeader({ action }: { readonly action?: ReactNode }) {
   return (
@@ -100,6 +111,27 @@ export function MachinesPage({ me }: { readonly me: Me }) {
   const list = machines.data?.machines ?? [];
   const readAt = machines.dataUpdatedAt;
   const sinceRead = Math.max(0, Math.round((Math.max(now, readAt) - readAt) / 1000));
+  // A machine that leaves the list (removed once nothing of it was left, at once when it held
+  // nothing, or forgotten here) is said on the page, as its own item is gone with it; focus it held
+  // goes to the page, as after Forget.
+  const [gone, setGone] = useState("");
+  const forgotten = useRef(new Set<string>());
+  const known = useRef<ReadonlyMap<string, Machine>>(new Map());
+  const data = machines.data;
+  useEffect(() => {
+    if (data === undefined) return;
+    const listed = new Map(data.machines.map((m) => [m.id, m]));
+    const left = [...known.current.values()].filter((m) => !listed.has(m.id));
+    known.current = listed;
+    if (left.length === 0) return;
+    setGone(left.map((m) => (forgotten.current.has(m.id) ? `${m.name} was forgotten.` : `${m.name} was removed.`)).join(" "));
+    const at = document.activeElement;
+    if (at !== null && at !== document.body) return;
+    const main = document.querySelector<HTMLElement>("main");
+    if (main === null) return;
+    if (!main.hasAttribute("tabindex")) main.tabIndex = -1;
+    main.focus();
+  }, [data]);
   const add = (
     <Button className="max-lg:h-11" onClick={() => setAdding(!adding)} aria-expanded={adding}>
       Add a machine
@@ -109,6 +141,9 @@ export function MachinesPage({ me }: { readonly me: Me }) {
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <PageHeader action={list.length === 0 ? undefined : add} />
       <div className="mx-auto grid w-full max-w-settings flex-1 content-start gap-4 px-4 pt-6 pb-16 lg:px-8">
+        <p role="status" className="text-row text-foreground-2 empty:hidden">
+          {gone}
+        </p>
         {machines.isPending ? (
           <QueryPending what="your machines" />
         ) : machines.isError && machines.data === undefined ? (
@@ -138,7 +173,7 @@ export function MachinesPage({ me }: { readonly me: Me }) {
             {machines.isError ? <p className="text-meta text-warning">The machines couldn't be read just now; what shows is from the last read.</p> : null}
             <ul className="grid gap-3">
               {ordered(list).map((m) => (
-                <MachineItem key={m.id} m={m} me={me} seen={{ sinceRead, elsewhere: elsewhereFor(list, m), server: machines.data?.server_version ?? "" }} />
+                <MachineItem key={m.id} m={m} me={me} seen={{ sinceRead, elsewhere: elsewhereFor(list, m), server: machines.data?.server_version ?? "" }} onForgotten={() => forgotten.current.add(m.id)} />
               ))}
             </ul>
             {adding ? null : <ReportsLine />}
@@ -152,7 +187,7 @@ export function MachinesPage({ me }: { readonly me: Me }) {
 /** Whether the person may manage machine `m`: their own (`limited` marks another's), or the organization's when they own it. */
 const mayManage = (m: Machine, me: Me): boolean => m.limited !== true && (m.whose === "organization" ? me.role === "owner" : true);
 
-function MachineItem({ m, me, seen }: { readonly m: Machine; readonly me: Me; readonly seen: { readonly sinceRead: number; readonly elsewhere: boolean; readonly server: string } }) {
+function MachineItem({ m, me, seen, onForgotten }: { readonly m: Machine; readonly me: Me; readonly seen: { readonly sinceRead: number; readonly elsewhere: boolean; readonly server: string }; readonly onForgotten: () => void }) {
   const queryClient = useQueryClient();
   const [said, setSaid] = useState("");
   const [failure, setFailure] = useState<Words | null>(null);
@@ -226,7 +261,7 @@ function MachineItem({ m, me, seen }: { readonly m: Machine; readonly me: Me; re
               Sessions at once…
             </Button>
             <RemoveControl m={m} elsewhere={seen.elsewhere} onDone={done} onFailure={setFailure} />
-            {isIn(m, "away") || isIn(m, "never") ? <ForgetControl m={m} onDone={done} /> : null}
+            {isIn(m, "away") || isIn(m, "never") ? <ForgetControl m={m} onDone={done} onForgotten={onForgotten} /> : null}
           </div>
           {isIn(m, "drained") ? (
             <p id={`${id}-undrain`} className="text-meta text-foreground-2">
@@ -350,7 +385,7 @@ function RemoveControl({ m, elsewhere, onDone, onFailure }: { readonly m: Machin
 const FORGET_WORD = "forget";
 
 /** Forgetting a machine that won't come back: what it held is written off, so its word is typed. */
-function ForgetControl({ m, onDone }: { readonly m: Machine; readonly onDone: (r: MachineChanged) => Promise<void> }) {
+function ForgetControl({ m, onDone, onForgotten }: { readonly m: Machine; readonly onDone: (r: MachineChanged) => Promise<void>; readonly onForgotten: () => void }) {
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<MachineChanged | null>(null);
   const [failure, setFailure] = useState<Words | null>(null);
@@ -381,6 +416,7 @@ function ForgetControl({ m, onDone }: { readonly m: Machine; readonly onDone: (r
     setPending(true);
     const r = await changeMachine(m.id, { action: "forget", confirm: preview.code ?? "" });
     if (r.ok && (r.data.lost ?? []).length === 0 && (r.data.code ?? "") === "") {
+      onForgotten();
       await onDone(r.data);
       after.made();
       setPending(false);
