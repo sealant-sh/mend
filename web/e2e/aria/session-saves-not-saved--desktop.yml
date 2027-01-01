@@ -36,6 +36,7 @@
     - tab "Conversation"
     - tab "Change"
     - tab "Saves" [selected]
+    - tab "Terminal"
   - tabpanel "Saves":
     - paragraph: "Its work isn't all saved: the workspace's disk is full. The workspace is kept until it is."
     - group:

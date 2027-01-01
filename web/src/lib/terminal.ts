@@ -27,7 +27,10 @@ export type Why = "exit" | "idle" | "stopped" | "moved" | "access" | "replaced";
 
 /** The close code each ending closes with, and those of the connection itself. */
 const CLOSE: Readonly<Record<number, Why>> = { 4000: "exit", 4001: "idle", 4002: "stopped", 4003: "moved", 4004: "access", 4005: "replaced" };
+/** The person closed the terminal: its shell ends (and a close by another window, or by the list, is said so). */
 export const CLOSE_NORMAL = 1000;
+/** The console left the terminal (the session or its page left): it detaches, its shell runs on. Any close but 1000 does. */
+export const CLOSE_LEFT = 4100;
 export const CLOSE_GOING = 1001;
 export const CLOSE_LOST = 1006;
 export const CLOSE_FAILED = 1011;
@@ -50,14 +53,15 @@ export const endedWords = (why: Why, status: number | null): Words => {
   }
 };
 
-/** What a close that wasn't an ending the server said means, in words; null for one we asked for. */
-export const closeWords = (code: number, reason: string): { readonly why: Why | null; readonly status: number | null; readonly words: Words | null } => {
+/** What a close that wasn't an ending the server said means, in words. */
+export const closeWords = (code: number, reason: string): { readonly why: Why | null; readonly status: number | null; readonly words: Words } => {
   const why = CLOSE[code] ?? null;
   if (why !== null) {
     const status = why === "exit" && /^-?\d+$/.test(reason.trim()) ? Number(reason.trim()) : null;
     return { why, status, words: endedWords(why, status) };
   }
-  if (code === CLOSE_NORMAL) return { why: null, status: null, words: null };
+  // Ours is never read: a 1000 the server sends is another's close, from another window or the list.
+  if (code === CLOSE_NORMAL) return { why: null, status: null, words: { title: "The terminal was closed.", detail: "It was closed from another window." } };
   if (code === CLOSE_FAILED) return { why: null, status: null, words: { title: "The terminal failed on the server.", detail: "Open a new one." } };
   return { why: null, status: null, words: { title: "The connection to the terminal dropped.", detail: "The shell may still be running on its machine." } };
 };
@@ -90,50 +94,152 @@ export const askTicket = async (session: string, rows: number, cols: number, att
 /** The terminal's WebSocket address, from the page's own. */
 export const socketUrl = (session: string, at: Location = window.location): string => `${at.protocol === "https:" ? "wss:" : "ws:"}//${at.host}/sessions/${encodeURIComponent(session)}/terminal`;
 
-/** What the console does with the output it hasn't drawn yet: it keeps this much of the latest, for a screen drawn afresh. */
+/** The most the frame is given and hasn't drawn yet; the rest the console holds. */
+export const WINDOW = 1 << 20;
+/** The most one piece given to the frame holds. */
+export const PIECE = 64 * 1024;
+/** What a cut keeps of the latest, for a screen drawn afresh. */
 export const KEEP_TAIL = 256 * 1024;
-/** Past this much not yet drawn, the console does as the server does for a slow viewer: drops what waits, and draws the tail afresh. */
-export const MAX_WAITING = 8 * 1024 * 1024;
+/** Past this much held, the console does as the server does for a slow viewer: drops what it holds, and draws the latest afresh. */
+export const MAX_HELD = 8 * 1024 * 1024;
+
+/** What goes to the frame: output of an epoch, or a screen started afresh. */
+export type Give = { readonly t: "out"; readonly data: Uint8Array; readonly epoch: number } | { readonly t: "reset" };
+
+/** The latest `keep` bytes of `chunks`, started after a newline where there is one, else after any character cut in two. */
+export const tailOf = (chunks: ReadonlyArray<Uint8Array>, keep: number): Uint8Array => {
+  let n = 0;
+  let from = chunks.length;
+  while (from > 0 && n < keep) {
+    from -= 1;
+    n += chunks[from]?.length ?? 0;
+  }
+  const all = new Uint8Array(n);
+  let at = 0;
+  for (const c of chunks.slice(from)) {
+    all.set(c, at);
+    at += c.length;
+  }
+  let tail = all.subarray(Math.max(0, all.length - keep));
+  if (tail.length === all.length) return all;
+  const nl = tail.indexOf(0x0a);
+  if (nl !== -1 && nl < tail.length - 1) tail = tail.subarray(nl + 1);
+  else {
+    let i = 0;
+    while (i < tail.length && ((tail[i] ?? 0) & 0xc0) === 0x80) i += 1;
+    tail = tail.subarray(i);
+  }
+  return tail.slice();
+};
 
 /**
- * The output waiting for the frame to draw it, and the latest of it kept: a browser can't stop
- * reading a socket, so what the frame hasn't drawn is bounded here (docs/blood-terminals.md).
+ * The output on its way to the frame (docs/blood-terminals.md, "The console"). A browser can't stop
+ * reading a socket, so the console bounds it: the frame is given at most `WINDOW` it hasn't drawn,
+ * and the console holds the rest; past `MAX_HELD` held, it drops what it holds and gives the latest
+ * `KEEP_TAIL` afresh. What the frame was given and hasn't drawn counts toward `WINDOW` whatever its
+ * epoch (each start afresh is a new one), so no cut lets more pile up in the frame; the epoch says
+ * only where the terminal's answers may be sent again. From a replay until the frame has drawn it, and while a cut's tail is drawn, the
+ * terminal's answers to old questions in it (`ESC[6n`, `ESC[c`) are not sent: `quiet`.
  */
 export class Backlog {
-  private waiting = 0;
-  private tail: Uint8Array[] = [];
-  private tailBytes = 0;
+  private epoch = 0;
+  /** Given to the frame and not drawn, of every epoch. */
+  private given = 0;
+  private held: Uint8Array[] = [];
+  private heldBytes = 0;
+  /** Of this epoch: bytes taken, bytes drawn, and drawn up to where quiet ends. */
+  private taken = 0;
+  private drawnBytes = 0;
+  private quietTo = 0;
+  private replaying = false;
 
-  /** Output came: `true` while it may go to the frame, `false` once too much waits (cut now). */
-  take(bytes: Uint8Array): boolean {
-    this.tail.push(bytes);
-    this.tailBytes += bytes.length;
-    while (this.tailBytes - (this.tail[0]?.length ?? 0) >= KEEP_TAIL && this.tail.length > 1) this.tailBytes -= this.tail.shift()?.length ?? 0;
-    this.waiting += bytes.length;
-    return this.waiting <= MAX_WAITING;
-  }
-
-  /** The frame drew `n` bytes. */
-  drawn(n: number): void {
-    this.waiting = Math.max(0, this.waiting - n);
-  }
-
-  /** The cut: what waits is dropped, and the latest kept goes to be drawn afresh. */
-  cut(): Uint8Array {
-    const out = new Uint8Array(this.tailBytes);
-    let at = 0;
-    for (const b of this.tail) {
-      out.set(b, at);
-      at += b.length;
+  /** Output came. `cut` when this is what made the console drop what it held. */
+  take(bytes: Uint8Array): { readonly give: Give[]; readonly cut: boolean } {
+    this.hold(bytes);
+    this.taken += bytes.length;
+    const give: Give[] = [];
+    let cut = false;
+    if (this.heldBytes > MAX_HELD) {
+      const tail = tailOf(this.held, KEEP_TAIL);
+      this.afresh(give);
+      this.hold(tail);
+      this.taken = tail.length;
+      if (!this.replaying) this.quietTo = tail.length;
+      cut = true;
     }
-    const sent = out.length > KEEP_TAIL ? out.subarray(out.length - KEEP_TAIL) : out;
-    // What waits now is what goes to the frame, no more.
-    this.waiting = sent.length;
-    return sent;
+    this.pump(give);
+    return { give, cut };
   }
 
-  get pending(): number {
-    return this.waiting;
+  /** The frame drew `bytes` of `epoch`: more may go. */
+  drawn(bytes: number, epoch: number): Give[] {
+    this.given = Math.max(0, this.given - bytes);
+    if (epoch === this.epoch) this.drawnBytes += bytes;
+    const give: Give[] = [];
+    this.pump(give);
+    return give;
+  }
+
+  /** The server skipped output for this viewer: what is held goes, and the screen starts afresh. */
+  skipped(): Give[] {
+    const give: Give[] = [];
+    this.afresh(give);
+    return give;
+  }
+
+  /** The server replays the shell's recent output: afresh, and quiet until `live` and all of it drawn. */
+  replay(): Give[] {
+    const give = this.skipped();
+    this.replaying = true;
+    return give;
+  }
+
+  /** What follows is the shell's as it comes: quiet only until what came before is drawn. */
+  live(): void {
+    if (!this.replaying) return;
+    this.replaying = false;
+    this.quietTo = this.taken;
+  }
+
+  /** Whether what the frame says was typed is the terminal answering old output, and not sent. */
+  get quiet(): boolean {
+    return this.replaying || this.drawnBytes < this.quietTo;
+  }
+
+  /** Given to the frame and not drawn. */
+  get waiting(): number {
+    return this.given;
+  }
+
+  /** Held by the console, not yet given. */
+  get holding(): number {
+    return this.heldBytes;
+  }
+
+  private hold(bytes: Uint8Array): void {
+    if (bytes.length <= PIECE) this.held.push(bytes);
+    else for (let at = 0; at < bytes.length; at += PIECE) this.held.push(bytes.slice(at, at + PIECE));
+    this.heldBytes += bytes.length;
+  }
+
+  private afresh(give: Give[]): void {
+    this.epoch += 1;
+    this.held = [];
+    this.heldBytes = 0;
+    this.taken = 0;
+    this.drawnBytes = 0;
+    this.quietTo = 0;
+    give.push({ t: "reset" });
+  }
+
+  private pump(give: Give[]): void {
+    while (this.held.length > 0 && this.given < WINDOW) {
+      const data = this.held.shift();
+      if (data === undefined) break;
+      this.heldBytes -= data.length;
+      this.given += data.length;
+      give.push({ t: "out", data, epoch: this.epoch });
+    }
   }
 }
 

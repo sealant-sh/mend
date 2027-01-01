@@ -8,10 +8,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { listTerminals } from "#/api/routes.ts";
 import { since } from "#/lib/time.ts";
-import { ansiFor, askTicket, Backlog, canClose, CLOSE_NORMAL, closeWords, endedWords, INPUT_MAX, PER_SESSION, PROTOCOL, readControl, socketUrl, TICKET_OFFER, type Why } from "#/lib/terminal.ts";
+import { ansiFor, askTicket, Backlog, canClose, CLOSE_LEFT, CLOSE_NORMAL, closeWords, endedWords, type Give, INPUT_MAX, PER_SESSION, PROTOCOL, readControl, socketUrl, TICKET_OFFER, type Why } from "#/lib/terminal.ts";
 import { useWide } from "#/lib/wide.ts";
 import type { Words } from "#/lib/words.ts";
-import { type Colors, readFromFrame, safeLink, type ToFrame } from "#/terminal/messages.ts";
+import { type Arrow, type Colors, readFromFrame, safeLink, type ToFrame } from "#/terminal/messages.ts";
 
 /**
  * A session's terminals, in its workspace (docs/blood-terminals.md): the owner's alone. Each is a
@@ -19,7 +19,10 @@ import { type Colors, readFromFrame, safeLink, type ToFrame } from "#/terminal/m
  * console holds the socket. Up to four at once, each in a tab; what ends one is said in its place.
  */
 
-/** Reattaching to a running shell with its recent screen is the server's piece 3b: until then, not offered. */
+/**
+ * Attaching again to a shell left running, with its recent screen, is the server's piece 3b
+ * (#2455): until it is in, not offered, and a terminal left running is only in the list.
+ */
 const REATTACH = false;
 
 const isMac = (): boolean => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -55,7 +58,34 @@ interface Pane {
   readonly key: number;
   readonly title: string;
   readonly phase: Phase;
+  /** The terminal attached to again, when the pane opened for one left running; else a new shell. */
+  readonly attach: string | null;
+  /** The server's id for it, once its ticket came. */
+  readonly terminal: string | null;
 }
+
+/**
+ * The terminals this tab left running (the session or the page left), by session: coming back
+ * attaches to them again without being asked. Kept for the tab alone, in its session storage;
+ * without it, they are only in the list of those running without a window.
+ */
+const LEFT_KEY = (session: string) => `mend.terminals.left.${session}`;
+const readLeft = (session: string): ReadonlyArray<string> => {
+  try {
+    const v: unknown = JSON.parse(sessionStorage.getItem(LEFT_KEY(session)) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && /^[0-9a-f]{16}$/.test(x)).slice(0, PER_SESSION) : [];
+  } catch {
+    return [];
+  }
+};
+const writeLeft = (session: string, ids: ReadonlyArray<string>) => {
+  try {
+    if (ids.length === 0) sessionStorage.removeItem(LEFT_KEY(session));
+    else sessionStorage.setItem(LEFT_KEY(session), JSON.stringify(ids));
+  } catch {
+    // discard: without storage, a terminal left running is still in the list, to close or open again.
+  }
+};
 
 export function TerminalView({ session, runs, working, onConversation }: { readonly session: string; readonly runs: boolean; readonly working: boolean; readonly onConversation: () => void }) {
   const [panes, setPanes] = useState<ReadonlyArray<Pane>>([]);
@@ -65,6 +95,8 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
   const [refused, setRefused] = useState<Words | null>(null);
   const next = useRef(1);
   const root = useRef<HTMLDivElement>(null);
+  /** The panes closed by their ×: their shells end. Any other pane that goes leaves its shell running. */
+  const ending = useRef(new Set<number>());
   const wide = useWide();
   const others = useQuery({
     queryKey: ["terminals", session],
@@ -77,13 +109,13 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
   });
   useKeyboardRoom(root);
 
-  const open = () => {
+  const open = useCallback((attach: string | null = null) => {
     const key = next.current;
     next.current += 1;
     setRefused(null);
-    setPanes((p) => [...p, { key, title: "", phase: { kind: "opening" } }]);
+    setPanes((p) => [...p, { key, title: "", phase: { kind: "opening" }, attach, terminal: attach }]);
     setShown(key);
-  };
+  }, []);
   const update = useCallback((key: number, change: (p: Pane) => Pane) => setPanes((ps) => ps.map((p) => (p.key === key ? change(p) : p))), []);
   const remove = useCallback((key: number) => {
     setPanes((ps) => {
@@ -92,6 +124,13 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
       return left;
     });
   }, []);
+  const end = useCallback(
+    (key: number) => {
+      ending.current.add(key);
+      remove(key);
+    },
+    [remove],
+  );
   const onPhase = useCallback(
     (key: number, phase: Phase) => {
       // Four open already is said by "New terminal", with those to close: never a tab of its own.
@@ -105,22 +144,39 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
     },
     [others, remove, update],
   );
+
+  // What this tab would leave running, kept as it changes: a page closed runs no cleanup.
+  const running = panes.filter((p) => p.terminal !== null && (p.phase.kind === "opening" || p.phase.kind === "live")).map((p) => p.terminal ?? "");
+  const runningKey = running.join(",");
+  useEffect(() => writeLeft(session, runningKey === "" ? [] : runningKey.split(",")), [session, runningKey]);
+
+  // Back to the session: the terminals this tab left, still running, attached to again.
+  const reattached = useRef(false);
+  const listed = others.data?.terminals;
+  useEffect(() => {
+    if (!REATTACH || reattached.current || listed === undefined) return;
+    reattached.current = true;
+    const detachedNow = new Set(listed.filter((t) => !t.attached).map((t) => t.terminal));
+    for (const id of readLeft(session)) if (detachedNow.has(id)) open(id);
+  }, [listed, session, open]);
+
   const live = panes.filter((p) => p.phase.kind === "opening" || p.phase.kind === "live").length;
-  const detached = (others.data?.terminals ?? []).filter((t) => !t.attached);
+  const mineHere = new Set(panes.map((p) => p.terminal));
+  const detached = (listed ?? []).filter((t) => !t.attached && !mineHere.has(t.terminal));
 
   return (
     <div ref={root} className="flex h-full min-h-0 flex-col">
       {panes.length === 0 ? (
-        <Intro runs={runs} working={working} refused={refused} onOpen={open} onConversation={onConversation} />
+        <Intro runs={runs} working={working} refused={refused} onOpen={() => open()} onConversation={onConversation} />
       ) : (
         <>
           <div className="flex shrink-0 items-center border-b">
             <ul aria-label="Terminals" className="flex min-w-0 items-center gap-1 overflow-x-auto px-3 lg:px-4">
               {panes.map((p, i) => (
-                <TerminalTab key={p.key} n={i + 1} pane={p} chosen={shown === p.key} onChoose={() => setShown(p.key)} onEnd={() => remove(p.key)} />
+                <TerminalTab key={p.key} n={i + 1} pane={p} chosen={shown === p.key} onChoose={() => setShown(p.key)} onEnd={() => end(p.key)} />
               ))}
             </ul>
-            <Button variant="ghost" size="sm" className="mr-2 ml-1 shrink-0 max-lg:h-11" disabled={live >= PER_SESSION || !runs} onClick={open}>
+            <Button variant="ghost" size="sm" className="mr-2 ml-1 shrink-0 max-lg:h-11" disabled={live >= PER_SESSION || !runs} onClick={() => open()}>
               <PlusIcon aria-hidden />
               New terminal
             </Button>
@@ -135,7 +191,24 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
           {working ? <p className="shrink-0 border-b bg-warning/5 px-4 py-2 text-meta text-foreground lg:px-6">The agent is working in this workspace: what you change goes into its checkpoint.</p> : null}
           <div className="relative min-h-0 flex-1">
             {panes.map((p, i) => (
-              <TerminalPane key={p.key} n={i + 1} session={session} runs={runs} visible={shown === p.key} phase={p.phase} onPhase={(phase) => onPhase(p.key, phase)} onTitle={(title) => update(p.key, (x) => ({ ...x, title }))} onLink={setLink} onSaid={setSaid} onNew={open} onConversation={onConversation} wide={wide} />
+              <TerminalPane
+                key={p.key}
+                n={i + 1}
+                session={session}
+                attach={p.attach}
+                runs={runs}
+                visible={shown === p.key}
+                phase={p.phase}
+                endsOnPurpose={() => ending.current.has(p.key)}
+                onPhase={(phase) => onPhase(p.key, phase)}
+                onTerminal={(terminal) => update(p.key, (x) => ({ ...x, terminal }))}
+                onTitle={(title) => update(p.key, (x) => ({ ...x, title }))}
+                onLink={setLink}
+                onSaid={setSaid}
+                onNew={() => open()}
+                onConversation={onConversation}
+                wide={wide}
+              />
             ))}
           </div>
           <p className="shrink-0 px-4 pt-1.5 pb-2 text-meta text-foreground-2 max-lg:hidden lg:px-6">
@@ -143,7 +216,7 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
           </p>
         </>
       )}
-      {detached.length === 0 ? null : <Detached terminals={detached} loud={refused !== null} />}
+      {detached.length === 0 ? null : <Detached terminals={detached} loud={refused !== null} onOpen={(id) => open(id)} />}
       <p role="status" className="sr-only">
         {said}
       </p>
@@ -253,7 +326,7 @@ function Intro({ runs, working, refused, onOpen, onConversation }: { readonly ru
  * Terminals of the session still running with no window here (docs/blood-terminals.md, 3a): they
  * count toward the session's four, so when a fifth is refused they are the ones to close.
  */
-function Detached({ terminals, loud }: { readonly terminals: ReadonlyArray<{ readonly terminal: string; readonly opened_at: string; readonly last_key_at?: string }>; readonly loud: boolean }) {
+function Detached({ terminals, loud, onOpen }: { readonly terminals: ReadonlyArray<{ readonly terminal: string; readonly opened_at: string; readonly last_key_at?: string }>; readonly loud: boolean; readonly onOpen: (terminal: string) => void }) {
   return (
     <section aria-label="Terminals running without a window" className={cn("shrink-0 border-t px-4 py-2 lg:px-6", loud && "bg-warning/5")}>
       <p className={cn("text-meta font-medium", loud ? "text-foreground" : "text-foreground-2")}>{loud ? "These count toward the four: close one to open another." : "Still running without a window"}</p>
@@ -270,7 +343,7 @@ function Detached({ terminals, loud }: { readonly terminals: ReadonlyArray<{ rea
               </Button>
             ) : null}
             {REATTACH ? (
-              <Button variant="ghost" size="sm" className="max-lg:h-11">
+              <Button variant="ghost" size="sm" className="max-lg:h-11" onClick={() => onOpen(t.terminal)}>
                 Open again
               </Button>
             ) : null}
@@ -315,21 +388,22 @@ function LinkDialog({ url, onClose }: { readonly url: string | null; readonly on
 const enc = new TextEncoder();
 
 /** The keys a phone's keyboard lacks, as the shell reads them: Ctrl+C first, which people need most. */
-const PHONE_KEYS: ReadonlyArray<{ readonly label: string; readonly name: string; readonly seq: string }> = [
+/** An arrow goes to the frame by name: it sends the key as the program asked (application cursor keys, or not). */
+const PHONE_KEYS: ReadonlyArray<{ readonly label: string; readonly name: string; readonly seq: string | Arrow }> = [
   { label: "Ctrl+C", name: "", seq: "\u0003" },
   { label: "Esc", name: "", seq: "\u001b" },
   { label: "Tab", name: "", seq: "\t" },
-  { label: "←", name: "left", seq: "\u001b[D" },
-  { label: "↑", name: "up", seq: "\u001b[A" },
-  { label: "↓", name: "down", seq: "\u001b[B" },
-  { label: "→", name: "right", seq: "\u001b[C" },
+  { label: "←", name: "left", seq: "left" },
+  { label: "↑", name: "up", seq: "up" },
+  { label: "↓", name: "down", seq: "down" },
+  { label: "→", name: "right", seq: "right" },
   { label: "/", name: "slash", seq: "/" },
   { label: "-", name: "dash", seq: "-" },
   { label: "|", name: "pipe", seq: "|" },
 ];
 
 /** One terminal: its frame, its socket, and what ends it. */
-function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLink, onSaid, onNew, onConversation, wide }: { readonly n: number; readonly session: string; readonly runs: boolean; readonly visible: boolean; readonly phase: Phase; readonly onPhase: (p: Phase) => void; readonly onTitle: (t: string) => void; readonly onLink: (url: string) => void; readonly onSaid: (s: string) => void; readonly onNew: () => void; readonly onConversation: () => void; readonly wide: boolean }) {
+function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose, onPhase, onTerminal, onTitle, onLink, onSaid, onNew, onConversation, wide }: { readonly n: number; readonly session: string; readonly attach: string | null; readonly runs: boolean; readonly visible: boolean; readonly phase: Phase; readonly endsOnPurpose: () => boolean; readonly onPhase: (p: Phase) => void; readonly onTerminal: (id: string) => void; readonly onTitle: (t: string) => void; readonly onLink: (url: string) => void; readonly onSaid: (s: string) => void; readonly onNew: () => void; readonly onConversation: () => void; readonly wide: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const socket = useRef<WebSocket | null>(null);
@@ -338,11 +412,20 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
   const [ctrlOn, setCtrlOn] = useState(false);
   const [themed, setThemed] = useState(false);
   const [skipped, setSkipped] = useState(false);
+  const [note, setNote] = useState<Words | null>(null);
   const started = useRef(false);
-  const handlers = useRef({ onPhase, onTitle, onLink, onSaid });
-  handlers.current = { onPhase, onTitle, onLink, onSaid };
+  /** The close the pane went with, once it went (× closes, anything else leaves): nothing of its socket is heeded after. */
+  const gone = useRef<number | null>(null);
+  const handlers = useRef({ onPhase, onTerminal, onTitle, onLink, onSaid, endsOnPurpose });
+  handlers.current = { onPhase, onTerminal, onTitle, onLink, onSaid, endsOnPurpose };
 
   const toFrame = useCallback((m: ToFrame) => frame.current?.contentWindow?.postMessage(m, "*"), []);
+  const give = useCallback(
+    (gs: ReadonlyArray<Give>) => {
+      for (const g of gs) toFrame(g);
+    },
+    [toFrame],
+  );
   const send = useCallback((text: string) => {
     const ws = socket.current;
     if (ws === null || ws.readyState !== WebSocket.OPEN) return;
@@ -352,37 +435,67 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
   const theme = useCallback(() => {
     if (box.current !== null) toFrame({ t: "theme", colors: colorsOf(box.current), fontSize: 13 });
   }, [toFrame]);
+  // A copy the frame couldn't make itself: the console's, where the browser lets it; else said.
+  const copy = useCallback((text: string) => {
+    if (text === "") return;
+    const said = (w: Words) => {
+      setNote(w);
+      handlers.current.onSaid(w.title);
+    };
+    const clip = navigator.clipboard as Clipboard | undefined;
+    if (clip === undefined) {
+      said({ title: "Copying needs https or localhost.", detail: "This console is reached over plain http, where the browser doesn't let it copy." });
+      return;
+    }
+    // Only just after the person's own key in the frame, which activates this page too.
+    if (navigator.userActivation?.isActive !== true) {
+      said({ title: "The copy didn't reach the clipboard.", detail: "Press the copy keys again." });
+      return;
+    }
+    clip.writeText(text).then(
+      () => {
+        setNote(null);
+        handlers.current.onSaid("Copied.");
+      },
+      () => said({ title: "The browser refused to copy.", detail: "" }),
+    );
+  }, []);
 
   // The socket, opened once the frame says its size: a ticket asked first, one more asked once if
-  // the socket closes before it opens (a server started again forgets its tickets).
+  // the socket closes before it opens (a server started again forgets its tickets; a detached
+  // terminal's old viewer may not have gone yet), asking for the same terminal.
   const connect = useCallback(
     async (rows: number, cols: number, retried: boolean) => {
-      const t = await askTicket(session, rows, cols, null);
+      const t = await askTicket(session, rows, cols, attach);
+      // Gone while it asked: nothing opens, and the ticket, unused, is freed in its 30 s.
+      if (gone.current !== null) return;
       if (!t.ok) {
         handlers.current.onPhase({ kind: "failed", words: t.words, code: t.code });
         return;
       }
+      handlers.current.onTerminal(t.ticket.terminal);
       const ws = new WebSocket(socketUrl(session), [PROTOCOL, `${TICKET_OFFER}${t.ticket.ticket}`]);
       ws.binaryType = "arraybuffer";
       socket.current = ws;
       let opened = false;
       let ended: { readonly words: Words; readonly why: Why } | null = null;
-      // Said by its own status line above the terminal, once.
-      const skip = () => setSkipped(true);
       ws.addEventListener("open", () => {
+        // Gone while it connected: closed now, as the pane went (× ends it, leaving detaches it).
+        if (gone.current !== null) {
+          ws.close(gone.current);
+          return;
+        }
         opened = true;
         handlers.current.onPhase({ kind: "live" });
         toFrame({ t: "focus" });
       });
       ws.addEventListener("message", (e) => {
+        if (gone.current !== null) return;
         if (e.data instanceof ArrayBuffer) {
-          const bytes = new Uint8Array(e.data);
-          if (backlog.current.take(bytes)) toFrame({ t: "out", data: bytes });
-          else {
-            toFrame({ t: "reset" });
-            toFrame({ t: "out", data: backlog.current.cut() });
-            skip();
-          }
+          const r = backlog.current.take(new Uint8Array(e.data));
+          give(r.give);
+          // Said by its own status line above the terminal, once.
+          if (r.cut) setSkipped(true);
           return;
         }
         if (typeof e.data !== "string") return;
@@ -390,25 +503,27 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
         if (c === null) return;
         if (c.t === "ended") ended = { words: endedWords(c.why, c.status), why: c.why };
         else if (c.t === "skipped") {
-          toFrame({ t: "reset" });
-          skip();
-        } else if (c.t === "replay") toFrame({ t: "reset" });
+          give(backlog.current.skipped());
+          setSkipped(true);
+        } else if (c.t === "replay") give(backlog.current.replay());
+        else backlog.current.live();
       });
       ws.addEventListener("close", (e) => {
         socket.current = null;
-        toFrame({ t: "ended" });
+        if (gone.current !== null) return;
         if (!opened && !retried) {
           void connect(rows, cols, true);
           return;
         }
+        // Ended: keys go nowhere now.
+        toFrame({ t: "ended" });
         const c = closeWords(e.code, e.reason);
         const words = ended?.words ?? c.words;
-        if (words === null) return;
         handlers.current.onPhase({ kind: "ended", words, why: ended?.why ?? c.why });
         handlers.current.onSaid(`Terminal ${n}: ${words.title}`);
       });
     },
-    [session, toFrame, n],
+    [session, attach, toFrame, give, n],
   );
 
   useEffect(() => {
@@ -428,6 +543,8 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
           setThemed(true);
           return;
         case "in": {
+          // The terminal answering questions in output drawn again (a replay, a cut's tail): not the person's.
+          if (backlog.current.quiet) return;
           let data = m.data;
           // Ctrl from the phone's row: the next key typed, as its control character, then off.
           if (ctrl.current && data.length === 1) {
@@ -450,11 +567,14 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
           handlers.current.onLink(m.url);
           return;
         case "drawn":
-          backlog.current.drawn(m.bytes);
+          give(backlog.current.drawn(m.bytes, m.epoch));
+          return;
+        case "copied":
+          setNote(null);
+          handlers.current.onSaid("Copied.");
           return;
         case "copy":
-          // Only just after the person's own key in the frame, which activates this page too.
-          if (m.text !== "" && navigator.userActivation?.isActive === true) void navigator.clipboard.writeText(m.text).then(() => handlers.current.onSaid("Copied."));
+          copy(m.text);
           return;
         case "leave":
           if (m.back) box.current?.closest("[role=tabpanel]")?.querySelector<HTMLElement>("ul[aria-label=Terminals] [aria-current=true]")?.focus();
@@ -464,7 +584,7 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [connect, send, theme]);
+  }, [connect, send, theme, give, copy]);
 
   // Light or dark changed (the person's setting, or the system's): the terminal follows.
   useEffect(() => {
@@ -478,8 +598,18 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
     };
   }, [theme]);
 
-  // Closed on purpose when the pane goes: the shell ends.
-  useEffect(() => () => socket.current?.close(CLOSE_NORMAL), []);
+  // The pane goes: closed on purpose by its ×, and its shell ends; any other way (the session or
+  // the page left) it detaches, and its shell runs on. A socket still connecting is closed by its
+  // `open`, as it can't carry a code before.
+  useEffect(() => {
+    gone.current = null;
+    return () => {
+      const code = handlers.current.endsOnPurpose() ? CLOSE_NORMAL : CLOSE_LEFT;
+      gone.current = code;
+      const ws = socket.current;
+      if (ws !== null && ws.readyState === WebSocket.OPEN) ws.close(code);
+    };
+  }, []);
 
   const over = phase.kind === "ended" || phase.kind === "failed";
   // A new terminal only where one can open: the workspace runs, and the person may.
@@ -512,6 +642,13 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
           Some output was skipped: the terminal shows the latest.
         </p>
       ) : null}
+      {note === null ? null : (
+        <div className="mx-4 mb-2 lg:mx-6">
+          <InlineAlert tone="info" title={note.title}>
+            {note.detail}
+          </InlineAlert>
+        </div>
+      )}
       <iframe ref={frame} title={`Terminal ${n}`} sandbox="allow-scripts" src="/frame/terminal" className={cn("min-h-0 w-full flex-1 border-0 bg-background", themed ? "" : "invisible", phase.kind === "failed" ? "hidden" : "", over ? "opacity-70" : "")} />
       {!wide && !over ? (
         <div className="flex shrink-0 gap-1 overflow-x-auto border-t px-2 py-1.5" role="group" aria-label="Keys">
@@ -522,7 +659,8 @@ function TerminalPane({ n, session, runs, visible, phase, onPhase, onTitle, onLi
               size="sm"
               className="h-11 min-w-11 shrink-0"
               onClick={() => {
-                send(k.seq);
+                if (k.seq === "up" || k.seq === "down" || k.seq === "left" || k.seq === "right") toFrame({ t: "key", name: k.seq });
+                else send(k.seq);
                 toFrame({ t: "focus" });
               }}
             >

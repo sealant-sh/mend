@@ -324,7 +324,8 @@ emulator. The console keeps the WebSocket and its ticket; the frame never sees e
 
 - **Its policy** (`FRAME_CSP`, `apps/mend-server/src/console.blood`): `default-src 'none';
   script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self';
-  connect-src 'none'; frame-ancestors 'self'`, Trusted Types as in the console. Inline styles are
+  connect-src 'none'; frame-ancestors 'self'`, Trusted Types as in the console, and `sandbox
+  allow-scripts`, so the page has no origin even when opened directly at `/frame/terminal`. Inline styles are
   the emulator's, and only here: the console's own policy (`CONSOLE_CSP`) stays as it was, with
   `frame-src 'self'` added.
 - **Its files, by name.** A frame with no origin loads its script and stylesheet as cross-origin
@@ -335,25 +336,51 @@ emulator. The console keeps the WebSocket and its ticket; the frame never sees e
 - **Its messages** (`web/src/terminal/messages.ts`), each side taking only these shapes, only from
   the other's window (the console checks `e.source` and the opaque origin `"null"`; the frame checks
   `window.parent` and posts to the console's origin, read from its own address):
-  - to the frame: `out` (bytes, at most 1 MiB), `reset`, `ended`, `theme` (plain colours, the 16
-    ANSI ones among them, and a font size), `focus`;
+  - to the frame: `out` (bytes, at most 1 MiB, with the console's epoch), `reset`, `ended`, `key`
+    (a phone's arrow, by name), `theme` (plain colours, the 16 ANSI ones among them, and a font
+    size), `focus`;
   - from the frame: `ready` and `size` (rows 1–500, cols 1–1,000), `themed`, `in` (keys, at most
-    64 KiB), `title` (200), `link` (an address, 2,048), `drawn` (bytes), `copy` (1 MiB), `leave`.
+    64 KiB; a longer paste comes in pieces, never splitting a surrogate pair), `title` (200), `link`
+    (an address, 2,048), `drawn` (bytes, and the epoch they came with), `copied`, `copy` (1 MiB),
+    `leave`.
 - **Back-pressure.** A browser can't stop reading a WebSocket, so the server's 1 MiB cut for a slow
-  viewer may never come. The frame says what it drew (xterm's `write` callback); past 8 MiB not yet
-  drawn, the console does as the server does: drops what waits, resets the screen, draws the last
-  256 KiB it kept, and says output was skipped, in a line of its own outside the terminal's text.
-- **Copy, paste, links, titles.** The frame may not write the clipboard: Ctrl+Shift+C (⌘C) sends its
-  selection to the console, which writes it only while `navigator.userActivation.isActive` (a key
-  in the frame activates the page above it for a moment; a compromised frame can't fake one), at
-  most 1 MiB, and says "Copied". Paste is the browser's own, Ctrl+Shift+V (⌘V); Ctrl+V is the
-  shell's ^V. A link the shell prints (OSC 8) is only reported: the console shows its address in a
+  viewer may never come (a hidden tab's timers slow its drawing). The frame says what it drew
+  (xterm's `write` callback). The console gives it at most 1 MiB it hasn't drawn, whatever was
+  started afresh since, and holds the rest (`Backlog`, `web/src/lib/terminal.ts`, tested with a
+  frame that draws slowly over many cuts). Past 8 MiB held, it does as the server does: drops what
+  it holds, resets the screen (`ESC c`, written in its turn, so nothing given before it is drawn
+  after it), gives the last 256 KiB, started after a newline where there is one, and says output
+  was skipped, in a line of its own outside the terminal's text. xterm's own `reset()` is not used:
+  it leaves its write buffer to be drawn after.
+- **Old questions drawn again.** A replay (reattaching) or a cut's tail may hold questions to the
+  terminal (`ESC[6n`, `ESC[c`, colour queries), which xterm answers as if typed. From `replay`
+  until the frame has drawn everything before `live`, and while a cut's tail is drawn, the console
+  sends nothing the frame says was typed. It goes by the frame's `drawn`, not by `live`'s arrival.
+- **Copy, paste, links, titles.** Ctrl+Shift+C (⌘C) copies the selection, at most 1 MiB, with the
+  browser's own copy in the frame (`execCommand("copy")` on the person's key), which needs no https:
+  many people reach their own server over plain http, where the page has no `navigator.clipboard`.
+  Where the frame's copy is refused, it sends the selection to the console, which writes it only
+  while `navigator.userActivation.isActive`; where it can't (plain http, or the browser refuses),
+  it says so in words. Either way a key in the frame allows a copy for a few seconds, so a
+  compromised frame could put text of its own on the clipboard just after any key typed in it:
+  paste what came from a terminal with the care owed to what a program printed. Paste is the
+  browser's own, Ctrl+Shift+V (⌘V); Ctrl+V is the shell's ^V. A link the shell prints (OSC 8) is only reported: the console shows its address in a
   dialog of its own and opens http and https alone, with `noopener`. OSC 52 is off (no clipboard
   add-on). A title a program sets stays in its terminal's entry.
 - **Keyboard.** Tab is the shell's; Esc then Tab, with nothing typed between, leaves the terminal
-  (Esc then Shift+Tab goes back), so no keyboard is trapped. The × of a live terminal is "End
-  Terminal N": it closes with 1000 and the shell ends. On a phone a row of keys a phone lacks:
-  Ctrl+C, Esc, Tab, the arrows, `/`, `-`, `|`, and a Ctrl that takes the next key and goes off.
+  (Esc then Shift+Tab goes back), so no keyboard is trapped. On a phone a row of keys a phone lacks:
+  Ctrl+C, Esc, Tab, the arrows, `/`, `-`, `|`, and a Ctrl that takes the next key and goes off. An
+  arrow goes to the frame by name, which sends `ESC O A` once a program turned on application
+  cursor keys (less, htop, anything with ncurses) and `ESC [ A` otherwise.
+- **Ending and leaving.** Only a terminal's × ends its shell: "End Terminal N" closes with 1000.
+  Looking at Change or Conversation only hides the terminals (kept mounted, their frames never
+  moved, never fitted to no size). Leaving the session or the page detaches them: the console
+  closes with 4100 (a page closing, with 1001), and the shell runs on. × while the ticket is asked
+  for opens nothing; × while the socket connects closes it with 1000 as it opens. A socket that
+  closes before it opens is asked for once more, with the same `attach`, so a retry never opens a
+  second shell. The tab remembers which terminals it left (its session storage); with 3b, coming
+  back to the session's Terminal tab attaches to them again unasked, and the list's "Open again"
+  is for those another window left.
 - **Colours.** The terminal follows the console's light or dark theme from its first paint (the
   frame is shown once it says `themed`). Its 16 ANSI colours are chosen to read at 4.5:1 or more on
   each background (`web/src/lib/terminal.ts`, measured in its test).

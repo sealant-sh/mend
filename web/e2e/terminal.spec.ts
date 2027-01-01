@@ -1,4 +1,4 @@
-import type { Page, WebSocket } from "@playwright/test";
+import type { Page, WebSocket, WebSocketRoute } from "@playwright/test";
 
 import { appendEvent, invite, signInAs } from "./api.ts";
 import { expect, expectAccessible, test } from "./fixtures.ts";
@@ -12,9 +12,6 @@ import { madeUpPassword, type Person, type Server } from "./rig.ts";
  */
 
 test.use({ terminals: true });
-
-// Until #2454 is in blood the server may send a frame after its own close, which Chromium reports.
-const AFTER_CLOSE = /Data frame received after close/;
 
 const signIn = async (page: Page, server: Server, who: Pick<Person, "login" | "password">) => {
   await page.goto(`${server.url}/sign-in`);
@@ -48,6 +45,46 @@ const sent = (page: Page): string[] => {
   return out;
 };
 
+/**
+ * The terminal's sockets, through the test: each passed on to the server once `hold` lets it (the
+ * page's socket connects meanwhile), with the code the page closed it with.
+ */
+const routed = async (page: Page, server: Server) => {
+  let release: () => void = () => {};
+  let held: Promise<void> = Promise.resolve();
+  const r = {
+    sockets: [] as WebSocketRoute[],
+    closes: [] as number[],
+    /** Sockets from now on wait, connecting, until `let` is called. */
+    hold() {
+      held = new Promise((done) => {
+        release = done;
+      });
+    },
+    let: () => release(),
+    /** Each socket's first, instead of the server: closed at once, before it opened. */
+    refuseNext: 0,
+  };
+  await page.routeWebSocket(`${server.url.replace(/^http/, "ws")}/sessions/*/terminal`, async (ws) => {
+    r.sockets.push(ws);
+    if (r.refuseNext > 0) {
+      r.refuseNext -= 1;
+      await ws.close({ code: 4004, reason: "" });
+      return;
+    }
+    await held;
+    const up = ws.connectToServer();
+    // Once for each socket: Playwright may say a page's close twice.
+    let closed = false;
+    ws.onClose((code, reason) => {
+      if (!closed) r.closes.push(code ?? 1005);
+      closed = true;
+      void up.close(code === undefined ? {} : { code, reason: reason ?? "" });
+    });
+  });
+  return r;
+};
+
 const openOne = async (page: Page, server: Server, sid: string) => {
   await page.goto(`${server.url}/s/${sid}`);
   await page.getByRole("tab", { name: "Terminal" }).click();
@@ -74,8 +111,7 @@ test("only the session's owner is offered a terminal, and it opens in words that
   await expectAccessible(page);
 });
 
-test("a terminal takes what is typed, says its size, and a phone's Ctrl+C reaches the shell", async ({ page, server, ada, watched }) => {
-  watched.allow(AFTER_CLOSE);
+test("a terminal takes what is typed, says its size, and a phone's Ctrl+C reaches the shell", async ({ page, server, ada}) => {
   const frames = sent(page);
   const { sid } = await session(server, ada);
   await signIn(page, server, ada);
@@ -97,8 +133,7 @@ test("a terminal takes what is typed, says its size, and a phone's Ctrl+C reache
   await expectAccessible(page);
 });
 
-test("a shell's end is said in words, with its status; its last screen stays, and its tab is ended", async ({ page, server, ada, watched }) => {
-  watched.allow(AFTER_CLOSE);
+test("a shell's end is said in words, with its status; its last screen stays, and its tab is ended", async ({ page, server, ada}) => {
   const { sid } = await session(server, ada);
   await signIn(page, server, ada);
   await openOne(page, server, sid);
@@ -113,8 +148,7 @@ test("a shell's end is said in words, with its status; its last screen stays, an
   await expectAccessible(page);
 });
 
-test("a stopped workspace offers no new terminal, only how to start it again", async ({ page, server, ada, pg, watched }) => {
-  watched.allow(AFTER_CLOSE);
+test("a stopped workspace offers no new terminal, only how to start it again", async ({ page, server, ada, pg}) => {
   const { sid } = await session(server, ada);
   await signIn(page, server, ada);
   await openOne(page, server, sid);
@@ -129,8 +163,7 @@ test("a stopped workspace offers no new terminal, only how to start it again", a
   await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute("aria-selected", "true");
 });
 
-test("a fifth terminal is refused by New terminal, in words, and makes no tab", async ({ page, server, ada, watched }) => {
-  watched.allow(AFTER_CLOSE);
+test("a fifth terminal is refused by New terminal, in words, and makes no tab", async ({ page, server, ada}) => {
   const { op, sid } = await session(server, ada);
   await signIn(page, server, ada);
   await openOne(page, server, sid);
@@ -141,8 +174,7 @@ test("a fifth terminal is refused by New terminal, in words, and makes no tab", 
   await expectAccessible(page);
 });
 
-test("output that was skipped is said apart from the shell's own", async ({ page, server, ada, watched }) => {
-  watched.allow(AFTER_CLOSE);
+test("output that was skipped is said apart from the shell's own", async ({ page, server, ada}) => {
   const { sid } = await session(server, ada);
   await signIn(page, server, ada);
   await openOne(page, server, sid);
@@ -151,8 +183,7 @@ test("output that was skipped is said apart from the shell's own", async ({ page
   await expect(shownFrame(page).locator(".xterm-rows")).not.toContainText("Some output was skipped");
 });
 
-test("a copy goes to the clipboard through the console, just after the person's key in the terminal", async ({ page, server, ada, watched }) => {
-  watched.allow(AFTER_CLOSE);
+test("a copy goes to the clipboard through the console, just after the person's key in the terminal", async ({ page, server, ada}) => {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const { sid } = await session(server, ada);
   await signIn(page, server, ada);
@@ -167,8 +198,7 @@ test("a copy goes to the clipboard through the console, just after the person's 
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("copy");
 });
 
-test("Esc then Tab leaves the terminal for the page; Tab alone stays in the shell", async ({ page, server, ada, watched }) => {
-  watched.allow(AFTER_CLOSE);
+test("Esc then Tab leaves the terminal for the page; Tab alone stays in the shell", async ({ page, server, ada}) => {
   const frames = sent(page);
   const { sid } = await session(server, ada);
   await signIn(page, server, ada);
@@ -181,8 +211,7 @@ test("Esc then Tab leaves the terminal for the page; Tab alone stays in the shel
   await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset["afterTerminal"] !== undefined)).toBe(true);
 });
 
-test("the terminal's frame is its own page, sandboxed with no origin, under its own policy", async ({ page, server, ada, watched }) => {
-  watched.allow(AFTER_CLOSE);
+test("the terminal's frame is its own page, sandboxed with no origin, under its own policy", async ({ page, server, ada}) => {
   const { sid } = await session(server, ada);
   await signIn(page, server, ada);
   await openOne(page, server, sid);
@@ -215,8 +244,7 @@ test("the terminal's frame is its own page, sandboxed with no origin, under its 
   expect(inside).toEqual(["no cookie", "no storage"]);
 });
 
-test("the agent working in the workspace is said only while a turn runs there", async ({ page, server, ada, pg, watched }) => {
-  watched.allow(AFTER_CLOSE);
+test("the agent working in the workspace is said only while a turn runs there", async ({ page, server, ada, pg}) => {
   const { op, sid } = await session(server, ada);
   await signIn(page, server, ada);
   await openOne(page, server, sid);
@@ -226,4 +254,175 @@ test("the agent working in the workspace is said only while a turn runs there", 
   appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
   pg.sql(server.db, `UPDATE turns SET phase = 'running' WHERE id = '${turn}'`);
   await expect(working).toBeVisible();
+});
+
+test("a terminal runs on while another tab of the session is looked at, its screen kept", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const r = await routed(page, server);
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  await typeIn(page, "started\r");
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("started");
+  await page.getByRole("tab", { name: /^Change/ }).click();
+  await expect(page.locator("iframe[title^=Terminal]")).toBeHidden();
+  await page.getByRole("tab", { name: "Conversation" }).click();
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("started");
+  await typeIn(page, "still here\r");
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("still here");
+  expect(r.sockets).toHaveLength(1);
+  expect(r.closes).toEqual([]);
+});
+
+test("a terminal's × ends its shell with 1000; leaving the session leaves it running, with another code", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const r = await routed(page, server);
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  await page.getByRole("button", { name: "End Terminal 1" }).click();
+  await expect.poll(() => r.closes).toEqual([1000]);
+  await page.getByRole("button", { name: "Open a terminal" }).click();
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("size");
+  await page.getByRole("link", { name: "Home" }).click();
+  await expect.poll(() => r.closes).toEqual([1000, 4100]);
+});
+
+test("× while the ticket is asked for opens nothing", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const r = await routed(page, server);
+  await signIn(page, server, ada);
+  let answer: () => void = () => {};
+  const answered = new Promise<void>((done) => {
+    answer = done;
+  });
+  await page.route(`${server.url}/sessions/*/terminals`, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await answered;
+    return route.continue();
+  });
+  await page.goto(`${server.url}/s/${sid}`);
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  const asked = page.waitForRequest((q) => q.method() === "POST" && q.url().endsWith("/terminals"));
+  await page.getByRole("button", { name: "Open a terminal" }).click();
+  await asked;
+  await page.getByRole("button", { name: "End Terminal 1" }).click();
+  const came = page.waitForResponse((q) => q.request().method() === "POST" && q.url().endsWith("/terminals"));
+  answer();
+  await came;
+  // The page's next two frames drawn: whatever followed the answer has run.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  expect(r.sockets).toHaveLength(0);
+  await expect(page.getByRole("button", { name: "Open a terminal" })).toBeVisible();
+});
+
+test("× while the socket connects closes it with 1000 as it opens, and opens no other", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const r = await routed(page, server);
+  await signIn(page, server, ada);
+  r.hold();
+  await page.goto(`${server.url}/s/${sid}`);
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.getByRole("button", { name: "Open a terminal" }).click();
+  await expect.poll(() => r.sockets.length).toBe(1);
+  await page.getByRole("button", { name: "End Terminal 1" }).click();
+  r.let();
+  await expect.poll(() => r.closes).toEqual([1000]);
+  expect(r.sockets).toHaveLength(1);
+});
+
+test("a socket that closes before it opens is tried once more, and the terminal then takes keys", async ({ page, server, ada }) => {
+  const frames = sent(page);
+  const { sid } = await session(server, ada);
+  const r = await routed(page, server);
+  r.refuseNext = 1;
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  expect(r.sockets).toHaveLength(2);
+  await typeIn(page, "after the retry\r");
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("after the retry");
+  expect(frames.join("")).toContain("after the retry\r");
+});
+
+test("the terminal's answers to old questions in a replay aren't sent, and a key after it is", async ({ page, server, ada }) => {
+  const frames = sent(page);
+  const { sid } = await session(server, ada);
+  const r = await routed(page, server);
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  const ws = r.sockets[0];
+  if (ws === undefined) throw new Error("no socket");
+  const before = frames.length;
+  // What a reattach says: a replay holding a question to the terminal (where is the cursor?), then live.
+  ws.send(JSON.stringify({ t: "replay", bytes: 20 }));
+  ws.send(Buffer.from("old prompt $ \u001b[6n\u001b[c"));
+  ws.send(JSON.stringify({ t: "live" }));
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("old prompt $");
+  await typeIn(page, "z");
+  await expect.poll(() => frames.slice(before).join("")).toContain("z");
+  // No answer went: a cursor report (ESC [ r ; c R) or the terminal's attributes (ESC [ ? … c).
+  const after = frames.slice(before).join("");
+  expect(after.includes("\u001b[")).toBe(false);
+});
+
+test("a phone's arrows follow the program: ESC [ at the prompt, ESC O once it asks for application keys", async ({ page, server, ada }) => {
+  const frames = sent(page);
+  const { sid } = await session(server, ada);
+  await signIn(page, server, ada);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openOne(page, server, sid);
+  await page.getByRole("button", { name: "↑ up" }).click();
+  await expect.poll(() => frames.includes("\u001b[A")).toBe(true);
+  // The stand-in echoes it: the terminal reads DECCKM on, as from less or htop.
+  await typeIn(page, "");
+  await page.keyboard.press("Escape");
+  await page.keyboard.type("[?1h mode on\r");
+  // Drawn after the mode's sequence in the echo: the terminal has read it.
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("mode on");
+  await page.getByRole("button", { name: "↑ up" }).click();
+  await expect.poll(() => frames.includes("\u001bOA")).toBe(true);
+});
+
+test("a paste over 64 KiB goes whole, its bracketed paste's end too", async ({ page, server, ada }) => {
+  const frames = sent(page);
+  const { sid } = await session(server, ada);
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  // Bracketed paste on, as a shell turns it on (echoed back by the stand-in).
+  await typeIn(page, "");
+  await page.keyboard.press("Escape");
+  await page.keyboard.type("[?2004h paste on\r");
+  // Drawn after the mode's sequence in the echo: the terminal has read it.
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("paste on");
+  const text = `${"a".repeat(70_000)}😀${"b".repeat(30_000)}`;
+  const before = frames.length;
+  await shownFrame(page)
+    .locator(".xterm-helper-textarea")
+    .evaluate((el, t) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", t);
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    }, text);
+  const bytes = Buffer.from(`\u001b[200~${text}\u001b[201~`).toString("latin1");
+  await expect.poll(() => frames.slice(before).join("").includes(bytes)).toBe(true);
+});
+
+test("a copy works on a console whose page can't use the clipboard API, as over plain http", async ({ page, server, ada }) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  // The console's page without navigator.clipboard, as a page over plain http is; the frame untouched.
+  await page.addInitScript(() => {
+    if (window.top === window) Object.defineProperty(Navigator.prototype, "clipboard", { get: () => undefined });
+  });
+  const { sid } = await session(server, ada);
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  await typeIn(page, "plain http\r");
+  const row = shownFrame(page).locator(".xterm-rows > div", { hasText: "plain http" }).last();
+  const box = await row.boundingBox();
+  await page.mouse.dblclick((box?.x ?? 0) + 12, (box?.y ?? 0) + (box?.height ?? 0) / 2);
+  await page.keyboard.press("Control+Shift+C");
+  const other = await page.context().newPage();
+  await other.goto(`${server.url}/sign-in`);
+  await other.bringToFront();
+  await expect.poll(() => other.evaluate(() => navigator.clipboard.readText())).toBe("plain");
+  await expect(page.getByText("Copying needs https or localhost.")).toHaveCount(0);
 });

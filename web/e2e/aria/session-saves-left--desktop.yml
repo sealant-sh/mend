@@ -31,6 +31,7 @@
     - tab "Conversation"
     - tab "Change"
     - tab "Saves" [selected]
+    - tab "Terminal"
   - tabpanel "Saves":
     - paragraph: Nothing is saved here yet, and earlier work is only on mac-mini.
     - region "Work left on other machines":

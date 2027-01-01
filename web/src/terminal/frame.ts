@@ -4,7 +4,7 @@ import "./frame.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 
-import { type FromFrame, MAX_COPY, MAX_KEYS, MAX_TITLE, MAX_URL, readToFrame } from "./messages.ts";
+import { arrowKeys, type FromFrame, MAX_COPY, MAX_TITLE, MAX_URL, pieces, readToFrame } from "./messages.ts";
 
 /**
  * The terminal's frame (docs/blood-terminals.md, "The console"): xterm.js in a document of its own,
@@ -33,17 +33,26 @@ const term = new Terminal({
 const fit = new FitAddon();
 term.loadAddon(fit);
 term.open(element);
-fit.fit();
 
-term.onData((d) => post({ t: "in", data: d.slice(0, MAX_KEYS) }));
-term.onBinary((d) => post({ t: "in", data: d.slice(0, MAX_KEYS) }));
+/** Fitted to the frame, unless it has no size: a terminal the console hides keeps its own. */
+const fitted = () => {
+  if (element.clientWidth > 0 && element.clientHeight > 0) fit.fit();
+};
+fitted();
+
+// Keys, and a paste of any length, in pieces the console takes whole.
+const typed = (d: string) => {
+  for (const data of pieces(d)) post({ t: "in", data });
+};
+term.onData(typed);
+term.onBinary(typed);
 term.onTitleChange((s) => post({ t: "title", text: s.slice(0, MAX_TITLE) }));
 term.onResize(({ rows, cols }) => post({ t: "size", rows, cols }));
-new ResizeObserver(() => fit.fit()).observe(element);
+new ResizeObserver(fitted).observe(element);
 
 // Esc, then Tab with nothing typed between them within a second, leaves the terminal (Tab alone is
 // the shell's), as Esc then Shift+Tab goes back: no keyboard is trapped here. Copy goes through
-// the console, which may write the clipboard and this frame may not: Ctrl+Shift+C, or ⌘C.
+// the browser's own copy, on the person's key: Ctrl+Shift+C, or ⌘C.
 let escapeAt = 0;
 term.attachCustomKeyEventHandler((e) => {
   if (e.type !== "keydown") return true;
@@ -64,14 +73,37 @@ function isCopy(e: KeyboardEvent): boolean {
 }
 
 // Copy is taken at the document, wherever focus is in the frame: a selection made with the mouse
-// may leave focus on the screen reader's rows rather than the emulator's input.
+// may leave focus on the screen reader's rows rather than the emulator's input. The frame copies
+// itself, on the person's key, with the browser's own copy, which needs no https; where that is
+// refused, the console tries with the selection, and says so if it can't.
+let copying: string | null = null;
+document.addEventListener(
+  "copy",
+  (e) => {
+    if (copying === null || e.clipboardData === null) return;
+    e.clipboardData.setData("text/plain", copying);
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  },
+  true,
+);
 document.addEventListener(
   "keydown",
   (e) => {
     if (!isCopy(e) || !term.hasSelection()) return;
-    post({ t: "copy", text: term.getSelection().slice(0, MAX_COPY) });
     e.preventDefault();
     e.stopPropagation();
+    const text = term.getSelection().slice(0, MAX_COPY);
+    copying = text;
+    let done = false;
+    try {
+      done = document.execCommand("copy");
+    } catch {
+      done = false;
+    } finally {
+      copying = null;
+    }
+    post(done ? { t: "copied" } : { t: "copy", text });
   },
   true,
 );
@@ -82,12 +114,17 @@ window.addEventListener("message", (e) => {
   if (m === null) return;
   switch (m.t) {
     case "out": {
-      const n = m.data.length;
-      term.write(m.data, () => post({ t: "drawn", bytes: n }));
+      const { length } = m.data;
+      const { epoch } = m;
+      term.write(m.data, () => post({ t: "drawn", bytes: length, epoch }));
       return;
     }
     case "reset":
-      term.reset();
+      // In its turn, after what came before it: a reset() now would leave that to be drawn after.
+      term.write("\u001bc");
+      return;
+    case "key":
+      typed(arrowKeys(m.name, term.modes.applicationCursorKeysMode));
       return;
     case "ended":
       term.options.disableStdin = true;
@@ -102,7 +139,7 @@ window.addEventListener("message", (e) => {
       // The page behind the terminal too, so no edge of another colour shows around it.
       document.documentElement.style.background = m.colors.background;
       document.body.style.background = m.colors.background;
-      fit.fit();
+      fitted();
       post({ t: "themed" });
       return;
     }

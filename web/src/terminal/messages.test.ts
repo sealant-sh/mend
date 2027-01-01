@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_KEYS, MAX_OUTPUT, readFromFrame, readToFrame, safeLink } from "./messages.ts";
+import { arrowKeys, MAX_KEYS, MAX_OUTPUT, pieces, readFromFrame, readToFrame, safeLink } from "./messages.ts";
 
 /** What the console and the terminal's frame take from each other: these shapes only, each bounded. */
 
@@ -12,6 +12,9 @@ describe("what the console takes from the frame", () => {
     expect(readFromFrame({ t: "in", data: "ls\r" })).toEqual({ t: "in", data: "ls\r" });
     expect(readFromFrame({ t: "themed" })).toEqual({ t: "themed" });
     expect(readFromFrame({ t: "leave", back: true })).toEqual({ t: "leave", back: true });
+    expect(readFromFrame({ t: "drawn", bytes: 10, epoch: 3 })).toEqual({ t: "drawn", bytes: 10, epoch: 3 });
+    expect(readFromFrame({ t: "drawn", bytes: 10 })).toBeNull();
+    expect(readFromFrame({ t: "copied" })).toEqual({ t: "copied" });
   });
   it("refuses a shape it doesn't know, one too large, or one out of bounds", () => {
     expect(readFromFrame({ t: "cookie" })).toBeNull();
@@ -28,9 +31,12 @@ describe("what the console takes from the frame", () => {
 
 describe("what the frame takes from the console", () => {
   it("takes output as bytes, bounded, and a theme of plain colours with all 16", () => {
-    expect(readToFrame({ t: "out", data: new Uint8Array(3) })?.t).toBe("out");
-    expect(readToFrame({ t: "out", data: new Uint8Array(MAX_OUTPUT + 1) })).toBeNull();
-    expect(readToFrame({ t: "out", data: "text" })).toBeNull();
+    expect(readToFrame({ t: "out", data: new Uint8Array(3), epoch: 2 })).toEqual({ t: "out", data: new Uint8Array(3), epoch: 2 });
+    expect(readToFrame({ t: "out", data: new Uint8Array(3) })).toBeNull();
+    expect(readToFrame({ t: "out", data: new Uint8Array(MAX_OUTPUT + 1), epoch: 0 })).toBeNull();
+    expect(readToFrame({ t: "out", data: "text", epoch: 0 })).toBeNull();
+    expect(readToFrame({ t: "key", name: "up" })).toEqual({ t: "key", name: "up" });
+    expect(readToFrame({ t: "key", name: "\u001b[A" })).toBeNull();
     expect(readToFrame({ t: "theme", colors, fontSize: 13 })?.t).toBe("theme");
     expect(readToFrame({ t: "theme", colors: { ...colors, ansi: colors.ansi.slice(1) }, fontSize: 13 })).toBeNull();
     expect(readToFrame({ t: "theme", colors: { ...colors, background: "url(x)" }, fontSize: 13 })).toBeNull();
@@ -43,5 +49,26 @@ describe("a link the shell printed", () => {
     expect(safeLink("javascript:alert(1)")).toBeNull();
     expect(safeLink("file:///etc/passwd")).toBeNull();
     expect(safeLink("not a url")).toBeNull();
+  });
+});
+
+describe("keys the frame sends", () => {
+  it("sends an arrow as the program asked: ESC O once application cursor keys are on, else ESC [", () => {
+    expect(arrowKeys("up", false)).toBe("\u001b[A");
+    expect(arrowKeys("up", true)).toBe("\u001bOA");
+    expect(arrowKeys("left", true)).toBe("\u001bOD");
+    expect(arrowKeys("right", false)).toBe("\u001b[C");
+  });
+  it("sends a paste of any length whole, in pieces, never splitting a surrogate pair", () => {
+    const paste = `\u001b[200~${"a".repeat(MAX_KEYS - 1)}😀${"b".repeat(MAX_KEYS)}\u001b[201~`;
+    const ps = pieces(paste);
+    expect(ps.join("")).toBe(paste);
+    for (const p of ps) {
+      expect(p.length).toBeLessThanOrEqual(MAX_KEYS);
+      expect(readFromFrame({ t: "in", data: p })).not.toBeNull();
+      const last = p.charCodeAt(p.length - 1);
+      expect(last >= 0xd800 && last <= 0xdbff, "a piece ends inside a pair").toBe(false);
+    }
+    expect(pieces("ls\r")).toEqual(["ls\r"]);
   });
 });

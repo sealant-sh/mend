@@ -570,7 +570,6 @@ const STATES: ReadonlyArray<State> = [
     name: "terminal-exited",
     says: "A shell that exited with a status: its last screen kept, read-only, its words, Open a new terminal, and its entry in the list ended",
     terminals: true,
-    expects: [/Data frame received after close/],
     reach: async ({ page, server, ada }) => {
       const { op, id } = await aProject({ server, ada });
       const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
@@ -589,7 +588,6 @@ const STATES: ReadonlyArray<State> = [
     name: "terminal-stopped",
     says: "The workspace stopped: its terminals ended in words, no new terminal offered, only how to start it again",
     terminals: true,
-    expects: [/Data frame received after close/],
     reach: async ({ page, server, ada, pg }) => {
       const { op, id } = await aProject({ server, ada });
       const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;

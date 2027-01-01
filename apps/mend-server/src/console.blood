@@ -25,7 +25,7 @@ pub const CONSOLE_CSP: str = "default-src 'none'; script-src 'self' 'wasm-unsafe
 /// emulator's inline styles here only, scripts from the server alone, no connection anywhere, and
 /// framed by the console alone. The console embeds it sandboxed with no origin of its own, so what
 /// a shell prints reaches no cookie, no storage and no API even through a hole in the emulator.
-pub const FRAME_CSP: str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+pub const FRAME_CSP: str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'; sandbox allow-scripts"
 
 /// The frame's page in the build.
 pub const FRAME_PAGE: str = "terminal.html"

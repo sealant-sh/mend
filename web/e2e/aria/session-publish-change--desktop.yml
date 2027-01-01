@@ -36,6 +36,7 @@
     - tab "Conversation"
     - tab "Change · 3 files" [selected]
     - tab "Saves"
+    - tab "Terminal"
   - tabpanel "Change · 3 files":
     - region "Land this change":
       - heading "Land this change" [level=2]

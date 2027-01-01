@@ -16,6 +16,7 @@ mend.server.a detached terminal its owner closes frees its place at once, and it
 mend.server.a detached terminal on a node is attached to again with a ticket for its viewer and one for its node, and stays detached if either never comes
 mend.server.a failure's log is its last lines, saying how many were left out, each record in brief
 mend.server.a file the build does not have is 404 and never cached, whatever its name
+mend.server.a frame the build doesn't hold, or without its page, is a console not served
 mend.server.a head that is not the commit the landing pushed is said, on either forge, and one that is says nothing
 mend.server.a hello ends every terminal its node had taken and no longer names, and none still being opened
 mend.server.a landing's name is a short lowercase one
@@ -124,6 +125,7 @@ mend.server.the server's db tests use the test database only in a run CI or gate
 mend.server.the smallest frames are taken at most a turn's worth at a time, the rest left whole for the next
 mend.server.the stand-in echoes, answers a resize, and obeys its own lines
 mend.server.the store's slow calls take at most STORE_SLOTS workers, and a recover's walk at most RECOVER_SLOTS of them
+mend.server.the terminal's frame is its own page under its own policy, and only its files say any origin may load them
 mend.server.the tools' bounds are the forges': a title and a description as long as a pull request takes, and no longer
 mend.server.the words a session waits with for a Git answer give the commands as mend reads them, the project by its id
 mend.server.tickets count against a session's 4 and the server's 64, and one that expires frees its place and is recorded

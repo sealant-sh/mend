@@ -196,7 +196,7 @@ test "the terminal's frame is its own page under its own policy, and only its fi
         let page = console_frame_for(c, "", "")
         assert page.status == 200 && console_body(page) == FRAME_HTML
         assert console_has(page, "Content-Security-Policy: $FRAME_CSP")
-        assert FRAME_CSP.contains("connect-src 'none'") && FRAME_CSP.contains("frame-ancestors 'self'") && FRAME_CSP.contains("trusted-types 'none'")
+        assert FRAME_CSP.contains("connect-src 'none'") && FRAME_CSP.contains("frame-ancestors 'self'") && FRAME_CSP.contains("trusted-types 'none'") && FRAME_CSP.contains("sandbox allow-scripts") && !FRAME_CSP.contains("allow-same-origin")
         // Framed by the console: no DENY, and no window of its own.
         assert !console_has(page, "X-Frame-Options: DENY") && !page.headers.contains("Cross-Origin-Opener-Policy")
         for name in ["terminal-9f8e.js", "terminal-9f8e.css"] {

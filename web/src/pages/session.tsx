@@ -97,6 +97,10 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
   const mine = s.owner_id === me.id;
   // A terminal is its owner's alone (docs/blood-terminals.md): nobody else is offered one.
   const views: ReadonlyArray<View> = mine ? VIEWS : VIEWS.filter((v) => v !== "terminal");
+  // The terminal's tab, once opened for this session, stays mounted (hidden) until the session is left.
+  const [terminalFor, setTerminalFor] = useState<string | null>(null);
+  if (mine && view === "terminal" && terminalFor !== s.id) setTerminalFor(s.id);
+  const keepTerminal = mine && terminalFor === s.id;
   // The workspace runs, saving as it goes: a terminal can open in it.
   const runs = s.save === "live" && s.state !== "stopped" && s.state !== "stopping";
   const landing = landingOf(s.landing);
@@ -203,6 +207,13 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
           </button>
         ))}
       </div>
+      {keepTerminal ? (
+        // Kept once opened, hidden on another tab, never moved: its shells run on, and only a
+        // terminal's × ends one. Leaving the session leaves them running, detached.
+        <div role="tabpanel" id="panel-terminal" aria-labelledby="tab-terminal" hidden={view !== "terminal"} className="min-h-0 flex-1">
+          <TerminalView key={s.id} session={s.id} runs={runs} working={runs && s.state === "running" && last?.phase === "running"} onConversation={() => show("conversation")} />
+        </div>
+      ) : null}
       {view === "saves" ? (
         <div role="tabpanel" id="panel-saves" aria-labelledby="tab-saves" className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-settings px-4 pt-6 pb-8 lg:px-6">
@@ -222,12 +233,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
             />
           </div>
         </div>
-      ) : view === "terminal" && mine ? (
-        // The terminal manages its own room: no scroll around it.
-        <div role="tabpanel" id="panel-terminal" aria-labelledby="tab-terminal" className="min-h-0 flex-1">
-          <TerminalView session={s.id} runs={runs} working={runs && s.state === "running" && last?.phase === "running"} onConversation={() => show("conversation")} />
-        </div>
-      ) : view === "change" ? (
+      ) : view === "terminal" && mine ? null : view === "change" ? (
         <div role="tabpanel" id="panel-change" aria-labelledby="tab-change" className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-settings px-4 pt-6 pb-8 lg:px-6">
             <ChangeView session={s.id} conversation={c} projectId={s.project_id} mine={mine} landing={s.landing} asked={asked} ownerName={s.owner_name} onConversation={answerIt} />

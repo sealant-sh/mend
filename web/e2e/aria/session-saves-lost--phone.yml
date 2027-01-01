@@ -8,6 +8,7 @@
     - tab "Conversation"
     - tab "Change"
     - tab "Saves" [selected]
+    - tab "Terminal"
   - tabpanel "Saves":
     - paragraph: "Part of its saves is lost: the store no longer has some of what the code's last save needs. Nothing runs until you choose how to go on."
     - region "How to go on":
