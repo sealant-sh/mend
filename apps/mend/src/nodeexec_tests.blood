@@ -1,0 +1,83 @@
+namespace mend
+
+// `mend node ...` execs mend-node in its own place (`node_passthrough`), run as built
+// (MEND_CLI_BIN): a stand-in mend-node says its pid, its arguments, one variable and the
+// descriptors it was given, and exits 7.
+
+/// What a shell script says when it runs: `pid N`, `args ...`, `var ...`, `fds ...`.
+priv const FAKE_NODE: str = "#!/bin/sh\necho \"pid $$$$\"\necho \"args $$*\"\necho \"var $$MY_VAR\"\necho fds /proc/$$$$/fd/*\nexit 7\n"
+
+/// The descriptor numbers a `fds` line names.
+priv fn fds_of(out: str) -> Vec<str> {
+    let got: Vec<str> = []
+    for l in out.lines() {
+        if !l.starts_with("fds ") { continue }
+        for w in l.split_whitespace() {
+            let parts = w.split("/")
+            let n = parts.get_cloned(parts.len() - 1) ?? ""
+            if !n.is_empty() && n != "fds" { got.push(n) }
+        }
+    }
+    got.sort()
+    got
+}
+
+priv fn line_of(out: str, head: str) -> str {
+    for l in out.lines() { if l.starts_with(head) { return l[head.len()..].clone() } }
+    ""
+}
+
+@tag("bin")
+test "mend node execs mend-node in its place: its pid, its arguments and environment, its exit, nothing more open, and an exec that fails says why" {
+    provide { std.sys.Host } {
+        let .Some(cli) = needs_cli("mend node execs mend-node in its place") else {
+            assert (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "mend-cli-node-exec-${std.sys.Process.pid()}")
+        std.sys.Fs.make_dir_all(root)?
+        let failures: Vec<str> = []
+        let ran: Option<()> = try {
+            let node = std.path.join(root, "mend-node")
+            std.sys.Fs.write(node, std.bytes.of_str(FAKE_NODE))?
+            let mode = std.sys.command("chmod")
+            mode.args = ["755", node.clone()]
+            let _ = std.sys.Process.run_status(mode)?
+            let env: Vec<str> = ["PATH=/usr/bin:/bin", "MEND_NODE_PROGRAM=$node", "MY_VAR=kept", "MEND_CONFIG_DIR=${std.path.join(root, "config")}"]
+            // The stand-in alone, for the descriptors a script is given with nothing of mend's.
+            let alone_cmd = std.sys.command(node)
+            alone_cmd.env = .Some(env.clone())
+            let alone = std.sys.Process.run_status(alone_cmd)?
+            // Through mend, spawned here: the pid held is the one that runs mend-node.
+            let cmd = std.sys.command(cli)
+            cmd.args = ["node", "pair", "https://mend.example.com", "--name", "box"]
+            cmd.env = .Some(env.clone())
+            let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
+            let pid = "${child.pid()}"
+            let out = child.close()?
+            check(mut failures, line_of(out.stdout, "pid ") == pid, "mend-node runs as the pid mend was spawned as, $pid: ${out.stdout}")
+            check(mut failures, line_of(out.stdout, "args ") == "pair https://mend.example.com --name box", "its arguments are the command's: ${out.stdout}")
+            check(mut failures, line_of(out.stdout, "var ") == "kept", "its environment is mend's: ${out.stdout}")
+            check(mut failures, out.status == (std.sys.Exit.Code { code: 7 }), "its exit is mend's: ${std.text.show(out.status)}")
+            check(mut failures, fds_of(out.stdout) == fds_of(alone.stdout), "it has the descriptors a script run alone has, no more: ${fds_of(out.stdout)} against ${fds_of(alone.stdout)}")
+            check(mut failures, !out.stdout.contains("mend:") && out.stderr.is_empty(), "nothing of mend ran after it: ${out.stdout}${out.stderr}")
+            // A file that may not be run: said, and 126, as a shell says it.
+            let blocked = std.path.join(root, "not-a-program")
+            std.sys.Fs.write(blocked, std.bytes.of_str("x"))?
+            let bad_cmd = std.sys.command(cli)
+            bad_cmd.args = ["node", "pair", "https://mend.example.com"]
+            bad_cmd.env = .Some(["PATH=/usr/bin:/bin", "MEND_NODE_PROGRAM=$blocked"])
+            let bad = std.sys.Process.run_status(bad_cmd)?
+            check(mut failures, bad.status == (std.sys.Exit.Code { code: 126 }) && bad.stderr.contains("could not run $blocked") && bad.stderr.contains("may not be run"), "an exec refused says why, and exits 126: ${std.text.show(bad.status)} ${bad.stderr}")
+            // No mend-node anywhere: said, and not 0.
+            let none_cmd = std.sys.command(cli)
+            none_cmd.args = ["node", "pair", "https://mend.example.com"]
+            none_cmd.env = .Some(["PATH=${root}/nowhere", "MEND_NODE_PROGRAM=${std.path.join(root, "nothing-here")}"])
+            let none = std.sys.Process.run_status(none_cmd)?
+            check(mut failures, none.status != (std.sys.Exit.Code { code: 0 }) && none.stderr.contains("cannot find mend-node"), "no mend-node is said, and not 0: ${std.text.show(none.status)} ${none.stderr}")
+        }
+        check(mut failures, ran.is_some(), "ran without I/O errors")
+        std.sys.Fs.remove_tree(root) ?? ()
+        assert check_all(failures)
+    }
+}

@@ -88,7 +88,7 @@ from a CA of its own gives that CA to each machine: `MEND_NODE_SERVER_CA_FILE=/p
 A machine pairs through access's approvals (`docs/blood-access.md`, "Access keys and machines"),
 of kind `machine`:
 
-1. On the machine: `mend node pair https://SERVER [--name NAME]` (which runs `mend-node pair`). It
+1. On the machine: `mend node pair https://SERVER [--name NAME]` (which execs `mend-node pair` in its place: the pid that started is mend-node's own, its signals and its exit). It
    makes its token (`mendnode_` and 32 random bytes) and keeps it in
    `$MEND_NODE_STATE/token.pending`, 0600, then asks `POST /auth/approvals` with its name, its
    platform and version, the token's SHA-256 and the hash of a secret it asks after with. It

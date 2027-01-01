@@ -3,25 +3,40 @@ namespace mend
 // Machines of one's own. `mend node ...` runs on the machine itself and hands over to mend-node,
 // which speaks TLS to a server elsewhere; `mend nodes ...` asks the server one is signed in to.
 
-/// `mend node pair|install|uninstall|rotate-token ...`: mend-node, with this terminal.
-pub fn node_passthrough(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+/// `mend node pair|install|uninstall|rotate-token ...`: mend-node in this process's place, with
+/// its terminal, its environment and its pid, so whatever started mend holds mend-node itself:
+/// its signals reach it, and its exit is mend's. Nothing of mend runs after it; an exec that
+/// fails says why, and the command exits non-zero.
+pub fn node_passthrough(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys } {
     let .Some(program) = node_program() else {
         say("cannot find mend-node. Put it next to mend or on PATH, or set MEND_NODE_PROGRAM to where it is.")
         return 1
     }
-    let c = std.sys.command(program)
-    c.args = args.clone()
-    c.stdout = .Inherit
-    c.stderr = .Inherit
-    match try std.sys.Process.run_status(c) {
-        .Ok(o) => match o.status {
-            .Code { code } => code,
-            _ => 1,
-        },
-        .Err(e) => {
-            say("could not run $program: ${std.text.show(e.kind)}")
-            1
-        },
+    let argv: Vec<str> = [program.clone()]
+    for a in args { argv.push(a.clone()) }
+    let envp: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() { envp.push("$k=$v") }
+    let failed = try std.sys.ProcSys.execve(program, argv, envp)
+    // Only an exec that did not happen comes back.
+    let why = match failed {
+        .Err(e) => exec_words(e),
+        .Ok(_) => "it did not start",
+    }
+    say("could not run $program: $why")
+    // As a shell says it: 127 for a program that is not there, 126 for one that cannot be run.
+    match failed {
+        .Err(e) => if e.code == 2 { 127 } else if e.code == 13 || e.code == 8 { 126 } else { 1 },
+        .Ok(_) => 1,
+    }
+}
+
+/// Why an exec of mend-node failed, in a person's words.
+pub fn exec_words(e: std.os.Errno) -> str {
+    match e.code {
+        2 => "it is not there. Put mend-node next to mend or on PATH, or set MEND_NODE_PROGRAM to where it is",
+        13 => "it may not be run (its permissions, or a file system mounted noexec)",
+        8 => "it is not a program this machine can run: a mend-node built for another system?",
+        _ => "${e.message()} (${e.name()})",
     }
 }
 
