@@ -96,11 +96,11 @@ the commands and skills carried up. A new pinned version that changes any of tha
 
 ## Order
 
-1. **The data, read as before** (this PR, below).
-2. Bringing them in, with the layout, the note and the refusal by name, and each repository's
-   commands and skills carried up by link. The real Codex and Claude Code were first tried in a
-   directory that isn't a git repository (below), and a `docker` test holds it. It measures a
-   first and a second start with 2 and with 8 repositories.
+1. **The data, read as before** (below).
+2. **2a: bringing them in, one after another** (below): the layout, the note, the refusal by name,
+   each repository's commands and skills carried up by link, and a first and a second start
+   measured at 1, 2 and 8. **2b**: one guest connection for each repository, side by side, only if
+   2a's numbers say the start is the network's and the forge's, not git's on one machine.
 3. Saves and restore.
 3b. A repository's MCP servers, hooks and the rest of its settings, after a half page of its own.
 4. Checkpoints and diffs.
@@ -144,3 +144,53 @@ Migration 31 (`m0031_repository_names.blood`):
   of, 1 for every one there is. Nothing reads them yet.
 
 Nothing else changes. A session still needs a project with exactly one repository.
+
+## 2a. As built: each repository brought in, one after another
+
+- **The turn.** `ToNode.Run.repos` (node protocol 27) names every repository of a project of
+  several, each its name, address and earlier addresses; `repo` and `repo_was` stay the first's. The
+  server reads them for each turn (`store.run_repositories`), and none for a project of one. The
+  node keeps them with the session (`SessionState.repos`), as its first turn said them: a repository
+  added to the project later joins new sessions only.
+- **Who may make one.** `session_repos_refusal`: a project of one, as always; of 2 to 8 only where
+  `MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1` says, which the server says at its start, until PR 5;
+  of 9 to 16 never, in words that give the 8 and the command to make a project of fewer.
+- **A project of one** goes through `bring_code` into `REPO` as it always did: `KeepAt.at` is "",
+  so `dir_of` is `REPO`, and its time on the forge is its own 20 s.
+- **Several** (`bring_all`, apps/mend-node/src/several.blood):
+  - every name is checked on the node as one directory name of the store's shape, each once,
+    before anything: the node takes no path from the server;
+  - the top directory is cleared, and each repository comes into `REPO/<name>` through
+    `bring_code`, in the project's order, on the workspace's one connection. #2452's keeping and
+    bridge apply to each by its (project, address), and a machine keeps each repository of its
+    sessions' projects (`kept_for_node`);
+  - **one 20 s on the forge for the whole start** (`KeepAt.forge_by_ms`, `forge_deadline`): each
+    repository gets the sooner of its own 20 s and what is left, and once it is spent the rest clone
+    as a first start does, fetched in the background after;
+  - **the first that fails ends the start by its name**: "docs couldn't be brought in: …", "web
+    couldn't be cloned: …". None after it is brought in, nothing half made of it stays, and what the
+    ones before it kept on this machine stays kept;
+  - then the note and the links.
+- **When the top is cleared.** Only by a start that brings code in: `brings_code(w, rec.base)`, while
+  the workspace's record (`WorkspaceRecord`, saved in the node's state) has no `base`. The start sets
+  `base` to the first repository's commit and saves the record as soon as `bring_all` returns,
+  before the workspace runs anything. So a workspace where any turn has run is never cleared: a
+  resume or a node started again brings nothing in. A start that ended between repositories, or
+  whose record could not be saved, has no `base`, and the next start clears it and does it whole.
+- **A stop between two repositories** ends the start there, as one in the middle of a clone does:
+  the workspace is stopped, and the next repository's first command into the guest fails.
+- **The links** are made again before every turn (`refresh_links`), as the agent's own user in the
+  guest. Mend keeps a list of the links it made (`REPO/.mend-links`), and takes away each only while
+  it is still that link. The list is the agent's to write too, so it is a hint only: no path in it is
+  taken but one in the three places (`.claude/commands`, `.claude/skills`, `.agents/skills` of the
+  top directory) with no `..` in it. Anything else at a link's place is the person's: it stays, and
+  the node says so. The note is written by a start alone, never over the person's edits.
+- **Tests.** Plain: `layout_tests` (the note, the plan and its hostile cases), `several_tests`,
+  `forge_keep_tests` (the one allowance), the codec's. In CI: `several_e2e_tests` (two repositories
+  in, the note and links, the person's files and links kept, the node started again bringing
+  nothing in, a failure by name and the clean next start, a stop between; and the one allowance on
+  a forge that stalls 25 s) and `several_docker_tests` (the pinned agents through the links).
+
+### Starts measured
+
+`several_measure_e2e_tests` (tagged `db` and `measure`), once, on a draft of its own (#2467).
