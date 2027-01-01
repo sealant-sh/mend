@@ -721,6 +721,11 @@ pub fn help_for(topic: str) -> Option<str> {
             now, and again after a reboot, at boot if your user lingers (loginctl enable-linger)
             and at your login if not. rotate-token replaces the machine's token; its sessions stay.
 
+            The machine sends its error reports where the server's operator says: to a Sentry
+            named on it (SENTRY_DSN), or, if they said yes to it, to the people who make Mend, who
+            then see the machine's network address. To say no for this machine, whatever the
+            server says: mend node install -- --no-error-reports.
+
             """,
         "nodes" => """
             Usage: mend nodes [--json]

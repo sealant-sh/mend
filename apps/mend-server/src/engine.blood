@@ -1019,7 +1019,6 @@ priv fn accept(mut e: Engine) needs { Hub, std.sys.Net, std.sys.Clock } {
     }
 }
 
-/// The ids of the nodes connected that said hello.
 /// Tells channel `i` where its node's error reports go now (`r.to`), and notes that it was told.
 priv fn tell_reports(mut e: Engine, i: u64, r: Reports) needs { std.Log, std.sys.Clock } {
     tell(mut e, i, .Reports { to: r.to.name() })
@@ -1053,6 +1052,7 @@ priv fn linked_sentries(e: Engine) -> Vec<(str, str)> {
     out
 }
 
+/// The ids of the nodes connected that said hello.
 priv fn linked_ids(e: Engine) -> Vec<str> {
     let ids: Vec<str> = []
     for l in e.links { if l.hello && !l.replaced && !ids.contains(l.node) { ids.push(l.node.clone()) } }

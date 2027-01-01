@@ -14,7 +14,7 @@ mend.server.a member's feed carries no byte of another's private session running
 mend.server.a merge GitHub cannot be reached for ends after ten minutes, back to open in words, and is read again at once
 mend.server.a merge another pull request's limit holds past its ten minutes ends open without GitHub, and keeps the limit's wait
 mend.server.a merge request on GitLab, in a subgroup, is asked with the agent's words and merged only when GitLab will, with the head its owner saw
-mend.server.a node sends error reports only as its server says: nothing until told, at once on, at once off, nothing while cut off, told again when back, and one with no Sentry of its own is listed
+mend.server.a node sends error reports only as its server says: nothing until told, at once on, at once off, nothing while cut off, told again when back, still sends as it stops, and one whose owner says no sends nothing and is listed
 mend.server.a node stopped while it prepares its image prepares it again when it starts, and the session completes
 mend.server.a node without its image prepares it in the background, and a prompt sent at once waits for it and completes
 mend.server.a person's key cannot open the node channel, and a node token gets 401 on the API

@@ -113,6 +113,7 @@ pub fn cmd_pair(root: str, url: str, name: str, again: bool) -> u8 needs { std.s
                     std.sys.Fs.rename(pending, token_path(root)) catch { e => fail io("keep the token in", e) }
                     write_secret(paired_file(root), std.json.encode(Paired { server: srv.origin.clone(), ca_file: srv.ca_file.clone(), name: me.clone() }))?
                     out("Paired: this machine is paired with ${srv.origin}. Its token is in ${token_path(root)}, which only you can read.")
+                    out("It sends its error reports where that server's operator says; to say no for this machine, run it with --no-error-reports (mend-node install -- --no-error-reports).")
                     out("Run it with `mend node install` (a service of your own that starts again after a reboot), or `mend-node serve`.")
                     return 0
                 },

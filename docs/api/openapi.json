@@ -13420,7 +13420,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The names of the connected machines that would send nothing where reports may go: under the\noperator's own Sentry, those with none of their own named."
+            "description": "The names of the connected machines that send nothing where reports may go: those whose\nowner said no for them, and under the operator's own Sentry those with none of their own."
           }
         },
         "required": [

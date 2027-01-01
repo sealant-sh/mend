@@ -447,8 +447,8 @@ pub struct OperatorReports {
     pub failed: u64 = 0
     pub withheld: u64 = 0
     @std.Json(omit_empty) pub last_failure: str = ""
-    /// The names of the connected machines that would send nothing where reports may go: under the
-    /// operator's own Sentry, those with none of their own named.
+    /// The names of the connected machines that send nothing where reports may go: those whose
+    /// owner said no for them, and under the operator's own Sentry those with none of their own.
     pub nodes_without: Vec<str> = []
 }
 

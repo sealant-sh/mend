@@ -172,11 +172,11 @@ pub fn export_branch_ok(b: str) -> bool {
     true
 }
 
-/// What is wrong with a message from a node, if anything: an id of the wrong shape, too many
-/// entries, a body out of range, or positions that do not rise by one.
 /// Where error reports go, or may: `off`, `makers` or `own`.
 priv fn reports_word(w: str) -> bool { w == "off" || w == "makers" || w == "own" }
 
+/// What is wrong with a message from a node, if anything: an id of the wrong shape, too many
+/// entries, a body out of range, or positions that do not rise by one.
 pub fn ToServer.problem(m: ToServer) -> Option<str> {
     match m {
         .Hello { node, sessions, program, platform, sentry, .. } => {

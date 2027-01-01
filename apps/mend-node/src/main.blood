@@ -6,7 +6,7 @@ const USAGE: str = """
 usage: mend-node [--runtime docker|vm] COMMAND ...
        mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
        mend-node pair https://SERVER [--name NAME] [--again]
-       mend-node serve [--server URL --token-file FILE] [--image IMAGE] [--user USER] [--max-sessions N] [--replay-agents]
+       mend-node serve [--server URL --token-file FILE] [--image IMAGE] [--user USER] [--max-sessions N] [--replay-agents] [--no-error-reports]
        mend-node rotate-token
        mend-node install [--unit NAME] [-- SERVE FLAGS]
        mend-node uninstall [--unit NAME]
@@ -41,6 +41,10 @@ among it. --max-sessions is how many sessions run at once (32); others wait in l
 $$MEND_NODE_CODEX and $$MEND_NODE_CLAUDE name the agents' programs in the workspace (`codex
 app-server`, `claude`). --replay-agents runs replay agents in their place, which are not real
 agents: they reach no provider and need no login.
+A machine sends its error reports where its server's operator says: to a Sentry named here
+($$SENTRY_DSN), or under their yes for it to the people who make Mend, who then see this machine's
+network address. --no-error-reports says no for this machine, whatever its server says (install
+passes it on: mend-node install -- --no-error-reports).
 
 """
 
@@ -178,7 +182,7 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str], q: telemetry.export.Queu
                 cmd_run(ctx, w, p.words)?
             },
             "serve" => {
-                let p = parse(rest, ["--server", "--token-file", "--image", "--user", "--max-sessions", "--access", "--allow"], ["--replay-agents"])
+                let p = parse(rest, ["--server", "--token-file", "--image", "--user", "--max-sessions", "--access", "--allow"], ["--replay-agents", "--no-error-reports"])
                 // A paired machine knows its server and where its token is.
                 let paired = load_paired(ctx.root)
                 let server = flag(p, "--server", match paired { .Some(x) => x.server.clone(), .None => "" })
@@ -193,7 +197,7 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str], q: telemetry.export.Queu
                 if !flag(p, "--access", "").is_empty() || !flag(p, "--allow", "").is_empty() {
                     fail broke("--access and --allow are for mend-node run: a served workspace may reach what its project's network policy says, which an owner sets with mend project network")
                 }
-                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), codex: app_server(), claude: claude_program(), replay: p.switches.contains("--replay-agents"), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, restore_wait_ms: restore_wait_ms(), take_wait_file: std.sys.Env.var("MEND_NODE_TEST_TAKE_WAIT_FILE") ?? "", end_in_start: std.sys.Env.var("MEND_NODE_TEST_END_IN_START") ?? "", prepare_hold_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_PREPARE_HOLD_MS") ?? "") ?? 0, image_grace_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_IMAGE_GRACE_MS") ?? "") ?? IMAGE_GRACE_MS, keep_every_ms: if (std.sys.Env.var("MEND_NODE_TEST_IMAGE_GRACE_MS") ?? "").is_empty() { KEEP_EVERY_MS } else { 2_000 }, start: random_hex(8)?, test_error_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_ERROR_MS") ?? "") ?? 0 }
+                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), codex: app_server(), claude: claude_program(), replay: p.switches.contains("--replay-agents"), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, restore_wait_ms: restore_wait_ms(), take_wait_file: std.sys.Env.var("MEND_NODE_TEST_TAKE_WAIT_FILE") ?? "", end_in_start: std.sys.Env.var("MEND_NODE_TEST_END_IN_START") ?? "", prepare_hold_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_PREPARE_HOLD_MS") ?? "") ?? 0, image_grace_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_IMAGE_GRACE_MS") ?? "") ?? IMAGE_GRACE_MS, keep_every_ms: if (std.sys.Env.var("MEND_NODE_TEST_IMAGE_GRACE_MS") ?? "").is_empty() { KEEP_EVERY_MS } else { 2_000 }, start: random_hex(8)?, test_error_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_ERROR_MS") ?? "") ?? 0, no_reports: p.switches.contains("--no-error-reports") }
                 cmd_serve(cfg, server, token, q, level)?
             },
             "diff" => if rest.len() == 1 { cmd_diff(ctx, rest[0])? } else { usage() },

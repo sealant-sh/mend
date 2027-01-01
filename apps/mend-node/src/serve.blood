@@ -118,6 +118,9 @@ priv struct Desk {
     next_gen: u64
     /// The name the server knows this machine by, once it said.
     known_as: str = ""
+    /// Where this machine can send its error reports: its configuration's, or `.Off` when whoever
+    /// runs it said no (`--no-error-reports`), whatever its server says.
+    reports_can: telemetry.export.ReportsTo = .Off
 }
 
 priv fn book_of(mut d: Desk, session: str) -> Book {
@@ -394,10 +397,10 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
         .Welcome { .. } | .Beat => {},
         .Reports { to } => {
             let told = telemetry.export.ReportsTo.parse(to) ?? .Off
-            let now = telemetry.export.ReportsTo.for_node(told, q.can())
+            let now = telemetry.export.ReportsTo.for_node(told, d.reports_can)
             if now != q.reports() {
                 q.set_reports(now)
-                std.Log.log(.Info, "node.reports", if now is .Off { "error reports are off (the server says ${told.name()}, and this machine can send to ${q.can().name()})" } else { "error reports are on, to ${now.name()}" }, [.Str(telemetry.OUTCOME, if now is .Off { "reports.off" } else { "reports.on" }), .Str(telemetry.STATE, now.name())])
+                std.Log.log(.Info, "node.reports", if now is .Off { "error reports are off (the server says ${told.name()}, and this machine can send to ${d.reports_can.name()})" } else { "error reports are on, to ${now.name()}" }, [.Str(telemetry.OUTCOME, if now is .Off { "reports.off" } else { "reports.on" }), .Str(telemetry.STATE, now.name())])
             }
         },
         .Run { session, turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was } => route(mut d, inboxes, session, .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was }),
@@ -704,7 +707,8 @@ priv fn talk(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: Vec<s
 
 /// Runs the channel until the slots are gone: connects, says hello, and passes messages both ways.
 priv fn run_link(q: telemetry.export.Queue, cfg: Serve, srv: Server, token_file: str, inboxes: Vec<std.sync.Channel<SlotMsg>>, up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>) needs { std.Log, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Poll, ossl.Sys, linux.Sys , runtime.Runtime} {
-    let d = Desk { books: Map.new(), seats: [], line: [], answers: [], root: cfg.ctx.root.clone(), next_gen: 0 }
+    let d = Desk { books: Map.new(), seats: [], line: [], answers: [], root: cfg.ctx.root.clone(), next_gen: 0, reports_can: if cfg.no_reports { .Off } else { q.can() } }
+    if cfg.no_reports { std.Log.log(.Info, "node.reports", "this machine sends no error reports, whatever its server says (--no-error-reports)", [.Str(telemetry.OUTCOME, "reports.refused")]) }
     let said_last: str = ""
     for _ in 0..inboxes.len() { d.seats.push(Seat { session: "", gen: 0, base: 0, sent: [], gone: false }) }
     scan_sessions(mut d)
@@ -768,13 +772,14 @@ priv fn run_link(q: telemetry.export.Queue, cfg: Serve, srv: Server, token_file:
                 d.books.insert(id.clone(), mine)
             }
         }
-        put(mut c, .Hello { version: nodeproto.VERSION, node: cfg.ctx.node.clone(), sessions: marks, program: VERSION, platform: platform_now(), slots: inboxes.len(), sentry: q.can().name() })
+        put(mut c, .Hello { version: nodeproto.VERSION, node: cfg.ctx.node.clone(), sessions: marks, program: VERSION, platform: platform_now(), slots: inboxes.len(), sentry: d.reports_can.name() })
         d.answers.clear()
         let ended = try talk(q, mut c, mut d, inboxes, up, forgot, mut backoff, cfg.test_error_ms, mut test_next)
         close_chan(move c)
         // Cut off from its server, a node sends no report until the server says again: an "off"
-        // said while it was away is never missed.
-        if !(q.reports() is .Off) {
+        // said while it was away is never missed. A node that is ending leaves them as they are,
+        // so what it was allowed to send is still sent before it ends.
+        if ended is .Err(_) && !(q.reports() is .Off) {
             q.set_reports(.Off)
             std.Log.log(.Info, "node.reports", "error reports are off until the server says again: its channel is gone", [.Str(telemetry.OUTCOME, "reports.off"), .Str(telemetry.STATE, "off")])
         }

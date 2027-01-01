@@ -24,6 +24,7 @@ pub fn words() -> Vec<str> {
         "node.drive",
         "node.image",
         "node.reports",
+        "reports.refused",
         "node.test",
         "test.error",
         "reports.on",
