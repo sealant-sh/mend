@@ -664,6 +664,13 @@ priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, in
     if r.live && !s.st.repo_was.is_empty() && is_url(s.st.repo) {
         follow_origin(mut c, Want { id: s.st.workspace.clone(), image: "", repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), user: s.node_user.clone(), session: s.st.session.clone() })
     }
+    // A session of several repositories: each one's commands and skills linked up again before the
+    // turn, so one added or removed since is right (several.blood).
+    if r.live && s.st.repos.len() > 1 {
+        let names: Vec<str> = []
+        for x in s.st.repos { names.push(x.name.clone()) }
+        refresh_links(mut c, s.node_user, s.st.session, names)
+    }
     // Under the trace the server queued the turn under: the hop of a request from the CLI to the agent.
     let trace = match find(s.st, input.turn) { .Some(i) => s.st.turns[i].trace.clone(), .None => "" }
     // The giving of the turn to the agent, a few milliseconds: not the turn, which runs on after.
