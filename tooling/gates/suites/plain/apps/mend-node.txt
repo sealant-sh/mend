@@ -7,6 +7,7 @@ node.a Brokered change seconds after another reaches the proxy at once; only a f
 node.a Git set put in the proxy is done at its own version, whatever the agent login's is
 node.a call waits only for one of its own turn under way, never for a call of a turn that has ended or that was given up
 node.a call's post carries the session's tools token as the server decodes it, and nothing the node shows has it
+node.a change to a record that is gone leaves it gone, a stop's first word is kept, and a pass tries a stop again
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
 node.a child started while SIGTERM and SIGINT are watched blocks no signal, whichever way it starts
 node.a failed preparation tries again further and further apart, at most ten minutes
@@ -24,13 +25,16 @@ node.a project's variables and secrets wake no slot, go with the seat before the
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
 node.a proxy is given a new version at once, whatever came of the last; only a failed try of the same version waits
 node.a repository's format is one a workspace takes, and a full disk of this machine is told apart
+node.a resize while typing leaves the input's reply to its input, so what is typed after still goes
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
 node.a served workspace of another runtime is told how to keep its work, never to remove it
 node.a slot waits only for this start's word on its own image, through a few failed tries
 node.a start's clearing removes the repository and a bundle a node before the pack left, and nothing else of the temp dir
+node.a stop's answer says whether the shell stopped, was gone, or may still run
 node.a terminal nobody attached stops after 10 minutes of the sweep's passes, and one attached never does for that
 node.a terminal reads the session's variables from its book and leaves the book where it was
 node.a terminal's output is taken only while the server's connection keeps up, and typing is answered sooner
+node.a terminal's record, changed by its worker, a stop and the sweep in any order, never comes back, never attaches again and never loses its stop
 node.a terminal's shell has the agent's environment with a terminal's TERM, the project's variables, and never the agent's login
 node.a unit runs serve with each word quoted as systemd reads it
 node.a workspace follows its repository's new address only from one of its earlier ones
@@ -59,13 +63,16 @@ node.lingering is said as it is, and not knowing is not a no
 node.no key for 12 hours stops a terminal, attached or not, counted from its last key
 node.one that may still run, or whose runtime cannot say, is never made again
 node.only a workspace this start made, not running, with no base or no record, is made again
+node.records are changed on disk under their lock, and the serve's start unattaches them all
 node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else
 node.the agent starts with the project's variables and secrets, and starts again only for another revision
 node.the agents a session remembers survive a node restart, and records from before them still read
+node.the model catches a sweep that writes back a stale copy of the record
 node.the names git index-pack and sha1sum give are read only when they are names
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
 node.the pack's git looks for no delta for a loose file of 8 MiB or more, reads its tips on its input and writes the pack on its output
 node.the replay agents' scripts, land: included, are bash that parses
+node.the shells of a save's stop are stopped all at once, then waited for once
 node.with every slot taken a session waits in line with its messages, and a failed one goes back
 node.with no turn to run, a changed login opens only a workspace held here; one not held here gets it in its proxy alone

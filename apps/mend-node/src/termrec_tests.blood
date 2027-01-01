@@ -54,3 +54,52 @@ test "no key for 12 hours stops a terminal, attached or not, counted from its la
     let (_, w2) = sweep_step(r, TERM_IDLE_MS)
     assert w2 == ""
 }
+
+test "a change to a record that is gone leaves it gone, a stop's first word is kept, and a pass tries a stop again" {
+    let r = rec_at(1_000)
+    r.attached = true
+    // Gone: nothing brings it back but its worker's open.
+    for c in [TermChange.Detach, TermChange.Typed { ms: 5 }, TermChange.Stopping { why: "access" }, TermChange.Swept { now: 2_000, limit: TERM_UNATTACHED_MS, gap: TERM_GAP_MS }, TermChange.Unattach, TermChange.Remove] {
+        let (n, why) = term_step(.None, c.clone())
+        assert n.is_none() && why == ""
+    }
+    let (opened, _) = term_step(.None, .Open { rec: r.clone() })
+    assert opened == .Some(r.clone())
+    // An open over one that is there changes nothing.
+    let other = rec_at(9)
+    let (same, _) = term_step(.Some(r.clone()), .Open { rec: other })
+    assert same == .Some(r.clone())
+    let (d, _) = term_step(.Some(r.clone()), .Detach)
+    assert d is .Some(x) && !x.attached
+    let (s1, _) = term_step(d, .Stopping { why: "access" })
+    let (s2, _) = term_step(s1, .Stopping { why: "unattached" })
+    assert s2 is .Some(x) && x.stop_why == "access"
+    let (s3, again) = term_step(s2, .Swept { now: 2_000, limit: TERM_UNATTACHED_MS, gap: TERM_GAP_MS })
+    assert again == "access" && s3.is_some()
+    let (gone, _) = term_step(s3, .Remove)
+    assert gone.is_none()
+    // A key keeps the latest time.
+    let (t, _) = term_step(.Some(rec_at(1)), .Typed { ms: 50 })
+    let (t2, _) = term_step(t, .Typed { ms: 40 })
+    assert t2 is .Some(x) && x.typed_ms == 50
+}
+
+test "records are changed on disk under their lock, and the serve's start unattaches them all" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.Log.Null } {
+        let d = "/node"
+        let a = rec_at(1_000)
+        a.attached = true
+        let b = TermRecord { id: "fedcba9876543210", session: "s", ws: "w", inc: 1, opened_ms: 1_000, attached: true }
+        let _ = term_change(d, a.id, .Open { rec: a.clone() })?
+        let _ = term_change(d, b.id, .Open { rec: b.clone() })?
+        assert term_records(d).len() == 2
+        unattach_all(d)
+        for r in term_records(d) { assert !r.attached }
+        let (gone, _) = term_change(d, a.id, .Remove)?
+        assert gone.is_none() && load_term_record(d, a.id).is_none()
+        // A detach after the removal brings nothing back.
+        let (still, _) = term_change(d, a.id, .Detach)?
+        assert still.is_none() && load_term_record(d, a.id).is_none()
+        assert term_records(d).len() == 1
+    }
+}

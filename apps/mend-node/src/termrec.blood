@@ -47,9 +47,96 @@ pub fn terminals_dir(root: str) -> str { std.path.join(root, "terminals") }
 
 priv fn term_record_path(root: str, id: str) -> str { std.path.join(terminals_dir(root), "$id.json") }
 
-pub fn save_term_record(root: str, r: TermRecord) needs { std.sys.Fs } fails { Broke } {
+priv fn save_term_record(root: str, r: TermRecord) needs { std.sys.Fs } fails { Broke } {
     std.sys.Fs.make_dir_all(terminals_dir(root)) catch { e => fail io("make", e) }
     std.sys.Fs.write_atomic(term_record_path(root, r.id), std.bytes.of_str(std.json.encode(r)).view_of()) catch { e => fail io("write", e) }
+}
+
+/// A change to one terminal's record, by whichever of its writers makes it: its worker, a stop,
+/// the sweep, or the serve's start. Each is applied whole under one lock (`term_change`).
+@derive(Eq, Show)
+pub enum TermChange {
+    /// The worker's, before its shell starts. A record that is there already stays as it is.
+    Open { rec: TermRecord }
+    /// Its viewer went and its shell runs on.
+    Detach
+    /// A key reached it, at `ms` on the wall clock.
+    Typed { ms: u64 }
+    /// Its shell is being stopped because `why`. The first word given is kept.
+    Stopping { why: str }
+    /// A pass of the sweep at `now`. One being stopped already is tried again.
+    Swept { now: u64, limit: u64, gap: u64 }
+    /// The node started again: no viewer is attached to anything.
+    Unattach
+    /// Its shell is gone.
+    Remove
+}
+
+/// The one transition of a terminal's record, pure: the record after `c` (`None` for none), and
+/// why its shell must stop now, or "". A change to a record that is gone leaves it gone.
+pub fn term_step(cur: Option<TermRecord>, c: TermChange) -> (Option<TermRecord>, str) {
+    if c is .Open { rec } {
+        if cur is .Some(_) { return (cur.clone(), "") }
+        return (.Some(rec.clone()), "")
+    }
+    let .Some(r) = cur else { return (.None, "") }
+    let n = r.clone()
+    match c {
+        .Open { .. } => (.Some(n), ""),
+        .Detach | .Unattach => {
+            n.attached = false
+            (.Some(n), "")
+        },
+        .Typed { ms } => {
+            n.typed_ms = std.num.max(n.typed_ms, ms)
+            (.Some(n), "")
+        },
+        .Stopping { why } => {
+            if n.stop_why.is_empty() { n.stop_why = why.clone() }
+            (.Some(n), "")
+        },
+        .Swept { now, limit, gap } => {
+            if !n.stop_why.is_empty() {
+                let again = n.stop_why.clone()
+                return (.Some(n), again)
+            }
+            let (s, why) = sweep_step(n, now, limit, gap)
+            (.Some(s), why)
+        },
+        .Remove => (.None, ""),
+    }
+}
+
+priv fn terms_lock(root: str) -> str { std.path.join(root, "terminals.lock") }
+
+/// Applies `c` to the record of terminal `id` under the records' lock, and returns the record as
+/// it is after, and why its shell must stop (`term_step`).
+pub fn term_change(root: str, id: str, c: TermChange) -> (Option<TermRecord>, str) needs { std.sys.Fs } fails { Broke } {
+    std.sys.Fs.make_dir_all(terminals_dir(root)) catch { e => fail io("make", e) }
+    let lock = std.sys.Fs.lock_path(terms_lock(root)) catch { e => fail io("lock", e) }
+    let done: Result<(Option<TermRecord>, str), Broke> = try {
+        let cur = load_term_record(root, id)
+        let (next, why) = term_step(cur, c)
+        if next != cur {
+            match next {
+                .Some(r) => save_term_record(root, r)?,
+                .None => std.sys.Fs.remove(term_record_path(root, id)) catch { e => fail io("remove", e) },
+            }
+        }
+        (next, why)
+    }
+    std.sys.Fs.Lock.release(move lock)
+    done?
+}
+
+/// At the serve's start, before anything else touches them: every record unattached, since no
+/// viewer's connection outlives the node that held it.
+pub fn unattach_all(root: str) needs { std.sys.Fs, std.Log } {
+    for r in term_records(root) {
+        if !r.attached { continue }
+        let changed = try term_change(root, r.id, .Unattach)
+        if changed is .Err(b) { std.Log.log(.Warn, "node.terminal", "a terminal's record could not be marked unattached: ${b.why}", [.Str(telemetry.TERMINAL_ID, r.id), .Str(telemetry.ERROR_KIND, "fs.error"), .Str(telemetry.ERROR_PLACE, "node.terminal.unattach_all")]) }
+    }
 }
 
 pub fn load_term_record(root: str, id: str) -> Option<TermRecord> needs { std.sys.Fs } {
@@ -58,9 +145,6 @@ pub fn load_term_record(root: str, id: str) -> Option<TermRecord> needs { std.sy
     (try std.json.decode<TermRecord>(t)).ok()
 }
 
-pub fn remove_term_record(root: str, id: str) needs { std.sys.Fs } {
-    let _ = try std.sys.Fs.remove(term_record_path(root, id)) // discard: a record already gone is what was wanted
-}
 
 /// Every terminal's record on this machine. One that does not read is skipped: the sweep stops
 /// its shell as a leftover, since no record names it.

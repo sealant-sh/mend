@@ -145,6 +145,10 @@ test "a terminal a machine still holds goes on only where its session runs, in t
                 let answers: Vec<str> = []
                 let (keep, why, _) = terminal_may_go_on(mark, "n1", 1, "")?
                 answers.push(if keep is .Some(e) && e.detached && e.who.person == carol { "kept" } else { "lost: $why" })
+                // Kept, it has no credential of its own: the feeder's check each second reads its
+                // opener's membership, and leaves it be.
+                if keep is .Some(e) { let _ = Hub.adopt_terminal(e) }
+                answers.push("recheck ${recheck_terminals()?} ${Hub.terminal_holds(t)}")
                 // Another machine, or another incarnation: it runs elsewhere now.
                 let (_, w2, _) = terminal_may_go_on(mark, "n2", 1, "")?
                 answers.push(w2)
@@ -159,13 +163,14 @@ test "a terminal a machine still holds goes on only where its session runs, in t
                 let _ = store.remove_member(tm_signed(ada, .RemoveMember, carol)?)?
                 let (gone, w5, opener) = terminal_may_go_on(mark, "n1", 1, "")?
                 answers.push(if gone is .None && opener is .Some(o) && o.person == carol { w5 } else { "kept after removal" })
+                // And the feeder's next check ends the one kept before.
+                answers.push("recheck ${recheck_terminals()?} ${Hub.terminal_holds(t)}")
                 answers
             }
         }
         provide { tls.Disabled } { pool.close() }
         store.drop_scratch(base, db)?
         let a = got?
-        let _ = dbg(std.text.show(a))
-        assert a == ["kept", "moved", "moved", "access", "access"]
+        assert a == ["kept", "recheck 0 true", "moved", "moved", "access", "access", "recheck 1 false"]
     }
 }

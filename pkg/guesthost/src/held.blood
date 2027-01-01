@@ -14,6 +14,8 @@ pub struct HeldInput {
     /// The call in flight and how many of the queue's first bytes it carries.
     priv flight: Option<(u64, u64)> = .None
     priv retry_at: u64 = 0
+    /// The process is gone: what is typed after is dropped, and nothing more is sent.
+    priv gone: bool = false
 }
 
 pub fn HeldInput.new() -> HeldInput { HeldInput {} }
@@ -21,7 +23,13 @@ pub fn HeldInput.new() -> HeldInput { HeldInput {} }
 /// Bytes waiting to reach the process, the piece in flight included.
 pub fn HeldInput.pending(h: HeldInput) -> u64 { h.queue.len() }
 
-pub fn HeldInput.push(mut h: HeldInput, data: [u8]) { for b in data { h.queue.push(b) } }
+pub fn HeldInput.push(mut h: HeldInput, data: [u8]) {
+    if h.gone { return }
+    for b in data { h.queue.push(b) }
+}
+
+/// Whether the process is gone, as a reply said: its exit is on its way.
+pub fn HeldInput.gone(h: HeldInput) -> bool { h.gone }
 
 /// The call whose reply the caller must hand back, if one is in flight.
 pub fn HeldInput.ids(h: HeldInput) -> Vec<u64> {
@@ -30,7 +38,7 @@ pub fn HeldInput.ids(h: HeldInput) -> Vec<u64> {
 
 /// Sends the next piece when none is in flight and its retry is due.
 pub fn HeldInput.pump<S: ?Discard + Stream>(mut h: HeldInput, mut c: Conn<S>, name: str, now: u64) fails { Error } {
-    if h.flight is .Some(_) || h.queue.is_empty() || now < h.retry_at { return }
+    if h.gone || h.flight is .Some(_) || h.queue.is_empty() || now < h.retry_at { return }
     let n = std.num.min(h.queue.len(), guestproto.MAX_FILE)
     let id = c.send(.Write { name: name.clone(), data: h.queue[0..n].to_vec() })?
     h.flight = .Some((id, n))
@@ -50,6 +58,12 @@ pub fn HeldInput.replied(mut h: HeldInput, id: u64, reply: guestproto.Reply, now
         },
         .Failed { error: .InputFull } => {
             h.retry_at = now + HELD_RETRY_MS
+            .Ok(())
+        },
+        // The process ended, or its input did: what waits is dropped, and its exit says the rest.
+        .Failed { error: .NotRunning } | .Failed { error: .InputClosed } | .Failed { error: .UnknownProcess } => {
+            h.gone = true
+            h.queue = []
             .Ok(())
         },
         .Failed { error } => .Err("the guest refused the terminal's input: ${std.text.show(error)}"),
