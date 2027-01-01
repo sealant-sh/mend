@@ -3,6 +3,7 @@
 runtime.vm.a machine boots the node's guest from a read-only boot disk, over a read-only image, with the data disk last and writable
 runtime.vm.a machine that keeps the node from user namespaces is refused with what to do
 runtime.vm.a microVM whose CPU the host refused before its guest came up is booted again, twice at most, and no other early end is
+runtime.vm.a microVM whose CPU the host refused once its guest reached the boot channel is booted again, as one refused before it did
 runtime.vm.mke2fs's version and the memory available are read from what the tools print
 runtime.vm.only Cloud Hypervisor's OK opens a stream, and a guest's words reach an error cut and printable
 runtime.vm.only a sha256 digest names an image file

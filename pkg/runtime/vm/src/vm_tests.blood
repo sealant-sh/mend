@@ -88,3 +88,16 @@ test "a microVM whose CPU the host refused before its guest came up is booted ag
     assert !boot_again("cannot start the monitor: FailEntry", 0)
     assert !boot_again("", 0)
 }
+
+test "a microVM whose CPU the host refused once its guest reached the boot channel is booted again, as one refused before it did" {
+    // #2423's vm job (164491081065), many-5: the guest had asked for its settings when its vCPU
+    // was refused, the channel closed, and the monitor ended 0. Its words are those of any early
+    // end now, so `boot_again` decides as for the others.
+    let console = "-- mend: starting many-5\ncloud-hypervisor:   2.061135s: <vcpu0> ERROR:vmm/src/cpu.rs:1509 -- VCPU generated error: VcpuRun(Failed to run vcpu\n\nCaused by:\n    Unexpected exit reason on vcpu run: FailEntry(7, 3))\n"
+    let w = ended_early("many-5", "Exit.Clean", console)
+    assert w == "the monitor of many-5 ended (Exit.Clean) before its guest came up. Its console ends:\n$console"
+    assert boot_again(w, 0) && boot_again(w, 1) && !boot_again(w, 2)
+    // The words the boot channel alone gave, as before this: never booted again.
+    assert !boot_again("the guest closed the boot channel", 0)
+    assert !boot_again(ended_early("many-5", "Exit.Failed { code: 1 }", "-- mend: starting many-5\nKernel panic\n"), 0)
+}
