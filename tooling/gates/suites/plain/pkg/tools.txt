@@ -3,14 +3,20 @@
 tools.GitHub's closing words and references: each keyword with what it closes, as written, and references by themselves
 tools.GitLab's: more closing words, a list after one, `!` merge requests and nested paths
 tools.a backtick span is code only on one line, its opener not escaped, on a line with no table cell and no HTML
+tools.a bare address takes the backticks in it to the next space, so they open no span; a span begun first is still code
 tools.a closing keyword and its reference with a line break or a tab between them still close
 tools.a commit's message is what follows its headers
 tools.a description that hides what it does is read whole: an HTML comment's mention, a link whose words name another address, a direction override, a team
 tools.a fence is code only from column 0 with a clean info string, with no HTML before it
+tools.a fence not cleanly understood ends fences: an indented one, one closed by a shorter run, one whose next fence-like line is not its closer
 tools.a forge not known reads both ways: every closing word and every reference either forge takes
+tools.a line with an escaped backtick has no spans, whatever the runs after it
+tools.a name is also listed as a forge may cut it: emphasis's `_`, a team's slug at its first `.`, an address glued to it, and an escaped `#`
 tools.a path counts where a symlink at or under a run path leads, and a run directory's own name counts
 tools.a secret's value is found wherever it is, long enough, and never said
+tools.a span may pair runs on two lines of a paragraph, so a paragraph with backticks on more than one line has no spans
 tools.a title and a commit message are read whole, with nothing left out as code
+tools.an HTML block runs on to the next blank line, so after the first `<` no span is code
 tools.an MCP line is a request with its id as it came, a notification, or an error JSON-RPC names
 tools.character references are read as the text they render: a mention, a reference, a closing keyword, a link
 tools.each character that hides what text is or where it goes is shown as its code point, in place
@@ -26,4 +32,5 @@ tools.the files a forge runs are found broadly, whatever their case, and through
 tools.the files a forge runs are found in a large change with many links at once
 tools.the secrets search reads 16 MiB against hundreds of values at once
 tools.the worst texts of each kind are read, at the largest size a description has, in well under a second
+tools.what is code is found in the text as written: a decoded backtick or line break never makes code, and nothing in code is decoded
 tools.what is unsure to be code counts as text: an unclosed fence, a stray backtick, HTML's code
