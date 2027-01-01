@@ -6,11 +6,11 @@ import { useQuery } from "@tanstack/react-query";
 import { PlusIcon, SquareSlashIcon, SquareTerminalIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { listTerminals } from "#/api/routes.ts";
+import { closeTerminal, listTerminals } from "#/api/routes.ts";
 import { since } from "#/lib/time.ts";
-import { ansiFor, askTicket, Backlog, canClose, CLOSE_LEFT, CLOSE_NORMAL, closeWords, endedWords, type Give, INPUT_MAX, PER_SESSION, PROTOCOL, readControl, socketUrl, TICKET_OFFER, type Why } from "#/lib/terminal.ts";
+import { ansiFor, askTicket, Backlog, CLOSE_LEFT, CLOSE_NORMAL, closeWords, endedWords, type Give, INPUT_MAX, PER_SESSION, PROTOCOL, readControl, socketUrl, TICKET_OFFER, type Why } from "#/lib/terminal.ts";
 import { useWide } from "#/lib/wide.ts";
-import type { Words } from "#/lib/words.ts";
+import { failureWords, type Words } from "#/lib/words.ts";
 import { type Arrow, type Colors, readFromFrame, safeLink, type ToFrame } from "#/terminal/messages.ts";
 
 /**
@@ -177,6 +177,20 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
   const keptKey = [...new Set([...running, ...(pendingKey === "" ? [] : pendingKey.split(","))])].join(",");
   useEffect(() => writeLeft(session, keptKey === "" ? [] : keptKey.split(",")), [session, keptKey]);
 
+  // A terminal still running without a window, closed from the list: its shell stops, its place is free.
+  const closeDetached = useCallback(
+    async (id: string): Promise<Words | null> => {
+      const r = await closeTerminal(session, id);
+      await refetch();
+      if (r.ok) {
+        setRefused(null);
+        return null;
+      }
+      return failureWords(r.failure, "Closing the terminal");
+    },
+    [session, refetch],
+  );
+
   const live = panes.filter((p) => p.phase.kind === "opening" || p.phase.kind === "live").length;
   const mineHere = new Set(panes.map((p) => p.terminal));
   const detached = (listed ?? []).filter((t) => !t.attached && !mineHere.has(t.terminal));
@@ -233,7 +247,7 @@ export function TerminalView({ session, runs, working, onConversation }: { reado
           </p>
         </>
       )}
-      {detached.length === 0 ? null : <Detached terminals={detached} loud={refused !== null} onOpen={(id) => open(id)} />}
+      {detached.length === 0 ? null : <Detached terminals={detached} loud={refused !== null} onOpen={(id) => open(id)} onClose={closeDetached} />}
       <p role="status" className="sr-only">
         {said}
       </p>
@@ -343,7 +357,14 @@ function Intro({ runs, working, refused, onOpen, onConversation }: { readonly ru
  * Terminals of the session still running with no window here (docs/blood-terminals.md, 3a): they
  * count toward the session's four, so when a fifth is refused they are the ones to close.
  */
-function Detached({ terminals, loud, onOpen }: { readonly terminals: ReadonlyArray<{ readonly terminal: string; readonly opened_at: string; readonly last_key_at?: string }>; readonly loud: boolean; readonly onOpen: (terminal: string) => void }) {
+function Detached({ terminals, loud, onOpen, onClose }: { readonly terminals: ReadonlyArray<{ readonly terminal: string; readonly opened_at: string; readonly last_key_at?: string }>; readonly loud: boolean; readonly onOpen: (terminal: string) => void; readonly onClose: (terminal: string) => Promise<Words | null> }) {
+  const [closing, setClosing] = useState<string | null>(null);
+  const [failed, setFailed] = useState<Words | null>(null);
+  const close = async (id: string) => {
+    setClosing(id);
+    setFailed(await onClose(id));
+    setClosing(null);
+  };
   return (
     <section aria-label="Terminals running without a window" className={cn("shrink-0 border-t px-4 py-2 lg:px-6", loud && "bg-warning/5")}>
       <p className={cn("text-meta font-medium", loud ? "text-foreground" : "text-foreground-2")}>{loud ? "These count toward the four: close one to open another." : "Still running without a window"}</p>
@@ -354,17 +375,20 @@ function Detached({ terminals, loud, onOpen }: { readonly terminals: ReadonlyArr
               A terminal opened {since(t.opened_at)}
               {t.last_key_at === undefined || t.last_key_at === "" ? ", nothing typed yet" : `, last typed ${since(t.last_key_at)}`}
             </span>
-            {canClose() ? (
-              <Button variant="ghost" size="sm" className="max-lg:h-11">
-                Close
-              </Button>
-            ) : null}
+            <Button variant="ghost" size="sm" className="max-lg:h-11" aria-label={closing === t.terminal ? "Closing…" : "Close, its shell stops"} disabled={closing === t.terminal} onClick={() => void close(t.terminal)}>
+              {closing === t.terminal ? "Closing…" : "Close"}
+            </Button>
             <Button variant="ghost" size="sm" className="max-lg:h-11" onClick={() => onOpen(t.terminal)}>
               Open again
             </Button>
           </li>
         ))}
       </ul>
+      {failed === null ? null : (
+        <InlineAlert tone="info" title={failed.title}>
+          {failed.detail}
+        </InlineAlert>
+      )}
     </section>
   );
 }
@@ -490,8 +514,14 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
   link.current = async (retried: boolean) => {
     const { rows, cols } = size.current;
     const t = await askTicket(session, rows, cols, terminal.current);
-    // Gone while it asked: nothing opens, and the ticket, unused, is freed in its 30 s.
-    if (gone.current !== null) return;
+    // Gone while it asked: nothing opens. Closed by its ×, the terminal the ticket names is closed
+    // too, so its place among the four is free at once; left, it waits, detached, to be attached
+    // to again.
+    if (gone.current !== null) {
+      const id = t.ok ? t.ticket.terminal : terminal.current;
+      if (gone.current === CLOSE_NORMAL && id !== null) void closeTerminal(session, id);
+      return;
+    }
     if (!t.ok) {
       handlers.current.onPhase({ kind: "failed", words: t.words, code: t.code });
       return;

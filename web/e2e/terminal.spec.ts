@@ -313,6 +313,9 @@ test("× while the ticket is asked for opens nothing", async ({ page, server, ad
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   expect(r.sockets).toHaveLength(0);
   await expect(page.getByRole("button", { name: "Open a terminal" })).toBeVisible();
+  // The terminal its ticket named is closed at once, not left holding a place for the ticket's 30 s.
+  const op = await signInAs(server, ada);
+  await expect.poll(async () => (await op.get<{ terminals: unknown[] }>(`/sessions/${sid}/terminals`)).body.terminals.length).toBe(0);
 });
 
 test("× while the socket connects closes it with 1000 as it opens, and opens no other", async ({ page, server, ada }) => {
@@ -454,4 +457,35 @@ test("too much output held leaves the terminal (4100) and attaches to it again, 
   });
   await expect.poll(() => asked.length).toBe(1);
   expect(asked[0]).toMatchObject({ attach: expect.stringMatching(/^[0-9a-f]{16}$/) });
+});
+
+test("a terminal running without a window is closed from the list: its shell stops, and the list shows it gone", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  // Only a node's terminal detaches (the stand-in's end with their viewer): the list is served here,
+  // and the close is recorded on its way to the real server.
+  const left = "0123456789abcdef";
+  let listed = true;
+  await page.route(`${server.url}/sessions/${sid}/terminals`, (r) =>
+    r.request().method() === "GET"
+      ? r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ terminals: listed ? [{ terminal: left, opened_at: new Date(Date.now() - 600_000).toISOString(), attached: false }] : [] }) })
+      : r.continue(),
+  );
+  const closed: string[] = [];
+  await page.route(`${server.url}/sessions/${sid}/terminals/*/close`, (r) => {
+    closed.push(new URL(r.request().url()).pathname);
+    listed = false;
+    return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+  });
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  const list = page.getByRole("region", { name: "Terminals running without a window" });
+  await expect(list.getByRole("listitem")).toHaveCount(1);
+  await expect(list).toContainText("A terminal opened 10 minutes ago, nothing typed yet");
+  await expectAccessible(page);
+  await list.getByRole("button", { name: "Close, its shell stops" }).click();
+  await expect(list).toHaveCount(0);
+  expect(closed).toEqual([`/sessions/${sid}/terminals/${left}/close`]);
+  // The terminal here runs on.
+  await typeIn(page, "still here\r");
+  await expect(shownFrame(page).locator(".xterm-rows")).toContainText("still here");
 });

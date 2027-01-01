@@ -1,5 +1,5 @@
 import type { Failure } from "#/api/client.ts";
-import { OPERATIONS, type TerminalTicket } from "#/api/generated.ts";
+import type { TerminalTicket } from "#/api/generated.ts";
 import { openTerminal } from "#/api/routes.ts";
 
 import { failureWords, type Words } from "./words.ts";
@@ -18,9 +18,6 @@ export const TICKET_OFFER = "mend.ticket.";
 export const INPUT_MAX = 65_536;
 /** A session's terminals open at once, the server's limit. */
 export const PER_SESSION = 4;
-
-/** Whether this server can close a terminal by its id (docs/blood-terminals.md, 3a). */
-export const canClose = (): boolean => "CloseTerminal" in OPERATIONS;
 
 /** Why a terminal ended, as the server says it (`{"t":"ended","why":…}`, `api.Ended`). */
 export type Why = "exit" | "idle" | "stopped" | "moved" | "access" | "replaced";

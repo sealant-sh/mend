@@ -204,5 +204,8 @@ export const setReports = (draft: ReportsDraft): Promise<Result<OperatorReports>
 /** `POST /sessions/{id}/terminals`: a ticket for a shell in the session's running workspace, or for the terminal `attach` names. */
 export const openTerminal = (id: string, draft: TerminalDraft): Promise<Result<TerminalTicket>> => request("OpenTerminal", { id, body: draft });
 
+/** `POST /sessions/{id}/terminals/{terminal}/close`: a terminal of the session closed, attached or detached, its shell stopped. */
+export const closeTerminal = (id: string, terminal: string): Promise<Result<Done>> => request("CloseTerminal", { id, at: { terminal } });
+
 /** `GET /sessions/{id}/terminals`: the session's open terminals, newest first. */
 export const listTerminals = (id: string): Promise<Result<TerminalList>> => request("ListTerminals", { id });
