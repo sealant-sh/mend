@@ -124,6 +124,9 @@ export const startPostgres = async (): Promise<Postgres> => {
       },
       sql: (url: string, statement: string) => {
         const db = new URL(url).pathname.slice(1);
+        // A long statement (an ask of 10,000 files) is past what a command line holds: it goes on
+        // psql's standard input instead, as one statement still.
+        if (statement.length > 64 * 1024) return execFileSync("docker", ["exec", "-i", name, "psql", "-h", "127.0.0.1", "-p", String(port), "-U", "mend", "-d", db, "-v", "ON_ERROR_STOP=1", "-At", "-f", "-"], { encoding: "utf8", input: statement, maxBuffer: 64 * 1024 * 1024 }).trim();
         return execFileSync("docker", ["exec", name, "psql", "-h", "127.0.0.1", "-p", String(port), "-U", "mend", "-d", db, "-v", "ON_ERROR_STOP=1", "-At", "-c", statement], { encoding: "utf8" }).trim();
       },
       stop,

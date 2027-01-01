@@ -1,0 +1,158 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "Waiting on you 1" [expanded]
+- list "Waiting on you":
+  - listitem:
+    - link "Fix the login redirect Asks you · checkout , Waiting on you":
+      - /url: /s/UUID
+    - 'button "Fix the login redirect: more"'
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the login redirect" [level=1]
+  - paragraph: checkout · Codex · Landing
+  - text: Waiting on you
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+    - tab "Saves"
+  - tabpanel "Conversation":
+    - article "Turn 1":
+      - paragraph: Push the fix, try 1.
+      - region "The agent asks to push a branch":
+        - paragraph:
+          - strong: The agent wants to push
+          - code: mend/fix-login
+          - text: to github.com/acme/app, under your Git login
+          - code: ada-gh
+          - text: ", with the change saved at TIME (commit"
+          - code: 3f9c2e1
+          - text: ).
+        - paragraph: "It changes 1 file:"
+        - button "See the change"
+        - list "The files it changes":
+          - listitem: src/login.ts
+        - paragraph: Pushed mend/fix-login to github.com/acme/app.
+    - article "Turn 2":
+      - paragraph: Push the fix, try 2.
+      - region "The agent asks to push a branch":
+        - paragraph:
+          - strong: The agent wants to push
+          - code: mend/fix-login-2
+          - text: to github.com/acme/app, under your Git login
+          - code: ada-gh
+          - text: ", with the change saved at TIME (commit"
+          - code: 3f9c2e1
+          - text: ).
+        - paragraph: "It changes 1 file:"
+        - button "See the change"
+        - list "The files it changes":
+          - listitem: src/login.ts
+        - paragraph: "Accepted, but not pushed: github.com refused the push: mend/fix-login-2 is protected."
+    - article "Turn 3":
+      - paragraph: Push the fix, try 3.
+      - region "The agent asks to push a branch":
+        - paragraph:
+          - strong: The agent wants to push
+          - code: mend/fix-login-3
+          - text: to github.com/acme/app, under your Git login
+          - code: ada-gh
+          - text: ", with the change saved at TIME (commit"
+          - code: 3f9c2e1
+          - text: ).
+        - paragraph: "It changes 1 file:"
+        - button "See the change"
+        - list "The files it changes":
+          - listitem: src/login.ts
+        - paragraph: "Accepted, but the push failed: github.com didn't answer in time."
+    - article "Turn 4":
+      - paragraph: Push the fix, try 4.
+      - region "The agent asks to push a branch":
+        - paragraph:
+          - strong: The agent wants to push
+          - code: mend/fix-login-4
+          - text: to github.com/acme/app, under your Git login
+          - code: ada-gh
+          - text: ", with the change saved at TIME (commit"
+          - code: 3f9c2e1
+          - text: ).
+        - paragraph: "It changes 1 file:"
+        - button "See the change"
+        - list "The files it changes":
+          - listitem: src/login.ts
+        - paragraph: "Declined: nothing was pushed."
+    - article "Turn 5":
+      - paragraph: Push the fix, try 5.
+      - region "The agent asks to push a branch":
+        - paragraph:
+          - strong: The agent wants to push
+          - code: mend/fix-login-5
+          - text: to github.com/acme/app, under your Git login
+          - code: ada-gh
+          - text: ", with the change saved at TIME (commit"
+          - code: 3f9c2e1
+          - text: ).
+        - paragraph: "It changes 1 file:"
+        - button "See the change"
+        - list "The files it changes":
+          - listitem: src/login.ts
+        - paragraph: "Nobody answered in time: nothing was pushed."
+    - article "Turn 6":
+      - paragraph: Push the fix, try 6.
+      - region "The agent asks to push a branch":
+        - paragraph:
+          - strong: The agent wants to push
+          - code: mend/fix-login-6
+          - text: to github.com/acme/app, under your Git login
+          - code: ada-gh
+          - text: ", with the change saved at TIME (commit"
+          - code: 3f9c2e1
+          - text: ).
+        - paragraph: "It changes 1 file:"
+        - button "See the change"
+        - list "The files it changes":
+          - listitem: src/login.ts
+        - paragraph: "The turn ended before anyone answered: nothing was pushed."
+    - article "Turn 7":
+      - paragraph: Push the fix, try 7.
+      - region "The agent asks to push a branch":
+        - paragraph:
+          - strong: The agent wants to push
+          - code: mend/fix-login-7
+          - text: to github.com/acme/app, under your Git login
+          - code: ada-gh
+          - text: ", with the change saved at TIME (commit"
+          - code: 3f9c2e1
+          - text: ).
+        - paragraph: "It changes 1 file:"
+        - button "See the change"
+        - list "The files it changes":
+          - listitem: src/login.ts
+        - paragraph: "Accepted: pushing mend/fix-login-7…"
+    - paragraph
+  - paragraph: A prompt you send now runs after this turn.
+  - button "Stop turn"
+  - textbox "Message to the agent":
+    - /placeholder: Queue the next prompt
+  - text: Codex
+  - button "Send" [disabled]

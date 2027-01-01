@@ -1,5 +1,7 @@
 import type { EventData, EventKind } from "#/api/generated.ts";
 
+import { sentence } from "./words.ts";
+
 /**
  * A session's conversation, folded from its record (`GET /sessions/{id}/events`, docs/blood-api.md
  * "Events"), one event at a time, in order: each turn's prompt, the agent's reply as text and items
@@ -24,6 +26,15 @@ export interface Item {
 
 export type Question = NonNullable<EventData["turn.request"]["request"]["questions"]>[number];
 
+/** What a `publish` request asks (docs/blood-git-logins.md, 8): the branch, where, under whose login, and the change. */
+export type PublishAsk = NonNullable<EventData["turn.request"]["request"]["publish"]>;
+
+/** How a landing ended (`landing.ended`): `pushed`, `nothing`, `refused`, `declined` or `failed`, and why in words. */
+export interface Landed {
+  readonly state: string;
+  readonly reason: string;
+}
+
 export interface Request {
   readonly id: string;
   readonly ask: string;
@@ -32,6 +43,8 @@ export interface Request {
   readonly reason: string;
   readonly questions: ReadonlyArray<Question>;
   readonly deadline: string;
+  /** For kind `publish`, and only then: what an accept publishes, exactly. */
+  readonly publish: PublishAsk | null;
   /** The answer the server took: from the owner, or its own when no one answered in time. */
   readonly answer: EventData["turn.answer"] | null;
   /** Whether the answer reached the agent, once the node says. */
@@ -68,6 +81,8 @@ export interface Note {
   readonly tone: "plain" | "warning";
   /** A command that helps, shown on a line of its own to copy whole; "" for none. */
   readonly command: string;
+  /** The landing it says the end of, if any: an agent's, whose card says it already, isn't said again. */
+  readonly landing?: string;
 }
 
 export type Entry = { readonly kind: "turn"; readonly id: string } | { readonly kind: "note"; readonly note: Note };
@@ -94,21 +109,16 @@ export interface Conversation {
   readonly orphans: ReadonlyArray<SessionEvent>;
   /** The number of the last event of a landing or a pull request: what shows them is read again when it moves. */
   readonly landingSeq: number;
+  /** How each landing ended, by its id: what an ask to publish shows once its push is over. */
+  readonly landed: ReadonlyMap<string, Landed>;
   /** The number of the last event of a save or a workspace: what shows the saves is read again when it moves. */
   readonly savesSeq: number;
 }
 
-export const EMPTY: Conversation = { entries: [], turns: new Map(), waiting: null, lastSeq: 0, node: null, firstPlaced: null, orphans: [], landingSeq: 0, savesSeq: 0 };
+export const EMPTY: Conversation = { entries: [], turns: new Map(), waiting: null, lastSeq: 0, node: null, firstPlaced: null, orphans: [], landingSeq: 0, savesSeq: 0, landed: new Map() };
 
 /** An event as the stream gives it: its sequence number, its kind, its data (checked to read). */
 export type SessionEvent = { [K in EventKind]: { readonly seq: number; readonly kind: K; readonly data: EventData[K] } }[EventKind];
-
-const sentence = (text: string): string => {
-  const t = text.trim();
-  if (t === "") return "";
-  const first = t.charAt(0).toUpperCase() + t.slice(1);
-  return /[.!?]$/.test(first) ? first : `${first}.`;
-};
 
 const withTurn = (c: Conversation, id: string, change: (t: Turn) => Turn): Conversation => {
   const t = c.turns.get(id);
@@ -121,12 +131,26 @@ const withTurn = (c: Conversation, id: string, change: (t: Turn) => Turn): Conve
 const note = (c: Conversation, seq: number, kind: EventKind, words: string, tone: Note["tone"] = "plain", command = ""): Conversation =>
   words === "" ? c : { ...c, entries: [...c.entries, { kind: "note", note: { seq, kind, words, tone, command } }] };
 
+/**
+ * Why an agent's landing was declined, as a clause: the server's reason says it and what it came to
+ * ("The person declined: nothing was pushed or opened."), and the note says what came of it itself.
+ * The person's own no reads only that it was declined.
+ */
+const declinedWhy = (reason: string): string => {
+  const head = (reason.trim().split(": ")[0] ?? "").replace(/\.$/, "");
+  if (head === "" || /^the person declined$/i.test(head)) return "it was declined";
+  return /^[A-Z][a-z]/.test(head) ? head.charAt(0).toLowerCase() + head.slice(1) : head;
+};
+
 const landingWords = (state: string, branch: string, reason: string): string => {
   switch (state) {
     case "pushed":
       return `Landed on ${branch}.`;
     case "nothing":
       return `Nothing new to land on ${branch}.`;
+    case "declined":
+      // The agent asked to push it, and the answer was no, or none came in time, or its turn ended first.
+      return `Nothing was pushed to ${branch}: ${declinedWhy(reason)}.`;
     default:
       return reason === "" ? `The landing on ${branch} ended: ${state}.` : sentence(reason);
   }
@@ -206,7 +230,7 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
         const r = e.data.request;
         if (t.requests.has(r.id)) return t;
         const requests = new Map(t.requests);
-        requests.set(r.id, { id: r.id, ask: r.ask, kind: r.kind, title: r.title, reason: r.reason ?? "", questions: r.questions ?? [], deadline: r.deadline ?? "", answer: null, delivered: null, closed: null });
+        requests.set(r.id, { id: r.id, ask: r.ask, kind: r.kind, title: r.title, reason: r.reason ?? "", questions: r.questions ?? [], deadline: r.deadline ?? "", publish: r.kind === "publish" ? (r.publish ?? null) : null, answer: null, delivered: null, closed: null });
         return { ...t, requests, parts: [...t.parts, { kind: "request", id: r.id }] };
       });
     case "turn.answer":
@@ -241,8 +265,12 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
     case "landing.started":
       // Routine, or said once it ends (`landing.ended`).
       return { ...c, landingSeq: e.seq };
-    case "landing.ended":
-      return note({ ...c, landingSeq: e.seq }, e.seq, e.kind, landingWords(e.data.state, e.data.branch, e.data.reason ?? ""), e.data.state === "pushed" || e.data.state === "nothing" ? "plain" : "warning");
+    case "landing.ended": {
+      const c2 = note({ ...c, landingSeq: e.seq, landed: new Map(c.landed).set(e.data.landing, { state: e.data.state, reason: e.data.reason ?? "" }) }, e.seq, e.kind, landingWords(e.data.state, e.data.branch, e.data.reason ?? ""), e.data.state === "pushed" || e.data.state === "nothing" || e.data.state === "declined" ? "plain" : "warning");
+      // The note just added names its landing.
+      const last = c2.entries.at(-1);
+      return last !== undefined && last.kind === "note" && last.note.seq === e.seq ? { ...c2, entries: [...c2.entries.slice(0, -1), { kind: "note", note: { ...last.note, landing: e.data.landing } }] } : c2;
+    }
     case "pull_request.changed": {
       const d = e.data;
       const ok = d.state === "open" || d.state === "merging" || d.state === "merged" || d.state === "closed";
@@ -289,6 +317,13 @@ const withRequest = (c: Conversation, turn: string, id: string, change: (r: Requ
     return { ...t, requests };
   });
 
+/** The landings an ask to publish names: what came of each is said on its card, not again in a note. */
+export const cardedLandings = (c: Conversation): ReadonlySet<string> => {
+  const out = new Set<string>();
+  for (const t of c.turns.values()) for (const r of t.requests.values()) if (r.publish !== null) out.add(r.publish.landing);
+  return out;
+};
+
 /** The request a person may answer now: open, not answered, not closed. */
 export const openRequest = (c: Conversation): { readonly turn: Turn; readonly request: Request } | null => {
   for (const t of [...c.turns.values()].reverse()) {
@@ -320,7 +355,7 @@ export const prepend = (older: Conversation, newer: Conversation): Conversation 
   const at = moved === null ? 0 : older.entries.length + newer.entries.slice(0, moved.at).filter((e) => e.kind !== "turn" || !seen.has(e.id)).length;
   const movedNote: Entry | null = moved === null ? null : { kind: "note", note: { seq: moved.seq, kind: "workspace.placed", words: movedWords(moved.machine), tone: "plain", command: "" } };
   const placedEntries = movedNote === null ? entries : [...entries.slice(0, at), movedNote, ...entries.slice(at)];
-  let merged: Conversation = { entries: placedEntries, turns, waiting: newer.waiting, lastSeq: newer.lastSeq, node: newer.node ?? older.node, firstPlaced: older.firstPlaced ?? (older.node === null ? newer.firstPlaced : null), orphans: [], landingSeq: Math.max(older.landingSeq, newer.landingSeq), savesSeq: Math.max(older.savesSeq, newer.savesSeq) };
+  let merged: Conversation = { entries: placedEntries, turns, waiting: newer.waiting, lastSeq: newer.lastSeq, node: newer.node ?? older.node, firstPlaced: older.firstPlaced ?? (older.node === null ? newer.firstPlaced : null), orphans: [], landingSeq: Math.max(older.landingSeq, newer.landingSeq), savesSeq: Math.max(older.savesSeq, newer.savesSeq), landed: new Map([...older.landed, ...newer.landed]) };
   for (const e of [...older.orphans, ...newer.orphans].sort((a, b) => a.seq - b.seq)) merged = foldOne(merged, e);
   return merged;
 };

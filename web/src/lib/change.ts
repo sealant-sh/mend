@@ -4,7 +4,7 @@ import { type ChangeList, SCHEMAS } from "#/api/generated.ts";
 
 /**
  * A session's change, read a piece at a time (docs/blood-api.md, "The record and the change"): the
- * files (`GET /sessions/{id}/change?turn=`), then each file's diff when it is opened
+ * files (`GET /sessions/{id}/change?turn=` or `?checkpoint=`), then each file's diff when it is opened
  * (`GET /sessions/{id}/diff?path=`). The server makes them with git on few workers, two for one
  * person, and answers `503 busy` past that; a checkpoint still being made is `503 making`. So the
  * page queues its own reads, two at a time, and reads a busy or making one again after the wait
@@ -13,16 +13,30 @@ import { type ChangeList, SCHEMAS } from "#/api/generated.ts";
 
 const resolve = (ref: string) => SCHEMAS[ref.replace("#/components/schemas/", "")];
 
-/** The files of the session's change, or of turn `turn`'s. */
-export const readChange = (session: string, turn: number | null): Promise<Result<ChangeList>> => {
+/**
+ * Which change is shown: the whole session's (`""`), one turn's (`t3`), or the session's at one
+ * checkpoint (`c12`), the one an ask to publish was made at.
+ */
+export type Which = "" | `t${number}` | `c${number}`;
+
+export const turnChange = (ordinal: number): Which => `t${ordinal}`;
+export const checkpointChange = (n: number): Which => `c${n}`;
+
+/** The query that asks for a change: `turn=3`, `checkpoint=12`, or none for the whole session's. */
+export const whichQuery = (which: Which): string => (which === "" ? "" : which.startsWith("t") ? `turn=${which.slice(1)}` : `checkpoint=${which.slice(1)}`);
+
+/** The files of the session's change, of one turn's, or at one checkpoint. */
+export const readChange = (session: string, which: Which): Promise<Result<ChangeList>> => {
   const schema = SCHEMAS["ChangeList"];
-  const query = turn === null ? "" : `?turn=${turn}`;
+  const q = whichQuery(which);
+  const query = q === "" ? "" : `?${q}`;
   return call<ChangeList>(`/sessions/${encodeURIComponent(session)}/change${query}`, (v) => (schema === undefined ? "no schema" : conforms(v, schema, resolve)));
 };
 
 /** One file's diff, by its path as the change lists it, as git's text. */
-export const readDiff = async (session: string, path: string, turn: number | null, fetcher: typeof fetch = (...a) => fetch(...a)): Promise<Result<string>> => {
-  const query = `?path=${encodeURIComponent(path)}${turn === null ? "" : `&turn=${turn}`}`;
+export const readDiff = async (session: string, path: string, which: Which, fetcher: typeof fetch = (...a) => fetch(...a)): Promise<Result<string>> => {
+  const q = whichQuery(which);
+  const query = `?path=${encodeURIComponent(path)}${q === "" ? "" : `&${q}`}`;
   let response: Response;
   try {
     response = await fetcher(`/sessions/${encodeURIComponent(session)}/diff${query}`, { credentials: "same-origin", cache: "no-store", headers: { Accept: "text/x-diff, application/json" } });

@@ -3,8 +3,8 @@ import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { appendEvent, askedFor, invite, personId, type Session, signInAs } from "./api.ts";
-import { sessionWithChange } from "./changes.ts";
+import { appendEvent, askedFor, askedToPublish, invite, personId, type Session, signInAs, todayAt } from "./api.ts";
+import { sessionWithChange, sessionWithToolLanding } from "./changes.ts";
 import { githubSession, openPull, pushed } from "./landings.ts";
 import { BUILD_A } from "./builds.ts";
 import { expect, expectAccessible, test, type Fixtures } from "./fixtures.ts";
@@ -527,6 +527,153 @@ const STATES: ReadonlyArray<State> = [
       await signIn(page, server, ada);
       await page.goto(`${server.url}/s/${sid}`);
       await expect(page.getByRole("button", { name: "Send answer" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-publish-land",
+    says: "The agent asks to push its branch: where, under whose Git login, the files with a hidden character marked, a file the forge runs, Push it or Don't",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the login redirect" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Fix the login redirect loop, then push it." })).body.id;
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      appendEvent(pg, server, sid, turn, "turn.text", { turn_id: turn, text: "The redirect stops after the first 302 now, and the test covers it. I'll push the branch." });
+      const f = (path: string, status = "modified") => ({ path, status, added: 4, removed: 1, binary: false });
+      askedToPublish(pg, server, sid, turn, "r1", {
+        tool: "land",
+        branch: "mend/fix-login",
+        repository: "github.com/acme/app",
+        login: "ada-gh",
+        checkpoint: 4,
+        commit: "3f9c2e1aa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5",
+        saved_at: todayAt("14:02"),
+        files: [f("src/login.ts"), f("src/session.ts"), f("test/login.test.ts"), f(".github/workflows/\u200bci.yml", "added")],
+        forge_runs: [f(".github/workflows/\u200bci.yml", "added")],
+      });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("button", { name: "Push it" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-publish-change",
+    says: "See the change from the server's own ask to push: the Change tab at its checkpoint, read from the server while the turn runs; a file name and a line with hidden characters marked (a right-to-left override and isolates hiding what the code does)",
+    keepsChanges: true,
+    reach: async ({ page, server, ada, pg, scratch }) => {
+      const { sid, turn } = await sessionWithToolLanding(server, ada, pg, scratch);
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("button", { name: "See the change" }).click();
+      await page.getByRole("button", { name: /src\/login\.ts/ }).click();
+      await expect(page.getByRole("group", { name: "Diff of src/login.ts" })).toContainText("redirect(once(next))");
+      await page.getByRole("button", { name: /auth\.ts/ }).click();
+      await expect(page.getByRole("group", { name: "Diff of src/⟨U+200B⟩auth.ts" }).locator("[data-mark]")).toHaveCount(3);
+    },
+    // A diff's lines are drawn only near the screen: on a phone, the one with the override is scrolled to first.
+    onPhone: async (page) => {
+      const diff = page.getByRole("group", { name: "Diff of src/⟨U+200B⟩auth.ts" });
+      await diff.scrollIntoViewIfNeeded();
+      await expect.poll(() => diff.locator("tr").last().evaluate((el) => el.checkVisibility({ contentVisibilityAuto: true }))).toBe(true);
+    },
+  },
+  {
+    name: "session-publish-long",
+    says: "An ask to push 12,345 files, cut: the list scrolls in its own box, the buttons stay close; the files the host may run and how many more; three commits, and the files earlier ones hold, marked",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Regenerate the client" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Regenerate the API client, then push it." })).body.id;
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      const f = (path: string) => ({ path, status: "modified", added: 12, removed: 9, binary: false });
+      const files = Array.from({ length: 10_000 }, (_, i) => f(`src/generated/part-${String(i).padStart(5, "0")}.ts`));
+      askedToPublish(pg, server, sid, turn, "r1", {
+        tool: "land",
+        branch: "mend/regenerate-client",
+        repository: "github.com/acme/app",
+        login: "ada-gh",
+        checkpoint: 7,
+        commit: "9b1d4e07c2f3a5b6c7d8e9f0a1b2c3d4e5f6a7b8",
+        saved_at: todayAt("14:02"),
+        files,
+        files_count: 12_345,
+        cut: true,
+        forge_runs: [f(".github/workflows/ci.yml"), f(".github/workflows/release.yml"), f(".gitlab-ci.yml")],
+        forge_runs_count: 5,
+        forge_runs_cut: true,
+        commits: 3,
+        earlier: ["leak.env", "config/\u200bsecret.pem"],
+        earlier_cut: true,
+      });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("button", { name: "Push it" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-publish-outcomes",
+    says: "What came of each ask to push, one turn each: pushed, refused by the host, failed, declined, nobody answered, the turn ended first, and pushing",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the login redirect" })).body.id;
+      const ends: ReadonlyArray<{ readonly answer?: { decision?: string; by: string; reason?: string }; readonly closed?: string; readonly landed?: { state: string; reason?: string } }> = [
+        { answer: { decision: "accept", by: "owner" }, landed: { state: "pushed" } },
+        { answer: { decision: "accept", by: "owner" }, landed: { state: "refused", reason: "github.com refused the push: mend/fix-login-2 is protected" } },
+        { answer: { decision: "accept", by: "owner" }, landed: { state: "failed", reason: "github.com didn't answer in time" } },
+        { answer: { decision: "decline", by: "owner" }, landed: { state: "declined", reason: "The person declined: nothing was pushed or opened." } },
+        { answer: { by: "server", reason: "nobody answered in time" }, landed: { state: "declined", reason: "Nobody answered in time: nothing was published." } },
+        { closed: "the turn ended before anyone answered", landed: { state: "declined", reason: "The turn ended before anyone answered: nothing was pushed." } },
+        { answer: { decision: "accept", by: "owner" } },
+      ];
+      for (const [n, end] of ends.entries()) {
+        const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: `Push the fix, try ${n + 1}.` })).body.id;
+        appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+        const branch = n === 0 ? "mend/fix-login" : `mend/fix-login-${n + 1}`;
+        // Each landing written as it ended, the last still pushing: one live at a time, as the server keeps them.
+        const state = end.landed?.state ?? "pushing";
+        const landing = askedToPublish(pg, server, sid, turn, `r${n}`, { tool: "land", branch, repository: "github.com/acme/app", login: "ada-gh", checkpoint: n + 1, commit: "3f9c2e1aa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5", saved_at: todayAt("14:02"), files: [{ path: "src/login.ts", status: "modified", added: 4, removed: 1, binary: false }] }, state);
+        if (end.answer !== undefined) {
+          pg.sql(server.db, `UPDATE agent_requests SET state = 'answered' WHERE session_id = '${sid}' AND id = 'r${n}'`);
+          appendEvent(pg, server, sid, turn, "turn.answer", { turn_id: turn, request_id: `r${n}`, ...end.answer });
+        }
+        if (end.closed !== undefined) appendEvent(pg, server, sid, turn, "turn.request_closed", { turn_id: turn, request_id: `r${n}`, reason: end.closed });
+        if (end.landed !== undefined) appendEvent(pg, server, sid, "", "landing.ended", { landing, branch, ...end.landed });
+        if (n < ends.length - 1) {
+          appendEvent(pg, server, sid, turn, "turn.settled", { turn_id: turn, outcome: "completed" });
+          pg.sql(server.db, `UPDATE turns SET phase = 'settled', outcome = 'completed', settled_at = now() WHERE id = '${turn}'`);
+        }
+      }
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByText("Accepted: pushing mend/fix-login-7…")).toBeVisible();
+    },
+  },
+  {
+    name: "session-publish-pull",
+    says: "The agent asks to open a pull request: its title and description raw with an override marked, whom it notifies, where its link goes, Open it or Don't",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the login redirect" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Fix the login redirect loop and open a pull request." })).body.id;
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      askedToPublish(pg, server, sid, turn, "r1", {
+        tool: "pull_request",
+        branch: "mend/fix-login",
+        repository: "github.com/acme/app",
+        login: "ada-gh",
+        checkpoint: 4,
+        commit: "3f9c2e1aa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5",
+        saved_at: todayAt("14:02"),
+        files: [{ path: "src/login.ts", status: "modified", added: 4, removed: 1, binary: false }],
+        base: "main",
+        title: "Fix the login redirect loop",
+        body: "Fixes #41. The redirect now stops after the first 302.\n<!-- hidden from readers -->\nSee [the docs](https://example.com/phish) \u202etxt.exe",
+        notifies: ["@alice", "@acme/security", "#41"],
+        links: [{ words: "the docs", address: "https://example.com/phish" }],
+      });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("button", { name: "Open it" })).toBeVisible();
     },
   },
   {
@@ -1662,6 +1809,8 @@ const WIDTHS = [
 const normalize = (aria: string): string =>
   aria
     .replace(/127\.0\.0\.1:\d+/g, "HOST")
+    // A run's own scratch folder, where a state's repositories are made: new each run.
+    .replace(/\/\S*\/mend-web-e2e\/run-[A-Za-z0-9]+\//g, "SCRATCH/")
     // Every day and clock time: a server stamps them with the day the test ran, so a picture
     // taken before midnight fails after it. Where the words are the point, a unit test proves
     // them on a fixed day (src/lib/dates.test.ts, lib.test.ts).
