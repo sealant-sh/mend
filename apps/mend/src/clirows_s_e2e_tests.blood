@@ -373,6 +373,14 @@ test "cli rows S: each command that needs only a server, run as built" {
             let l2 = as(cli, ada, ["env", "load", "--project", "web", dotenv.clone(), "--all-secret", "--yes"], "")?
             let env2 = api_get(root, port, ada_key, "/projects/$web_id/env")?
             check(mut failures, ok(l1) && ok(l2) && env_names(env2, "variables").contains(",LOAD_A,") && env_names(env2, "secrets").contains(",LOAD_B,") && env_names(env2, "secrets").contains(",ALL_X,"), "env load --secrets, and --all-secret, --yes: $l1 / $l2 / $env2")
+            // A file an app uses as it is: an agent's own name, one of Mend's, a line not read. As it
+            // is, nothing is stored; with --skip, --rename and --skip-unread, the rest is, whole.
+            std.sys.Fs.write(dotenv, std.bytes.of_str("OPENAI_API_KEY=sk-madeup-rows-app-0000\nMEND_ORIGIN=x\nnot a line\nROWS_PORT=8080\n"))?
+            let l3 = as(cli, ada, ["env", "load", "--project", "web", dotenv.clone(), "--yes"], "")?
+            let l4 = as(cli, ada, ["env", "load", "--project", "web", dotenv.clone(), "--skip", "MEND_ORIGIN", "--rename", "OPENAI_API_KEY=MYAPP_OPENAI_API_KEY", "--skip-unread", "--yes"], "")?
+            let env3 = api_get(root, port, ada_key, "/projects/$web_id/env")?
+            check(mut failures, !ok(l3) && l3.err.contains("--skip MEND_ORIGIN --rename OPENAI_API_KEY=MYAPP_OPENAI_API_KEY --skip-unread"), "env load refused as it is, with the command that stores the rest: $l3")
+            check(mut failures, ok(l4) && l4.out.contains("MEND_ORIGIN  skipped (--skip)") && l4.out.contains("line 3 skipped (--skip-unread)") && env_names(env3, "secrets").contains(",MYAPP_OPENAI_API_KEY,") && env_names(env3, "variables").contains(",ROWS_PORT,") && !env3.contains("MEND_ORIGIN") && !env3.contains("\"OPENAI_API_KEY\"") && !env3.contains("sk-madeup-rows-app"), "env load --skip, --rename and --skip-unread store the rest, whole: $l4 / $env3")
             let er = as(cli, ada, ["env", "rm", "--project", "web", "APP_MODE"], "")?
             check(mut failures, ok(er) && !env_names(api_get(root, port, ada_key, "/projects/$web_id/env")?, "variables").contains(",APP_MODE,"), "env rm: $er")
             json_same(cli, ada, ["env", "--project", "web"], "LOAD_A", "env", mut failures)?

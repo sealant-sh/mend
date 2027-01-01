@@ -26,22 +26,22 @@ test "mend env reads its commands, and a secret's value is never taken from the 
 
 test "mend env load says where each name goes and each line it cannot read, before anything is stored, and never a value" {
     let parsed = projectenv.parse_dotenv("PORT=8080\nexport STRIPE_SECRET=sk_test_madeup_cli\nMODE=dev\nMEND_X=1\nOPENAI_API_KEY=sk-madeup\nnot a line\n")
-    let plan = env_plan(parsed.entries, ["MODE"], false)
+    let plan = env_plan(parsed.entries, LoadChoices { secrets: ["MODE"] })
     let lanes: Vec<str> = []
     for p in plan { lanes.push("${p.name}:${p.lane}:${if p.refused.is_empty() { "ok" } else { "refused" }}") }
     assert lanes == ["PORT:variable:ok", "STRIPE_SECRET:secret:ok", "MODE:secret:ok", "MEND_X:variable:refused", "OPENAI_API_KEY:secret:refused"]
     let text = env_plan_text(".env", "web", plan, parsed.unread)
-    assert text.contains("  PORT  a variable\n") && text.contains("  STRIPE_SECRET  a secret, given direct\n")
+    assert text.contains("  PORT  a variable\n") && text.contains("  STRIPE_SECRET  a secret, given direct: its name looks like a secret's\n") && text.contains("  MODE  a secret, given direct: named in --secrets\n")
     assert text.contains("MEND_X is refused: names beginning with MEND_ are Mend's own")
     // The agents' own names are refused with the way that works.
     assert text.contains("OPENAI_API_KEY is refused: OPENAI_API_KEY is read by the agent itself") && text.contains("MYAPP_OPENAI_API_KEY")
     assert text.contains("line 6 is not read")
     assert !text.contains("sk_test_madeup_cli") && !text.contains("8080") && !text.contains("sk-madeup")
     // --all-secret makes every one a secret.
-    for p in env_plan(projectenv.parse_dotenv("PORT=1\n").entries, [], true) { assert p.lane == "secret" }
+    for p in env_plan(projectenv.parse_dotenv("PORT=1\n").entries, LoadChoices { all_secret: true }) { assert p.lane == "secret" && p.why == "given --all-secret" }
     // A value other tools would expand is said to be stored as it stands.
-    let noted = env_plan_text(".env", "web", env_plan(projectenv.parse_dotenv("URL=https://$${HOST}/x\nPLAIN=y\n").entries, [], false), [])
-    assert noted.contains("  URL  a variable: it holds a $$ that other tools would expand: it is stored as it stands, and nothing here expands it\n")
+    let noted = env_plan_text(".env", "web", env_plan(projectenv.parse_dotenv("URL=https://$${HOST}/x\nPLAIN=y\n").entries, LoadChoices {}), [])
+    assert noted.contains("  URL  a variable; it holds a $$ that other tools would expand: it is stored as it stands, and nothing here expands it\n")
     assert noted.contains("  PLAIN  a variable\n") && !noted.contains("HOST")
 }
 
@@ -71,4 +71,45 @@ test "mend env shows variables' values and secrets' names, and a shared project'
     assert text.contains("Project web, revision 3.") && text.contains("  PORT=8080\n") && text.contains("  STRIPE_KEY  direct, set 2027-01-01T00:00:00Z\n")
     assert text.contains("This project is shared")
     assert env_text("web", api.ProjectEnv { project: "p", revision: 0 }).contains("It has no variables or secrets.")
+}
+
+test "a URL with a password in it is a secret, whatever its name, and mend env set keeps it a variable only with --variable" {
+    let plan = env_plan(projectenv.parse_dotenv("DATABASE_URL=postgres://app:s3cret@db.internal/app\nPUBLIC_URL=https://example.com\n").entries, LoadChoices {})
+    assert plan[0].lane == "secret" && plan[0].why == "its value is a URL with a password in it" && plan[1].lane == "variable"
+    let text = env_plan_text(".env", "web", plan, [])
+    assert text.contains("  DATABASE_URL  a secret, given direct: its value is a URL with a password in it\n") && !text.contains("s3cret")
+}
+
+test "a load leaves out the names --skip gives and stores --rename's under their new names, and its refusal prints the command that stores the rest" {
+    let file = "PORT=8080\nOPENAI_API_KEY=sk-madeup-app\nMEND_ORIGIN=x\nnot a line\n"
+    let parsed = projectenv.parse_dotenv(file)
+    // As it is: refused, with the command that leaves out and renames what is refused.
+    let c = LoadChoices { secrets: ["PORT"] }
+    let plan = env_plan(parsed.entries, c)
+    let fix = env_load_fix(".env", "id:0b1e2f3a", c, plan, parsed.unread)
+    std.test.assert_eq("the fix", fix, "mend env load .env --project id:0b1e2f3a --secrets PORT --skip MEND_ORIGIN --rename OPENAI_API_KEY=MYAPP_OPENAI_API_KEY --skip-unread")
+    // That command, as the CLI reads it, stores the rest: skipped and renamed said, nothing refused.
+    let argv = std.text.split(fix, " ")
+    let .Ok(.EnvLoad { skip, rename, skip_unread, secrets, .. }) = try parse_args(argv.view_of()[1..argv.len()].to_vec()) else { assert false; return }
+    let again = LoadChoices { secrets, skip, rename, skip_unread }
+    let plan2 = env_plan(parsed.entries, again)
+    assert (plan2.find { p => !p.refused.is_empty() }) is .None
+    let text = env_plan_text(".env", "web", plan2, parsed.unread, again.skip_unread)
+    assert text.contains("  MEND_ORIGIN  skipped (--skip)\n")
+    assert text.contains("  OPENAI_API_KEY, stored as MYAPP_OPENAI_API_KEY,  a secret, given direct: its name looks like a secret's\n")
+    assert text.contains("  line 4 skipped (--skip-unread): no = on it\n")
+    assert !text.contains("sk-madeup-app")
+    // Renamed onto a name the file gives, or to a name a project may not hold: refused.
+    let clash = env_plan(projectenv.parse_dotenv("A=1\nB=2\n").entries, LoadChoices { rename: ["A=B"] })
+    assert (clash.find { p => p.refused.contains("would be stored twice") }) is .Some(_)
+    let bad = env_plan(projectenv.parse_dotenv("A=1\n").entries, LoadChoices { rename: ["A=MEND_A"] })
+    assert bad[0].refused.contains("MEND_")
+    // After a quote that never closes, no choice gets past it.
+    let open = projectenv.parse_dotenv("A=1\nK=\"never closed\nB=2\n")
+    assert env_load_fix(".env", "id:0b1e2f3a", LoadChoices { skip_unread: true }, env_plan(open.entries, LoadChoices {}), open.unread) == ""
+    assert env_plan_text(".env", "web", [], open.unread, true).contains("line 2 is not read")
+    // The flags read as they are written.
+    assert parse_args(["env", "load", "--skip", "A, B", "--rename", "X=MYAPP_X,Y=Z", "--skip-unread"])? == Cmd.EnvLoad { project: "", file: ".env", secrets: [], all_secret: false, yes: false, skip: ["A", "B"], rename: ["X=MYAPP_X", "Y=Z"], skip_unread: true }
+    let refused = match try parse_args(["env", "load", "--rename", "JUSTONE"]) { .Ok(_) => "", .Err(u) => u.message.clone() }
+    assert refused == "--rename takes OLD=NEW, such as OPENAI_API_KEY=MYAPP_OPENAI_API_KEY."
 }

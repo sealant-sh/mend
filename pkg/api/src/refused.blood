@@ -17,7 +17,7 @@ pub fn shell_word(s: str) -> str {
     let plain = !s.is_empty()
     for i in 0u64..s.len() {
         let b = s.byte(i)
-        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == ':' || b == '/' || b == '@' || b == ','
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == ':' || b == '/' || b == '@' || b == ',' || b == '='
         if !ok { plain = false }
     }
     if plain { return s.clone() }

@@ -1,0 +1,260 @@
+{
+  "about": "Cases of a project's .env files and of where each name goes (docs/blood-project-env.md). pkg/projectenv's tests and web's read this same file: each `parse` case is a file's text, the entries it gives (name, value, line) and the lines it does not read (line, why); each `route` case is a name and a value, the lane `mend env load` puts it in, and why (\"\" for a variable).",
+  "parse": [
+    {
+      "case": "names, export, quotes, comments, a later entry of a name wins",
+      "text": "# a comment\n\nPORT=3000\nexport MODE=dev\nQUOTED=\"a b\\nc \\\"d\\\" \\r\\t\" # after\nRAW='$HOME \\n'\nBARE=  x y   # a comment\nEMPTY=\nPORT=3001\n",
+      "entries": [
+        {
+          "name": "MODE",
+          "value": "dev",
+          "line": 4
+        },
+        {
+          "name": "QUOTED",
+          "value": "a b\nc \"d\" \r\t",
+          "line": 5
+        },
+        {
+          "name": "RAW",
+          "value": "$HOME \\n",
+          "line": 6
+        },
+        {
+          "name": "BARE",
+          "value": "x y",
+          "line": 7
+        },
+        {
+          "name": "EMPTY",
+          "value": "",
+          "line": 8
+        },
+        {
+          "name": "PORT",
+          "value": "3001",
+          "line": 9
+        }
+      ],
+      "unread": []
+    },
+    {
+      "case": "lines it cannot read are said, never what they hold",
+      "text": "no equals here\n1BAD-sk_live_madeup=x\nTAIL='x' y\n",
+      "entries": [],
+      "unread": [
+        {
+          "line": 1,
+          "why": "no = on it"
+        },
+        {
+          "line": 2,
+          "why": "the name before the = isn't one a shell takes"
+        },
+        {
+          "line": 3,
+          "why": "something after the closing '"
+        }
+      ]
+    },
+    {
+      "case": "an escape that is not one keeps its backslash; a comment alone is no value",
+      "text": "WIN=\"C:\\dir\\new\"\nNOTE= # only a comment\n",
+      "entries": [
+        {
+          "name": "WIN",
+          "value": "C:\\dir\new",
+          "line": 1
+        },
+        {
+          "name": "NOTE",
+          "value": "",
+          "line": 2
+        }
+      ],
+      "unread": []
+    },
+    {
+      "case": "a PEM key in double quotes across lines is one value",
+      "text": "APP_PORT=8080\nSIGNING_KEY=\"-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEAmadeupmadeupmade\nupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupQIDAQAB\nAkBmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeup=\n-----END PRIVATE KEY-----\"\nSINGLE='one\ntwo' # kept as it stands\nAFTER=yes\n",
+      "entries": [
+        {
+          "name": "APP_PORT",
+          "value": "8080",
+          "line": 1
+        },
+        {
+          "name": "SIGNING_KEY",
+          "value": "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEAmadeupmadeupmade\nupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupQIDAQAB\nAkBmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeup=\n-----END PRIVATE KEY-----",
+          "line": 2
+        },
+        {
+          "name": "SINGLE",
+          "value": "one\ntwo",
+          "line": 7
+        },
+        {
+          "name": "AFTER",
+          "value": "yes",
+          "line": 9
+        }
+      ],
+      "unread": []
+    },
+    {
+      "case": "a file written on Windows",
+      "text": "K=\"a\r\nb\"\r\nN=1\r\n",
+      "entries": [
+        {
+          "name": "K",
+          "value": "a\nb",
+          "line": 1
+        },
+        {
+          "name": "N",
+          "value": "1",
+          "line": 3
+        }
+      ],
+      "unread": []
+    },
+    {
+      "case": "a quote that never closes stops the reading, so no line of a key is an entry",
+      "text": "A=1\nSIGNING_KEY=\"-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEAmadeupmadeupmade\nupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupQIDAQAB\nAkBmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeupmadeup=\n-----END PRIVATE KEY-----\nB=2\n",
+      "entries": [
+        {
+          "name": "A",
+          "value": "1",
+          "line": 1
+        }
+      ],
+      "unread": [
+        {
+          "line": 2,
+          "why": "a \" that is not closed: nothing after it is read"
+        }
+      ]
+    }
+  ],
+  "route": [
+    {
+      "case": "a plain variable",
+      "name": "PORT",
+      "value": "8080",
+      "lane": "variable",
+      "why": ""
+    },
+    {
+      "case": "a name that looks like a secret's",
+      "name": "GITHUB_TOKEN",
+      "value": "x",
+      "lane": "secret",
+      "why": "its name looks like a secret's"
+    },
+    {
+      "case": "a _KEY ending",
+      "name": "SIGNING_KEY",
+      "value": "x",
+      "lane": "secret",
+      "why": "its name looks like a secret's"
+    },
+    {
+      "case": "a URL with a password",
+      "name": "DATABASE_URL",
+      "value": "postgres://app:s3cret@db.internal:5432/app",
+      "lane": "secret",
+      "why": "its value is a URL with a password in it"
+    },
+    {
+      "case": "a percent-encoded password",
+      "name": "REDIS_URL",
+      "value": "rediss://default:p%40ss%3Aword@cache.example:6380/0",
+      "lane": "secret",
+      "why": "its value is a URL with a password in it"
+    },
+    {
+      "case": "a password with no user",
+      "name": "CACHE_URL",
+      "value": "redis://:hunter22@cache/0",
+      "lane": "secret",
+      "why": "its value is a URL with a password in it"
+    },
+    {
+      "case": "a user with no password",
+      "name": "DATABASE_URL",
+      "value": "postgres://app@db.internal/app",
+      "lane": "variable",
+      "why": ""
+    },
+    {
+      "case": "an empty password",
+      "name": "AMQP_URL",
+      "value": "amqp://guest:@mq/",
+      "lane": "variable",
+      "why": ""
+    },
+    {
+      "case": "an @ in the path, not the authority",
+      "name": "PAGE_URL",
+      "value": "https://example.com/u/a:b@c",
+      "lane": "variable",
+      "why": ""
+    },
+    {
+      "case": "a port, not a password",
+      "name": "API_URL",
+      "value": "https://api.example.com:8443/v1",
+      "lane": "variable",
+      "why": ""
+    },
+    {
+      "case": "a URL with a password inside a longer value",
+      "name": "OPTS",
+      "value": "--db=mysql://root:toor@localhost/app --verbose",
+      "lane": "secret",
+      "why": "its value is a URL with a password in it"
+    },
+    {
+      "case": "a password with a / in it, not encoded",
+      "name": "DATABASE_URL",
+      "value": "postgres://app:pa/ss@db.internal/app",
+      "lane": "secret",
+      "why": "its value is a URL with a password in it"
+    },
+    {
+      "case": "a password with ? and # in it, not encoded",
+      "name": "CACHE_URL",
+      "value": "redis://:pa?ss#1@cache/0",
+      "lane": "secret",
+      "why": "its value is a URL with a password in it"
+    },
+    {
+      "case": "a token as the user of an https URL",
+      "name": "REPO_URL",
+      "value": "https://ghp_madeuptoken0000@github.com/o/r",
+      "lane": "secret",
+      "why": "its value is a URL with a token in it"
+    },
+    {
+      "case": "any user of an http URL",
+      "name": "HOOK_URL",
+      "value": "http://x-token@hooks.example/p",
+      "lane": "secret",
+      "why": "its value is a URL with a token in it"
+    },
+    {
+      "case": "a user with no password, not http",
+      "name": "SSH_URL",
+      "value": "ssh://git@github.com/o/r",
+      "lane": "variable",
+      "why": ""
+    },
+    {
+      "case": "an @ after a port, in the path",
+      "name": "PORTED_URL",
+      "value": "https://api.example.com:8443/u/a:b@c",
+      "lane": "variable",
+      "why": ""
+    }
+  ]
+}

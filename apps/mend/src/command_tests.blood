@@ -38,6 +38,8 @@ priv fn printed_commands() -> Vec<str> {
         api.forge_connect_command("github", "ghe.acme.test:8443"),
         api.forge_connect_command("gitlab", "gitlab.acme.test"),
         api.land_as_command("0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b"),
+        api.env_load_command(".env", p, [], false, ["MEND_ORIGIN"], ["OPENAI_API_KEY=MYAPP_OPENAI_API_KEY"], false),
+        api.env_load_command("conf/app env.txt", p, ["MODE", "LEVEL"], true, ["A", "B"], ["OPENAI_API_KEY=MYAPP_OPENAI_API_KEY", "CLAUDE_X=MYAPP_CLAUDE_X"], true),
     ]
     out
 }
@@ -52,6 +54,13 @@ test "every command the server's words give parses as mend reads it, and names t
         std.test.assert_eq(command, parsed.is_ok(), true)
         // A project command's project: the right one, never a project named as its id starts.
         // `project git allow|without <p>` names it after its answer; `project network <p> ...` first.
+        // `env load` names its project with --project.
+        if (argv.get_cloned(1) ?? "") == "env" {
+            let at = (argv.find_index { a => a == "--project" } ?? 0) + 1
+            let wanted = argv.get_cloned(at) ?? ""
+            std.test.assert_eq(command, wanted.starts_with("id:"), true)
+            std.test.assert_eq(command, pick_project(projects, wanted), Pick.One { index: 1 })
+        }
         if (argv.get_cloned(1) ?? "") == "project" {
             let at: u64 = if (argv.get_cloned(2) ?? "") == "git" { 4 } else { 3 }
             let wanted = argv.get_cloned(at) ?? ""

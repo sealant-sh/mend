@@ -1,0 +1,80 @@
+namespace projectenv
+
+// The .env cases web's tests read too (testdata/dotenv.json): the parser and the routing held to
+// the same file on both sides.
+
+@derive(std.Json)
+priv struct CaseEntry {
+    name: str
+    value: str
+    line: u64
+}
+
+@derive(std.Json)
+priv struct CaseUnread {
+    line: u64
+    why: str
+}
+
+@derive(std.Json)
+priv struct ParseCase {
+    case: str
+    text: str
+    entries: Vec<CaseEntry>
+    unread: Vec<CaseUnread>
+}
+
+@derive(std.Json)
+priv struct RouteCase {
+    case: str
+    name: str
+    value: str
+    lane: str
+    why: str
+}
+
+@derive(std.Json)
+priv struct Cases {
+    about: str
+    parse: Vec<ParseCase>
+    route: Vec<RouteCase>
+}
+
+/// The cases file, from the workspace's root or the package's.
+priv fn cases() -> Cases needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    for c in ["pkg/projectenv/testdata/dotenv.json", "testdata/dotenv.json"] {
+        if std.sys.Fs.exists(c) ?? false { return std.json.decode<Cases>(std.sys.Fs.read_text(c)?)? }
+    }
+    fail std.sys.IoError { kind: .NotFound, path: "pkg/projectenv/testdata/dotenv.json" }
+}
+
+test "every .env case in the file web's tests read too parses as it says" {
+    provide { std.sys.Host } {
+        let all = cases()?
+        assert all.parse.len() >= 6
+        let wrong: Vec<str> = []
+        for c in all.parse {
+            let got = parse_dotenv(c.text)
+            let want: Vec<Entry> = []
+            for e in c.entries { want.push(Entry { name: e.name.clone(), value: e.value.clone(), line: e.line }) }
+            let unread: Vec<Unread> = []
+            for u in c.unread { unread.push(Unread { line: u.line, why: u.why.clone() }) }
+            if got.entries != want || got.unread != unread { wrong.push("${c.case}: ${std.text.show(got)}") }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
+
+test "every routing case in the file web's tests read too goes to its lane, for its reason" {
+    provide { std.sys.Host } {
+        let all = cases()?
+        assert all.route.len() >= 10
+        let wrong: Vec<str> = []
+        for c in all.route {
+            let why = secret_why(c.name, c.value)
+            let lane = if why.is_empty() { "variable" } else { "secret" }
+            if lane != c.lane || why != c.why { wrong.push("${c.case}: $lane, \"$why\"") }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
