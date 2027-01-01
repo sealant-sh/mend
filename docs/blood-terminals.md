@@ -281,7 +281,7 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
    shell's environment on the node. The policy refusing a host is not tested here: changing a
    policy needs a signed-in owner, and the shell's proxy is what the agent's is.
 3. **Lifecycle**, in two:
-   - **3a, the lifecycle on the node and every stop** (nodeproto 24): the node's records and
+   - **3a, the lifecycle on the node and every stop** (nodeproto 25): the node's records and
      sweep, detaching, the stops (`TerminalStop`, `TerminalEnded`, `TermOut.Ended`), the hello's
      terminals decided again, the close route and close code 1000, the limits counting shells,
      the final save's stop, activity, input held in order, the guest connected before the server

@@ -14,10 +14,10 @@ namespace nodeproto
 /// `TERMINAL_PATH`), which a node before it would refuse the channel for.
 /// 21 (its place kept, the number 24): the repositories a node may keep (`ToNode.Kept`,
 /// `Run.project`), where a node before it would keep none (docs/blood-kept-packs.md).
-/// 24: a terminal's life on
+/// 25: a terminal's life on
 /// its node (`ToNode.TerminalStop`, `ToServer.TerminalEnded`, `TermOut.Ended`, `Hello.terminals`):
 /// a node before it would stop a shell whenever its connection ended.
-pub const VERSION: u8 = 24
+pub const VERSION: u8 = 25
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
