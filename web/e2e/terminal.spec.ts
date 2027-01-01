@@ -426,3 +426,32 @@ test("a copy works on a console whose page can't use the clipboard API, as over 
   await expect.poll(() => other.evaluate(() => navigator.clipboard.readText())).toBe("plain");
   await expect(page.getByText("Copying needs https or localhost.")).toHaveCount(0);
 });
+
+test("too much output held leaves the terminal (4100) and attaches to it again, once the page is shown", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const r = await routed(page, server);
+  await signIn(page, server, ada);
+  await openOne(page, server, sid);
+  const ws = r.sockets[0];
+  if (ws === undefined) throw new Error("no socket");
+  const asked: unknown[] = [];
+  page.on("request", (q) => {
+    if (q.method() === "POST" && q.url().endsWith(`/sessions/${sid}/terminals`)) asked.push(q.postDataJSON());
+  });
+  // A tab in the background, as a chatty program left overnight finds it.
+  await page.evaluate(() => Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" }));
+  // 32 MiB at once: more than the frame draws before the console holds 8 MiB.
+  const piece = Buffer.alloc(256 * 1024, 0x61);
+  for (let i = 0; i < 128; i++) ws.send(piece);
+  await expect.poll(() => r.closes).toEqual([4100]);
+  await expect(page.getByRole("tabpanel").getByRole("status").filter({ hasText: "Some output was skipped: the terminal shows the latest." })).toBeVisible();
+  // Hidden: it waits to attach again.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 200)));
+  expect(asked).toEqual([]);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(() => asked.length).toBe(1);
+  expect(asked[0]).toMatchObject({ attach: expect.stringMatching(/^[0-9a-f]{16}$/) });
+});

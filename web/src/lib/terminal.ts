@@ -98,48 +98,21 @@ export const socketUrl = (session: string, at: Location = window.location): stri
 export const WINDOW = 1 << 20;
 /** The most one piece given to the frame holds. */
 export const PIECE = 64 * 1024;
-/** What a cut keeps of the latest, for a screen drawn afresh. */
-export const KEEP_TAIL = 256 * 1024;
-/** Past this much held, the console does as the server does for a slow viewer: drops what it holds, and draws the latest afresh. */
+/** Past this much held, the console does as the server does for a slow viewer: drops what it holds, and attaches again, for the screen as it is now. */
 export const MAX_HELD = 8 * 1024 * 1024;
 
 /** What goes to the frame: output of an epoch, or a screen started afresh. */
 export type Give = { readonly t: "out"; readonly data: Uint8Array; readonly epoch: number } | { readonly t: "reset" };
 
-/** The latest `keep` bytes of `chunks`, started after a newline where there is one, else after any character cut in two. */
-export const tailOf = (chunks: ReadonlyArray<Uint8Array>, keep: number): Uint8Array => {
-  let n = 0;
-  let from = chunks.length;
-  while (from > 0 && n < keep) {
-    from -= 1;
-    n += chunks[from]?.length ?? 0;
-  }
-  const all = new Uint8Array(n);
-  let at = 0;
-  for (const c of chunks.slice(from)) {
-    all.set(c, at);
-    at += c.length;
-  }
-  let tail = all.subarray(Math.max(0, all.length - keep));
-  if (tail.length === all.length) return all;
-  const nl = tail.indexOf(0x0a);
-  if (nl !== -1 && nl < tail.length - 1) tail = tail.subarray(nl + 1);
-  else {
-    let i = 0;
-    while (i < tail.length && ((tail[i] ?? 0) & 0xc0) === 0x80) i += 1;
-    tail = tail.subarray(i);
-  }
-  return tail.slice();
-};
-
 /**
  * The output on its way to the frame (docs/blood-terminals.md, "The console"). A browser can't stop
  * reading a socket, so the console bounds it: the frame is given at most `WINDOW` it hasn't drawn,
- * and the console holds the rest; past `MAX_HELD` held, it drops what it holds and gives the latest
- * `KEEP_TAIL` afresh. What the frame was given and hasn't drawn counts toward `WINDOW` whatever its
- * epoch (each start afresh is a new one), so no cut lets more pile up in the frame; the epoch says
- * only where the terminal's answers may be sent again. From a replay until the frame has drawn it, and while a cut's tail is drawn, the
- * terminal's answers to old questions in it (`ESC[6n`, `ESC[c`) are not sent: `quiet`.
+ * whatever its epoch (each start afresh is a new one), and the console holds the rest. Past
+ * `MAX_HELD` held, it drops what it holds and says so (`over`): the pane attaches again, and the
+ * node replays the screen as it is, its modes in force with it (the alternate screen, a hidden
+ * cursor, bracketed paste, application keys), which a tail kept here could not set again. From a
+ * replay until the frame has drawn all of it, the terminal's answers to old questions in it
+ * (`ESC[6n`, `ESC[c`) are not sent: `quiet`.
  */
 export class Backlog {
   private epoch = 0;
@@ -153,22 +126,18 @@ export class Backlog {
   private quietTo = 0;
   private replaying = false;
 
-  /** Output came. `cut` when this is what made the console drop what it held. */
-  take(bytes: Uint8Array): { readonly give: Give[]; readonly cut: boolean } {
+  /** Output came. `over` when it made too much held: what was held is dropped, and the pane attaches again. */
+  take(bytes: Uint8Array): { readonly give: Give[]; readonly over: boolean } {
     this.hold(bytes);
     this.taken += bytes.length;
-    const give: Give[] = [];
-    let cut = false;
     if (this.heldBytes > MAX_HELD) {
-      const tail = tailOf(this.held, KEEP_TAIL);
-      this.afresh(give);
-      this.hold(tail);
-      this.taken = tail.length;
-      if (!this.replaying) this.quietTo = tail.length;
-      cut = true;
+      this.held = [];
+      this.heldBytes = 0;
+      return { give: [], over: true };
     }
+    const give: Give[] = [];
     this.pump(give);
-    return { give, cut };
+    return { give, over: false };
   }
 
   /** The frame drew `bytes` of `epoch`: more may go. */

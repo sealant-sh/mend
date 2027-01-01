@@ -122,6 +122,18 @@ test("the console's terminal on a real shell: typed, read back, coloured, resize
   await page.keyboard.press("Enter");
   await mark(page, "after", "vi");
 
+  // Left and come back: the session left, its terminal runs on without a window; back on the
+  // session's Terminal tab, the console attaches to it again, its screen replayed, and it takes keys.
+  await run(page, "clear; printf '%s-%s\\n' left here");
+  await expect(rows(page)).toContainText("left-here");
+  await page.getByRole("link", { name: "Home" }).click();
+  await expect(page.getByRole("tab", { name: "Terminal" })).toHaveCount(0);
+  await page.goto(`${url}/s/${session}`);
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await expect(page.getByRole("list", { name: "Terminals" }).getByRole("button", { name: /^Terminal 1/ })).toBeVisible();
+  await expect(rows(page)).toContainText("left-here");
+  await mark(page, "back", "again");
+
   // A phone, its keyboard open: the page shortened as a keyboard shortens it, the key row above.
   await page.setViewportSize({ width: 390, height: 844 });
   await run(page, "clear; git --no-pager log --oneline --color=always -3");

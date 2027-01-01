@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ANSI_DARK, ANSI_LIGHT, ansiFor, Backlog, closeWords, contrast, endedWords, type Give, KEEP_TAIL, MAX_HELD, PIECE, readControl, tailOf, WINDOW } from "./terminal.ts";
+import { ANSI_DARK, ANSI_LIGHT, ansiFor, Backlog, closeWords, contrast, endedWords, type Give, MAX_HELD, PIECE, readControl, WINDOW } from "./terminal.ts";
 
 describe("the terminal's colours", () => {
   // The console's backgrounds, and near them: a page a shade off white or black reads the same.
@@ -70,43 +70,46 @@ class SlowFrame {
 }
 
 describe("output the frame hasn't drawn", () => {
-  it("never gives a frame that draws slowly more than its window, over many cuts", () => {
+  it("never gives a frame that draws slowly more than its window, however often too much is held", () => {
     const b = new Backlog();
     const f = new SlowFrame(b);
-    let cuts = 0;
+    let overs = 0;
     let most = 0;
-    // 64 MiB of a chatty program in 4 KiB messages, drawn a 20th as fast as it comes.
+    // 64 MiB of a chatty program in 4 KiB messages, drawn a 20th as fast as it comes. Each time too
+    // much is held the pane attaches again: a replay of the screen, then live.
     for (let i = 0; i < 16_384; i++) {
       const line = new Uint8Array(4_096).fill(0x61 + (i % 26));
       line[4_095] = 0x0a;
       const r = b.take(line);
-      if (r.cut) cuts += 1;
+      if (r.over) {
+        overs += 1;
+        expect(r.give).toEqual([]);
+        expect(b.holding).toBe(0);
+        f.give(b.replay());
+        f.give(b.take(new Uint8Array(65_536).fill(0x52)).give);
+        b.live();
+      }
       f.give(r.give);
       f.tick(205);
       most = Math.max(most, f.notDrawn, b.waiting);
       expect(b.holding).toBeLessThanOrEqual(MAX_HELD);
     }
-    expect(cuts).toBeGreaterThan(5);
+    expect(overs).toBeGreaterThan(5);
     expect(most).toBeLessThanOrEqual(WINDOW + PIECE);
     // It catches up, and what it shows last is the latest.
     for (let i = 0; i < 10_000 && (f.queue.length > 0 || b.holding > 0); i++) f.tick(1 << 20);
-    expect(f.resets).toBe(cuts);
+    expect(f.resets).toBe(overs);
     expect(b.waiting).toBe(0);
     expect(b.holding).toBe(0);
     expect(f.drawnScreen.at(-1)).toBe(0x61 + (16_383 % 26));
   });
 
-  it("starts the kept tail after a newline, else after a character cut in two", () => {
-    const text = new TextEncoder();
-    expect(new TextDecoder().decode(tailOf([text.encode("one\ntwo\nthree")], 8))).toBe("three");
-    // "é" is two bytes: a tail that begins inside it begins after it.
-    expect(new TextDecoder().decode(tailOf([text.encode("ééé")], 3))).toBe("é");
-    expect(tailOf([text.encode("short")], KEEP_TAIL).length).toBe(5);
-  });
-
-  it("is quiet from a replay until the frame drew all of it, and after a cut until the tail is drawn", () => {
+  it("is quiet from a replay until the frame drew all of it before live, and never else", () => {
     const b = new Backlog();
     const f = new SlowFrame(b);
+    expect(b.quiet).toBe(false);
+    f.give(b.take(new TextEncoder().encode("a prompt $ ")).give);
+    expect(b.quiet).toBe(false);
     f.give(b.replay());
     expect(b.quiet).toBe(true);
     f.give(b.take(new TextEncoder().encode("old prompt \u001b[6n")).give);
@@ -114,20 +117,13 @@ describe("output the frame hasn't drawn", () => {
     expect(b.quiet).toBe(true);
     f.tick(1 << 20);
     expect(b.quiet).toBe(false);
-    // What comes live after it is never quiet.
+    // What comes live after it is never quiet, drawn or not.
     f.give(b.take(new Uint8Array(10)).give);
     expect(b.quiet).toBe(false);
-    // A cut: quiet while its tail waits to be drawn.
-    let cut = false;
-    // The frame draws nothing meanwhile, as a hidden tab's doesn't.
-    for (let i = 0; i < 1_000 && !cut; i++) {
-      const r = b.take(new Uint8Array(PIECE).fill(0x0a));
-      f.give(r.give);
-      cut = r.cut;
-    }
-    expect(cut).toBe(true);
-    expect(b.quiet).toBe(true);
-    for (let i = 0; i < 1_000 && (f.queue.length > 0 || b.holding > 0); i++) f.tick(1 << 20);
+    // Too much held is not quiet by itself: the replay that follows is.
+    let over = false;
+    for (let i = 0; i < 1_000 && !over; i++) over = b.take(new Uint8Array(PIECE).fill(0x0a)).over;
+    expect(over).toBe(true);
     expect(b.quiet).toBe(false);
   });
 });
