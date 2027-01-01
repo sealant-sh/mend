@@ -41,6 +41,7 @@ mend.server.a session of several repositories brings each into its own directory
 mend.server.a session that waits for its login says why as a code: no logins kept, a drained machine, no login
 mend.server.a session's wait follows its reason through every machine leaving and coming back, and a prompt sent again after an interrupt is said again
 mend.server.a session's wait is one record for each change of reason and one event for each change of words, however often the engine looks
+mend.server.a start of several forge repositories spends one 20 s on the forge in all: after a forge that stalls, the rest clone as a first start does
 mend.server.a stopped workspace with unsaved work whose record cannot be read is left as it is, and its work is still there
 mend.server.a stream of large events, cut by bytes into batches, gets each one once, in order, and one larger than a batch whole
 mend.server.a stream that reconnects while events commit gets each one once, in order
