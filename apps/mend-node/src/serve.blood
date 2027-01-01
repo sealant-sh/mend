@@ -134,7 +134,7 @@ priv struct Desk {
     unattached_ms: u64 = TERM_UNATTACHED_MS
 }
 
-priv fn book_of(mut d: Desk, session: str) -> Book {
+priv fn take_book(mut d: Desk, session: str) -> Book {
     if d.books.remove(session) is .Some(b) { return b }
     new_book()
 }
@@ -142,7 +142,7 @@ priv fn book_of(mut d: Desk, session: str) -> Book {
 /// Puts `session` in line for a slot. `msgs` go before the messages it already waits with when
 /// they were given to a slot first (`earlier`), and after them when they are new.
 priv fn wait_in_line(mut d: Desk, session: str, move msgs: Vec<SlotMsg>, earlier: bool, after_ms: u64) {
-    let b = book_of(mut d, session)
+    let b = take_book(mut d, session)
     let mine = b
     if earlier {
         let all: Vec<SlotMsg> = msgs
@@ -167,7 +167,7 @@ priv fn seat_waiting(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, now: 
         let free = d.seats.find_index({ x => x.session.is_empty() && !x.gone })
         let .Some(slot) = free else { return }
         let session = d.line[i].clone()
-        let b = book_of(mut d, session)
+        let b = take_book(mut d, session)
         let mine = b
         if mine.retry_at > now {
             d.books.insert(session.clone(), mine)
@@ -356,7 +356,7 @@ priv fn release_seat(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, i: u6
 
 /// Hands a message from the server to the session's slot, or to its place in line.
 priv fn route(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str, move m: SlotMsg) {
-    let b = book_of(mut d, session)
+    let b = take_book(mut d, session)
     let mine = b
     match mine.slot {
         .Some(i) => {
@@ -376,7 +376,7 @@ priv fn route(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str
 /// slot by themselves.
 priv fn on_env(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str, move now: EnvNow) {
     let m: SlotMsg = .Env { env: now }
-    let b = book_of(mut d, session)
+    let b = take_book(mut d, session)
     let mine = b
     mine.env = .Some(m.clone())
     let seated = mine.slot is .Some(_)
@@ -387,7 +387,7 @@ priv fn on_env(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: st
 /// The session's tools token: kept in its book, in memory only, and given to its slot as `Env` is.
 priv fn on_tools(mut d: Desk, inboxes: Vec<std.sync.Channel<SlotMsg>>, session: str, move now: ToolsNow) {
     let m: SlotMsg = .Tools { tools: now }
-    let b = book_of(mut d, session)
+    let b = take_book(mut d, session)
     let mine = b
     mine.tools = .Some(m.clone())
     let seated = mine.slot is .Some(_)
@@ -488,7 +488,7 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
         },
         .Login { session, version, files, env, args, brokered, refused, .. } => {
             let m: SlotMsg = .Login { login: LoginNow { version, files, env, args, brokered, refused } }
-            let b = book_of(mut d, session)
+            let b = take_book(mut d, session)
             let mine = b
             mine.login = .Some(m.clone())
             d.books.insert(session.clone(), mine)
@@ -496,7 +496,7 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
         },
         .Git { session, version, git } => {
             let m: SlotMsg = .Git { git: GitNow { version, lends: git } }
-            let b = book_of(mut d, session)
+            let b = take_book(mut d, session)
             let mine = b
             mine.git = .Some(m.clone())
             d.books.insert(session.clone(), mine)
@@ -506,7 +506,7 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
             let rules: Vec<runtime.NetRule> = []
             for h in hosts { rules.push(runtime.NetRule { host: h.host.clone(), ports: h.ports.clone(), paths: h.paths.clone() }) }
             let m: SlotMsg = .Network { net: NetNow { serial, restricted: mode == "restricted", rules } }
-            let b = book_of(mut d, session)
+            let b = take_book(mut d, session)
             let mine = b
             mine.network = .Some(m.clone())
             let seated = mine.slot is .Some(_)
@@ -536,7 +536,7 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
             }
         },
         .Ack { session, upto } => {
-            let b = book_of(mut d, session)
+            let b = take_book(mut d, session)
             let mine = b
             take_ack(mut mine, upto)
             let first: u64 = if mine.pending.get_view(0) is .Some(e) { e.pos } else { mine.last + 1 }
@@ -628,7 +628,7 @@ priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: 
         match m {
             .Logged { session, entries } => {
                 let fresh = !d.books.contains(session)
-                let b = book_of(mut d, session)
+                let b = take_book(mut d, session)
                 let mine = b
                 // A session first logged while connected starts at 0 on the server.
                 if fresh { mine.synced = connected }
@@ -659,7 +659,7 @@ priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: 
                     // It took everything sent to it: the session leaves and the slot is free.
                     let _ = inboxes[slot].send(.Leave)
                     d.seats[slot] = Seat { session: "", gen: 0, base: 0, sent: [], gone: false }
-                    let b = book_of(mut d, session)
+                    let b = take_book(mut d, session)
                     let mine = b
                     mine.slot = .None
                     d.books.insert(session.clone(), mine)
@@ -708,7 +708,7 @@ priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: 
                 let session = if d.seats.get_view(slot) is .Some(x) { x.session.clone() } else { "" }
                 if slot < d.seats.len() { d.seats[slot] = Seat { session: "", gen: 0, base: 0, sent: [], gone: true } }
                 if !session.is_empty() {
-                    let b = book_of(mut d, session)
+                    let b = take_book(mut d, session)
                     let mine = b
                     mine.slot = .None
                     d.books.insert(session.clone(), mine)
@@ -1143,7 +1143,7 @@ priv fn exported_prepare(q: telemetry.export.Queue, level: std.log.Level, cfg: S
     }
 }
 
-/// The project's variables the link holds for `session`, read and never taken: `book_of` takes
+/// The project's variables the link holds for `session`, read and never taken: `take_book` takes
 /// the session's book out of the desk, and one not put back loses the session's seat and
 /// everything it waits with, so its agent's next turn never reaches its slot.
 priv fn env_held(d: Desk, session: str) -> Option<SlotMsg> {
