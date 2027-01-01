@@ -19,5 +19,6 @@ node.a workspace's files, commit, stash and session come back in a new one, with
 node.measured: what a short connection costs with the guest's socket and without
 node.the agent cannot reach the guest, another user's login or Docker
 node.the diff keeps a file that is not UTF-8, byte for byte
+node.the pinned Claude Code and Codex, started above two repositories as the node lays them out, read the note and load a repository's commands and skills through their links
 node.two and then eight connections to one workspace at once each dial a socket of their own, all over the socket
 node.with the guest's socket off, a run and its diff go over docker exec as before
