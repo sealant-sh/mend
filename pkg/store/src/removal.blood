@@ -575,9 +575,12 @@ pub fn discard(g: access.Grant, id: str, ws: str, code: str) -> Discarded needs 
         let wname = w.name.clone()
         let ex = tx.query_opt<ExportOf>(sql"SELECT export_state, export_branch, export_commit FROM stale_workspaces WHERE session_id = $id::uuid AND node_id = $wnode AND workspace = $wname")?
         if ex is .Some(e) && (e.export_state == "asked" || e.export_state == "uploaded") { return Discarded.Exporting { branch: e.export_branch.clone() } }
-        if discard_code(w, export_mark(ex)) != code { return Discarded.Changed }
+        // A turn running there comes before the code: it saves as it goes, so any code is soon
+        // out of date, and "it changed, look again" would send the person round in a circle. A
+        // wrong code in the middle of a turn is busy too, the answer that helps.
         let busy = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM turns WHERE session_id = $id::uuid AND phase IN ('sending', 'running'))")?
         if busy && placed == w.node_id { return Discarded.Busy }
+        if discard_code(w, export_mark(ex)) != code { return Discarded.Changed }
         let r = w.row()
         let next = r.discard()
         if next != r {
