@@ -131,7 +131,8 @@
   },
   "vm": {
     "why": "the node and the server on microVMs",
-    "args": ["--tag", "vm"]
+    "args": ["--tag", "vm"],
+    "show": "^measured: a short connection"
   },
   "vm-join": {
     "why": "the server's join tests with a node on microVMs",

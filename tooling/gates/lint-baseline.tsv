@@ -68,8 +68,6 @@ silent_try_discard	pkg/objstore/src/resolve.blood	objstore.read_small	try std.sy
 silent_try_discard	pkg/objstore/src/resolve.blood	objstore.wait_answers	try std.sys.Poll.wait(mut p, mut events, .Some((until_ms - now) * 1_000_000))
 silent_try_discard	pkg/runtime/docker/src/docker.blood	runtime.docker.Runtime.Docker	try keep_proxy(config, id)
 silent_try_discard	pkg/runtime/docker/src/docker.blood	runtime.docker.remove_network	try std.sys.Fs.remove_tree(socket_dir(cfg, id))
-silent_try_discard	pkg/runtime/src/channel.blood	runtime.Channel.close	try child.wait_within(1_000_000_000)
-silent_try_discard	pkg/runtime/src/channel.blood	runtime.Channel.errors	try c.child.read_stderr_within(mut err, 0)
 silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_boot	try std.sys.Fs.remove(tmp)
 silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_boot	try std.sys.Fs.remove_tree(tree)
 silent_try_discard	pkg/runtime/vm/src/disks.blood	runtime.vm.build_boot	try std.sys.Fs.remove_tree(tree)

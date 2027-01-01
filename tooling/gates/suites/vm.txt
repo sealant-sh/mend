@@ -1,5 +1,6 @@
 # The tests suite `vm` runs: the node and the server on microVMs
 # Written by `gates.py lists --update vm`; read by `gates.py run vm`.
+node.measured: what a short connection to a microVM costs through its monitor's socket and through its relay
 node.vm: Restricted access lets only its hosts through, and curl, git, Python and Node trust the workspace CA
 node.vm: a data disk that cannot be mounted is reported and left as it is, never formatted again
 node.vm: a microVM reaches the internet through its proxy alone, and nothing of the host, its LAN or another workspace

@@ -5,7 +5,8 @@ namespace runtime
 /// (`dial.blood`), the bytes go over that socket instead, and the relay stays, idle, as the way
 /// in it was. It is closed with `close`, which ends the relay, and the socket and its threads.
 pub struct Channel {
-    priv child: std.sys.IoChild
+    /// The relay, `None` for a socket reached directly (`direct`: a microVM's monitor's vsock socket).
+    priv child: Option<std.sys.IoChild>
     priv sock: Option<SocketWay>
     /// A socket the runtime let in but has not started threads for (`with_pending`): a layer's
     /// method cannot start a thread that reaches the services it was given, so its caller starts
@@ -53,7 +54,14 @@ pub const SOCKET_PIECE_BYTES: u64 = 262_144
 priv const SOCKET_WAIT_NS: u64 = 100_000_000
 
 /// A channel over `child`'s standard input and output.
-pub fn Channel.from_process(move child: std.sys.IoChild) -> Channel { Channel { child, sock: .None } }
+pub fn Channel.from_process(move child: std.sys.IoChild) -> Channel { Channel { child: .Some(child), sock: .None } }
+
+/// A channel with no relay over the connected socket `fd` to workspace `id`'s guest, its threads
+/// started by the caller as a dialled one's are (`start_socket`). Should they not start, the
+/// channel has no way to its guest: its first call fails `Closed`, as a relay that ended does.
+pub fn Channel.direct(move fd: std.os.Fd, id: str = "", say: bool = false, quiet: bool = false) -> Channel {
+    Channel { child: .None, sock: .None, pending: Pending { fd: std.os.into_raw(move fd), id: id.clone(), say, quiet } }
+}
 
 /// `c`, with workspace `id`'s admitted socket `fd` waiting for its threads (`start_socket`). With
 /// `say`, the start says that its bytes go over the socket, once they do.
@@ -71,7 +79,8 @@ pub fn Channel.start_socket(move c: Channel) -> Channel needs { std.Log, std.sys
     let (moved, on) = Channel.over_socket(Channel { child, sock }, std.os.from_raw(pending.fd))
     let id = pending.id
     if !on {
-        std.Log.log(if pending.quiet { .Debug } else { .Warn }, "node.dial", "workspace $id: its guest stays on docker exec: the socket's threads could not start", [.Str("workspace_id", id), .Str("reason", "no_threads")])
+        let words = if moved.child.is_some() { "its guest stays on docker exec: the socket's threads could not start" } else { "its guest cannot be reached: the threads of its monitor's socket could not start" }
+        std.Log.log(if pending.quiet { .Debug } else { .Warn }, "node.dial", "workspace $id: $words", [.Str("workspace_id", id), .Str("reason", "no_threads")])
     } else if pending.say {
         std.Log.log(if pending.quiet { .Debug } else { .Info }, "node.dial", "workspace $id: its guest's bytes go over its socket", [.Str("workspace_id", id), .Str("reason", "socket")])
     }
@@ -277,9 +286,14 @@ pub fn Channel.close(move c: Channel) needs { std.sys.Process, std.sys.Net } {
         },
         .None => {},
     }
-    child.close_stdin()
-    let _ = try child.wait_within(1_000_000_000)
-    child.abort()
+    match move child {
+        .Some(relay) => {
+            relay.close_stdin()
+            let _ = try relay.wait_within(1_000_000_000) // discard: a relay that has not gone in a second is killed next
+            relay.abort()
+        },
+        .None => {},
+    }
 }
 
 /// Whether this channel's bytes go over a socket the guest dialled, not its relay.
@@ -288,7 +302,14 @@ pub fn Channel.is_socket(c: Channel) -> bool { c.sock.is_some() }
 /// What the relay wrote on its standard error so far, to explain why it ended.
 pub fn Channel.errors(mut c: Channel) -> str {
     let err = std.bytes.Bytes.new()
-    let _ = try c.child.read_stderr_within(mut err, 0)
+    let taken = move c.child
+    match move taken {
+        .Some(relay) => {
+            let _ = try relay.read_stderr_within(mut err, 0) // discard: what it wrote is only words for why it ended; none read is none to say
+            c.child = .Some(relay)
+        },
+        .None => c.child = .None,
+    }
     err.to_str() ?? ""
 }
 
@@ -298,7 +319,14 @@ impl guesthost.Stream for Channel {
             if s.out.send(bytes.to_vec()).is_err() { fail guesthost.Closed { why: "the guest's socket took no more" } }
             return
         }
-        c.child.write_all(bytes) catch { e => fail guesthost.Closed { why: "relay input: ${std.text.show(e.kind)}" } }
+        let taken = move c.child
+        let .Some(relay) = taken else {
+            c.child = .None
+            fail guesthost.Closed { why: "the guest's socket never started" }
+        }
+        let wrote = try relay.write_all(bytes)
+        c.child = .Some(relay)
+        if wrote is .Err(e) { fail guesthost.Closed { why: "relay input: ${std.text.show(e.kind)}" } }
     }
     fn recv(mut c: Channel, mut into: std.bytes.Bytes, ms: u64) -> u64 fails { guesthost.Closed } {
         if c.sock is .Some(s) {
@@ -312,7 +340,13 @@ impl guesthost.Stream for Channel {
                 .Err(_) => fail guesthost.Closed { why: "the guest's socket ended" },
             }
         }
-        let got = try c.child.read_stdout_within(mut into, ms * 1_000_000)
+        let taken = move c.child
+        let .Some(relay) = taken else {
+            c.child = .None
+            fail guesthost.Closed { why: "the guest's socket never started" }
+        }
+        let got = try relay.read_stdout_within(mut into, ms * 1_000_000)
+        c.child = .Some(relay)
         match got {
             .Ok(0) => fail guesthost.Closed { why: "the relay ended" },
             .Ok(n) => n,
