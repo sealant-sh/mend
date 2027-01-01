@@ -244,6 +244,11 @@ pub fn cmd_install(unit: str, serve_args: Vec<str>) -> u8 needs { std.sys.Env, s
     if !enabled { fail broke("systemctl --user enable $unit.service failed: $why2") }
     // Restarted, not only started: run again on a machine already installed, with other flags
     // (`-- --no-error-reports`), the service runs with them at once, not after the next reboot.
+    // A turn running then carries on: the unit's `KillMode=process` ends only this program, its
+    // workspaces, their agents and proxies keep running, and the node that starts again takes each
+    // agent's output up where it was (drive.blood). Only a turn whose prompt was being written to
+    // its agent at that moment ends interrupted, as its delivery cannot be known, and is never
+    // sent twice: the crash suite's "killed at random moments" holds both, at a kill.
     let (started, why3) = run_tool(ctl, ["--user", "restart", "$unit.service"])
     if !started { fail broke("systemctl --user restart $unit.service failed: $why3") }
     out("installed $path and started it: see it with `systemctl --user status $unit` and `journalctl --user -u $unit`")
