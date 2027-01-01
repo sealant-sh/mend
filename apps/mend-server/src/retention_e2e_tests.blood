@@ -479,7 +479,7 @@ priv fn cli_at(r: Rig, port: u16, mut failures: Vec<str>) -> str needs { std.sys
         failures.push("MEND_CLI_BIN is not set")
         return ""
     }
-    let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+    let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(r, "runs.log")}' '$cli'"
     let login = sh_run("printf '%s\n' '${r.key}' | $at login http://127.0.0.1:$port")?
     check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "the CLI logs in: ${login.stderr}")
     at

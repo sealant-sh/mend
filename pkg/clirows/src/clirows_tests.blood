@@ -1,0 +1,35 @@
+namespace clirows
+
+priv const PAGE: str = """
+| Command | Flags run | Flags not run, and why | Rig | `--json` | Run by |
+|---|---|---|---|---|---|
+| `project` | `--help` | | S | | the S test |
+| `project network` | `--json` | | S | object | the S test |
+| `project network set` | `--login` | | S | | the S test |
+| `logins remove codex\\|claude` | | | S | | the S test |
+| `` | `--verbose` | | S | | the S test |
+| `server logs` | `-f` | | D | | another test |
+"""
+
+priv fn run(words: Vec<str>) -> str { line_of(words) }
+
+test "each run is of the row whose command is the longest it runs as, operands and values between" {
+    let all = rows(PAGE)
+    assert all.len() == 6
+    assert command_of(all, run(["logins", "remove", "claude"]).trim()) == "logins remove codex|claude"
+    assert command_of(all, run(["project", "network", "web", "set", "restricted", "pypi.org", "--login", "ada"]).trim()) == "project network set"
+    assert command_of(all, run(["project", "network", "web", "--json"]).trim()) == "project network"
+    assert command_of(all, run(["--verbose", "project", "--help"]).trim()) == "project"
+    assert command_of(all, run(["sessions"]).trim()) == ""
+}
+
+test "a row's flags are held to its test's runs: a flag never passed, and a command never run, are said" {
+    let log = "${run(["--verbose", "project", "--help"])}${run(["project", "network", "web", "set", "standard", "--login=ada"])}${run(["logins", "remove", "claude"])}"
+    // `project network` was never run as itself: its row is said, whatever the rest ran.
+    assert unrun(PAGE, "the S test", log) == ["mend project network"]
+    let more = "$log${run(["project", "network", "web"])}"
+    assert unrun(PAGE, "the S test", more) == ["mend project network --json"]
+    assert unrun(PAGE, "the S test", "$more${run(["project", "network", "web", "--json"])}").is_empty()
+    // Another test's rows are not this one's.
+    assert unrun(PAGE, "another test", more) == ["mend server logs"]
+}

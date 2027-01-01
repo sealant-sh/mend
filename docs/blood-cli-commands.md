@@ -14,6 +14,13 @@ gives a command is in the row's flags run, or in its flags not run with why; and
 is on one of the suites' lists (`tooling/gates/suites/`). A command added to a help with no row
 fails, and so does a flag added with no word of it here.
 
+**Each test is held to its rows.** The built CLI writes each run's words to the file
+`MEND_TEST_ARGV_LOG` names, when a test sets it, and each test a row names under "Run by" checks
+at its end that every flag its rows say is run was passed to a run of that row's command
+(`pkg/clirows`, `unrun`): a flag the table says is run and no run passed fails that test. The
+two rows run by `apps/mend/src/e2e_tests.blood` ("a person logs in…", "a server killed…") are not
+held yet.
+
 **Where each row runs:**
 - **S**, one `mend-server` on one scratch database, with a master key, and no node: the `db`
   suite's "cli rows S" (`apps/mend/src/clirows_s_e2e_tests.blood`). Machines are made with

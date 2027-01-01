@@ -72,6 +72,8 @@ priv fn new_site(kit: SiteKit, extra: Vec<str>) -> Site needs { std.sys.Env, std
         "MEND_STATE_DIR=${std.path.join(dir, "state")}", "MEND_CONFIG_DIR=${std.path.join(dir, "cfg")}",
         "MEND_SERVER_PROGRAM=${kit.server}", "MEND_NODE_PROGRAM=${kit.node}", "MEND_GUEST=${kit.guest}",
         "MEND_NODE_CODEX=bash /workspace/repo/fake-codex.sh", "$RECONNECT_ENV=180",
+        // Every run of the CLI, for its rows' flags to be held to (`clirows.unrun`).
+        "MEND_TEST_ARGV_LOG=${std.path.join(dir, "runs.log")}",
     ]
     for name in ["PATH", "HOME", "USER", "DOCKER_HOST", "DOCKER_CONFIG", "TMPDIR", "XDG_RUNTIME_DIR"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
@@ -426,6 +428,9 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
                 check(mut failures, m.stdout.trim() == "600", "$f is 0600: ${m.stdout.trim()}")
             }
         }
+        // What the table says this test runs, against what it ran.
+        let unrun = clirows.unrun(repo_text("docs/blood-cli-commands.md"), "mend server from nothing", std.sys.Fs.read_text(std.path.join(s.dir, "runs.log")) ?? "")
+        check(mut failures, unrun.is_empty(), "every flag its rows say is run, it ran; not: ${std.text.join(unrun, ", ")}")
         let left = end_site(s)
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         check(mut failures, left.is_empty(), "nothing is left: $left")

@@ -45,7 +45,7 @@ test "cli rows N: each command that needs a turn, run as built" {
             return
         }
         let ran = try {
-            let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' '$cli'"
+            let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(s.r, "runs.log")}' '$cli'"
             let (logged, _, lerr) = at_run(at, "login http://127.0.0.1:${s.port}", s.r.key)?
             check(mut failures, logged, "1: the CLI logs in: $lerr")
             check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
@@ -126,6 +126,8 @@ test "cli rows N: each command that needs a turn, run as built" {
         check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         kill_bg(node)
         kill_bg(srv)
+        // What the table says this test runs, against what it ran.
+        check_rows_ran(mut failures, s.r, name)
         // The checks first: a failed suite keeps only the last lines of a test's output.
         let ok = report(failures)
         if !ok {

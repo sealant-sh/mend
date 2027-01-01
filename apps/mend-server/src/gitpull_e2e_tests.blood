@@ -225,7 +225,7 @@ test "a pull request on GitHub from a landing: made once with the commit's words
             if cli.is_empty() {
                 failures.push("MEND_CLI_BIN is not set: the CLI's forge rows did not run")
             } else {
-                let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+                let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' MEND_TEST_ARGV_LOG='${rig_path(r, "runs.log")}' '$cli'"
                 let login = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
                 check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "1: the CLI logs in: ${login.stderr}")
                 let logins = sh_run("$at logins </dev/null")?
@@ -299,6 +299,10 @@ test "a pull request on GitHub from a landing: made once with the commit's words
             }
         }
         check(mut failures, ran.is_some(), "ran without errors")
+        // What the table says this test runs, against what it ran.
+        if !(std.sys.Env.var("MEND_CLI_BIN") ?? "").is_empty() {
+            check_rows_ran(mut failures, r, name)
+        }
         kill_bg(node)
         kill_bg(srv)
         end_lend_forge(f)
