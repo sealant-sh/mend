@@ -35,8 +35,8 @@ RUN set -eu; \
       *) echo "no Codex for $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     base="https://github.com/openai/codex/releases/download/rust-v$CODEX_VERSION"; \
-    curl -fsSL --retry 3 -o /tmp/codex.tar.gz "$base/codex-$triple.tar.gz"; \
-    curl -fsSL --retry 3 -o /tmp/host.tar.gz "$base/codex-code-mode-host-$triple.tar.gz"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --retry-max-time 60 -o /tmp/codex.tar.gz "$base/codex-$triple.tar.gz"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --retry-max-time 60 -o /tmp/host.tar.gz "$base/codex-code-mode-host-$triple.tar.gz"; \
     echo "$sum  /tmp/codex.tar.gz" | sha256sum -c -; \
     echo "$host  /tmp/host.tar.gz" | sha256sum -c -; \
     mkdir /tmp/codex; \
@@ -45,7 +45,7 @@ RUN set -eu; \
     install -m 0755 "/tmp/codex/codex-$triple" /usr/local/bin/codex; \
     install -m 0755 "/tmp/codex/codex-code-mode-host-$triple" /usr/local/bin/codex-code-mode-host; \
     rm -rf /tmp/codex /tmp/codex.tar.gz /tmp/host.tar.gz; \
-    curl -fsSL --retry 3 -o /tmp/claude "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/$CLAUDE_VERSION/$claude/claude"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --retry-max-time 60 -o /tmp/claude "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/$CLAUDE_VERSION/$claude/claude"; \
     echo "$csum  /tmp/claude" | sha256sum -c -; \
     install -m 0755 /tmp/claude /usr/local/bin/claude; \
     rm -f /tmp/claude; \
