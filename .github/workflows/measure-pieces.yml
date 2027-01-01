@@ -52,6 +52,17 @@ jobs:
           blood --frozen build proxy.main -o out/mend-egress
           blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
           docker build -t mend-base:ci images/base
+      - name: The guest's own time for a Write, and through docker exec
+        shell: bash
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends socat
+          docker run -d --name mend-bench -v "$PWD/out/mend-guest-static:/g:ro" mend-base:ci /g serve --socket /tmp/g.sock --state /tmp/gs
+          sleep 2
+          for p in 524288 524288 32768; do docker exec mend-bench /g bench --socket /tmp/g.sock --mib 82 --piece $p; done
+          socat UNIX-LISTEN:"$RUNNER_TEMP/h.sock",fork EXEC:'docker exec -i mend-bench /g connect --socket /tmp/g.sock' &
+          sleep 1
+          for p in 524288 524288 32768; do ./out/mend-guest-static bench --socket "$RUNNER_TEMP/h.sock" --mib 82 --piece $p; done
+          docker rm -f mend-bench
       - name: Five new sessions of the common shape, in containers
         shell: bash
         env:
