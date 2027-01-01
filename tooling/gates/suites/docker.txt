@@ -3,6 +3,7 @@
 mend.Postgres cut short while it first makes its database: the next start makes it again, and one that was made is kept
 mend.a container with the install's name that it did not make is refused and left alone
 mend.a database a newer Mend made is refused plainly, and nothing is left started
+mend.a keeper that ends while a start looks at it is started again: the start never says all is well over parts no keeper keeps
 mend.a taken port is refused when asked for, and otherwise another is chosen and remembered
 mend.each missing requirement is said in one plain message, and nothing is left started
 mend.mend server from nothing: a session runs to its diff, a stop in the middle of the next loses nothing, and no secret shows

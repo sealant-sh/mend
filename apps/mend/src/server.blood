@@ -306,6 +306,10 @@ priv fn wait_up(root: str, port: u64, version: str, base: KeeperState) needs { s
     let want = version.replace("mend-server ", "")
     let server_ok = false
     loop {
+        // A keeper that has gone leaves parts that answer only until they next write to their
+        // log, which it read: waiting on them would run out the time, or end in success over
+        // parts nothing keeps. The start goes round again, with a new keeper.
+        if running_keeper(root) is .None { fail stuck(KEEPER_GONE) }
         // Only this install's own server, alive, counts: another install's may answer on the
         // port it lost the race for.
         let ours = false
@@ -596,15 +600,31 @@ pub fn server_start(o: StartOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.
 }
 
 /// Whether everything of `inst` runs and answers as it should for `plan`.
+/// The keeper is looked at last, after the parts answer: one seen alive first may be one that was
+/// killed and has not gone yet, and the parts it left answer until they end.
 priv fn all_up(root: str, inst: Install, plan: Plan) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
-    if running_keeper(root) is .None { return false }
     let .Ok(old) = try load_plan(root) else { return false }
     if old != plan { return false }
     if !postgres_ready(container_name(inst.id)) { return false }
     let .Some(h) = health_of(inst.server_port) else { return false }
     let node = node_id_of(root)
-    h.ok && !node.is_empty() && h.node == node
+    if !(h.ok && !node.is_empty() && h.node == node) { return false }
+    running_keeper(root) is .Some(_)
 }
+
+/// For the test of a keeper that ends while a start looks (MEND_TEST_START_PAUSE_FILE): the file
+/// a start writes once it has seen a keeper running and started none, and waits until it is gone.
+priv const START_PAUSE_ENV: str = "MEND_TEST_START_PAUSE_FILE"
+
+priv fn pause_for_test(file: str) needs { std.sys.Fs, std.sys.Clock } {
+    if file.is_empty() { return }
+    let _ = try std.sys.Fs.write(file, std.bytes.of_str("waiting\n")) // discard: a test that cannot see the file fails on its own deadline
+    let until = now_ms() + 120_000
+    while (std.sys.Fs.exists(file) ?? false) && now_ms() < until { pause(50) }
+}
+
+/// What a start that found its keeper gone at the end says, and goes round again on.
+priv const KEEPER_GONE: str = "the keeper ended as the start finished"
 
 priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Stuck } {
     let progs = find_programs()?
@@ -617,7 +637,8 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
     let url_now = "http://127.0.0.1:${inst.server_port}"
     let plan = Plan { server_bin: progs.server.clone(), node_bin: progs.node.clone(), guest: progs.guest.clone(), server_port: inst.server_port, runtime: inst.runtime.clone(), image: image_of(inst), replay_agents: o.replay_agents, web: progs.web.clone() }
     let keeper = running_keeper(root)
-    if !fresh && all_up(root, inst, plan) {
+    let pause_file = std.sys.Env.var(START_PAUSE_ENV) ?? ""
+    if !fresh && pause_file.is_empty() && all_up(root, inst, plan) {
         // A start killed once everything ran, and before it saved the login, left this to do.
         let dir = config_dir() catch { p => fail stuck(p.message) }
         let saved = try load_login(dir)
@@ -682,6 +703,7 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
     // Another program can take a free port between the look and the server's bind; then the
     // server is started again on the next free one.
     let tries: u64 = 0
+    let gone_again: u64 = 0
     loop {
         let started_keeper = false
         let ok = try {
@@ -702,12 +724,26 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
                 write_private_text(run_path(root, "plan.json"), "${std.json.encode(plan)}\n")?
                 spawn_keeper(root)?
                 started_keeper = true
+            } else {
+                pause_for_test(pause_file)
             }
             let base_state = load_keeper_state(root) ?? KeeperState { keeper: Proc { pid: 0, started: 0 } }
             if started_keeper { base_state = KeeperState { keeper: base_state.keeper } }
             wait_up(root, inst.server_port, progs.server_version, base_state)?
+            // The keeper, looked at again once its parts answer: one that was seen alive before may
+            // have been a killed keeper not gone yet, whose parts answer until they end. Then a new
+            // keeper starts, which ends what the old one left.
+            if running_keeper(root) is .None { fail stuck(KEEPER_GONE) }
         }
         let .Err(s) = ok else { break }
+        if s.message == KEEPER_GONE {
+            if gone_again < 3 {
+                gone_again += 1
+                note("$KEEPER_GONE; a new one starts, and ends what the old one left.")
+                continue
+            }
+            fail stuck("$KEEPER_GONE, ${gone_again + 1} times: see ${std.path.join(std.path.join(root, "logs"), "keeper.log")}.${undo(root, inst.id, true, pg_started)}")
+        }
         let lost = started_keeper && port == 0 && tries < 8 && lost_port(root, inst.server_port)
         if lost {
             let left = undo(root, inst.id, true, false)

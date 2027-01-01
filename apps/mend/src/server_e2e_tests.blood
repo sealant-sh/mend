@@ -455,6 +455,79 @@ test "two starts at once end in one healthy set" {
 }
 
 @tag("docker")
+@timeout(ms: 900_000)
+test "a keeper that ends while a start looks at it is started again: the start never says all is well over parts no keeper keeps" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a keeper that ends while a start looks at it is started again: the start never says all is well over parts no keeper keeps"
+        let .Some(kit) = needs_site(name) else {
+            assert site_unset()
+            return
+        }
+        let s = new_site(kit, [])?
+        let failures: Vec<str> = []
+        let ran = try {
+            let first = start_site(s)?
+            check(mut failures, first.code == 0, "the first start succeeded: $first")
+            check_one_set(s, mut failures, "after the first start")?
+            // Each next start stops once it has seen the keeper running and started none
+            // (MEND_TEST_START_PAUSE_FILE); the keeper ends then, as a killed one that had not gone
+            // yet would, and the start goes on. In the second round the server and node it left end
+            // too before the start goes on, as they do at their next write to their log.
+            for round in 0u64..2 {
+                let parts_too = round == 1
+                let pause_file = std.path.join(s.dir, "start.pause")
+                let env = s.env.clone()
+                env.push("MEND_TEST_START_PAUSE_FILE=$pause_file")
+                let c = spawn_cli(kit.cli, env, start_args(s), "")?
+                let paused = wait_until(60_000, { => std.sys.Fs.exists(pause_file) ?? false })
+                check(mut failures, paused, "round $round: the start saw the keeper running and stopped to let it end")
+                let keepers = keepers_of(s.state)
+                check(mut failures, keepers.len() == 1, "round $round: one keeper runs: $keepers")
+                // This install's own keeper, `mend server keep` of its state, checked as it is signalled.
+                let refused = testkill.kill_each(keepers, testkill.Its { programs: [std.path.file_name(kit.cli) ?? "mend"], dir: s.state.clone() }, 9)
+                check(mut failures, refused.is_empty(), "round $round: the keeper was ended: $refused")
+                check(mut failures, wait_until(60_000, { => keepers_of(s.state).is_empty() }), "round $round: the keeper is gone")
+                if parts_too {
+                    // The server and node of this install's own state directory, by their programs.
+                    let pids: Vec<u64> = []
+                    for (_, p) in find_parts(s.state) { pids.push(p.pid) }
+                    let ended = testkill.kill_each(pids, testkill.Its { programs: [std.path.file_name(kit.server) ?? "mend-server", std.path.file_name(kit.node) ?? "mend-node"], dir: s.state.clone() }, 9)
+                    check(mut failures, ended.is_empty(), "round $round: the server and node it left were ended: $ended")
+                    check(mut failures, wait_until(60_000, { => find_parts(s.state).is_empty() }), "round $round: they are gone")
+                }
+                let t0 = now_ns()
+                // The start stops waiting on its own deadline if the file could not be removed.
+                let _ = try std.sys.Fs.remove(pause_file)
+                let again = finish_cli(move c, 400_000)?
+                let took = (now_ns() - t0) / 1_000_000
+                check(mut failures, again.code == 0, "round $round: the start succeeded: $again")
+                check(mut failures, again.err.contains("the keeper ended as the start finished"), "round $round: it said the keeper had gone and started a new one: $again")
+                check(mut failures, took < UP_WAIT_MS / 2, "round $round: it went on at once, not after waiting out the server: $took ms")
+                let before = failures.len()
+                check_one_set(s, mut failures, "round $round: after the keeper ended")?
+                if failures.len() > before { std.sys.Stdio.eprintln(diagnose(s)) }
+            }
+            let stopped = mend_run(s, ["server", "stop"], 180_000)?
+            check(mut failures, stopped.code == 0, "stop: $stopped")
+        }
+        let left = end_site(s)
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        check(mut failures, left.is_empty(), "nothing is left: $left")
+        assert check_all(failures)
+    }
+}
+
+/// Waits up to `ms` for `ready` to say yes.
+priv fn wait_until(ms: u64, ready: () -> bool) -> bool needs { std.sys.Clock } {
+    let until = now_ns() + ms * 1_000_000
+    loop {
+        if ready() { return true }
+        if now_ns() > until { return false }
+        pause_ms(100)
+    }
+}
+
+@tag("docker")
 @timeout(ms: 2_400_000)
 test "mend server start killed at random moments, then started again: one healthy set, no orphan, no lost password" {
     provide { linux.Sys, std.sys.Host } {
@@ -497,8 +570,10 @@ test "mend server start killed at random moments, then started again: one health
                 let password = (std.sys.Fs.read_text(secret_path(s.state, "postgres-password")) ?? "").trim()
                 let again = start_site(s)?
                 check(mut failures, again.code == 0, "round $round (killed at $at ms, ${killed.code}): the next start succeeded: $again")
-                if again.code != 0 { std.sys.Stdio.eprintln(diagnose(s)) }
+                let before = failures.len()
                 check_one_set(s, mut failures, "round $round")?
+                // What the start said, and the keeper's and the parts' logs, whichever check failed.
+                if again.code != 0 || failures.len() > before { std.sys.Stdio.eprintln(diagnose(s)) }
                 let now = (std.sys.Fs.read_text(secret_path(s.state, "postgres-password")) ?? "").trim()
                 check(mut failures, password.is_empty() || password == now, "round $round: the password was kept")
                 let stopped = mend_run(s, ["server", "stop"], 180_000)?
@@ -519,7 +594,7 @@ priv fn diagnose(s: Site) -> str needs { std.sys.Process, std.sys.Fs } {
     let id = site_id(s)
     let url = (std.sys.Fs.read_text(secret_path(s.state, "database-url")) ?? "").trim()
     let port_part = url.split("@").get_cloned(1) ?? ""
-    let out = try sh_out("docker ps --all --filter name=mend-postgres --format '{{.Names}} {{.State}} {{.Ports}} {{.Labels}}'; echo; docker logs --tail 15 ${container_name(id)} 2>&1; echo; tail -5 ${quote_sh(log_path(s.state, "server"))}")
+    let out = try sh_out("docker ps --all --filter name=mend-postgres --format '{{.Names}} {{.State}} {{.Ports}} {{.Labels}}'; echo; docker logs --tail 15 ${container_name(id)} 2>&1; echo; tail -5 ${quote_sh(log_path(s.state, "server"))}; echo; echo '--- keeper'; tail -20 ${quote_sh(std.path.join(std.path.join(s.state, "logs"), "keeper.log"))}; echo '--- node'; tail -8 ${quote_sh(log_path(s.state, "node"))}")
     let said = match out {
         .Ok(o) => o.stdout.clone(),
         .Err(_) => "",
