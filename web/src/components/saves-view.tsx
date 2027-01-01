@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { answerGit, exportWork, listSaves } from "#/api/routes.ts";
 import { DiscardControl, RecoverChoices } from "#/components/saves-actions.tsx";
 import { failureOf, projectsQuery, read } from "#/lib/queries.ts";
-import { anyExporting, bytes, chainName, type ExportRefusal, exporting, exportRefusal, exportWords, headline, idleWords, kindWords, keptBehind, leftBehind, machineOf, machineWords, type Stale, secsAgo, tellAgent } from "#/lib/saves.ts";
+import { anyExporting, bytes, chainName, type ExportRefusal, exporting, exportRefusal, exportWords, headline, idleWords, kindWords, keptBehind, leftBehind, discardableOf, machineOf, machineWords, placeOf, type Stale, secsAgo, tellAgent } from "#/lib/saves.ts";
 import { focusAfterGone, focusLost } from "#/lib/focus.ts";
 import { failureWords, sentence } from "#/lib/words.ts";
 
@@ -100,8 +100,8 @@ export function SavesView({ session, projectId, mine, owner, refresh, onTell }: 
   const answered = !saves.isError && Math.max(now, readAt) - readAt < ANSWERED_MS;
   const head = headline(s, { sinceRead, answered, leftOn: leftBehind(s), keptOn: keptBehind(s), chooser: mine ? null : owner });
   // Workspaces whose unsaved work may be discarded that aren't among the work left behind.
-  const staleNames = new Set((s.stale ?? []).map((w) => w.workspace));
-  const kept = (s.workspaces ?? []).filter((w) => (w.can ?? []).includes("discard") && !staleNames.has(w.workspace));
+  const stalePlaces = new Set((s.stale ?? []).map(placeOf));
+  const kept = (s.workspaces ?? []).filter((w) => (w.can ?? []).includes("discard") && !stalePlaces.has(placeOf(w)));
   const stale = s.stale ?? [];
   const chains = s.chains ?? [];
   const store = s.store;
@@ -137,7 +137,7 @@ export function SavesView({ session, projectId, mine, owner, refresh, onTell }: 
           </h2>
           <ul className="grid gap-2">
             {stale.map((w, i) => (
-              <LeftItem key={w.workspace} onDiscarded={() => gone("left", i)} session={session} projectId={projectId} work={w} machine={machineOf(s, w.workspace)} discardable={(w.can ?? []).includes("discard") || (s.workspaces ?? []).some((x) => x.workspace === w.workspace && (x.can ?? []).includes("discard"))} repository={repository} mine={mine} onAsked={reread} />
+              <LeftItem key={placeOf(w)} onDiscarded={() => gone("left", i)} session={session} projectId={projectId} work={w} machine={machineOf(s, w)} discardable={discardableOf(s, w)} repository={repository} mine={mine} onAsked={reread} />
             ))}
           </ul>
         </section>

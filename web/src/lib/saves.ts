@@ -62,15 +62,21 @@ const machines = (on: ReadonlyArray<string | null>): string => {
  * the owner may discard), apart from the work left behind, which says so itself.
  */
 export const keptBehind = (s: Saves): ReadonlyArray<string | null> => {
-  const left = new Set((s.stale ?? []).map((w) => w.workspace));
-  return (s.workspaces ?? []).filter((w) => w.label === "kept" && (w.can ?? []).includes("discard") && !left.has(w.workspace)).map(nameOf);
+  const left = new Set((s.stale ?? []).map(placeOf));
+  return (s.workspaces ?? []).filter((w) => w.label === "kept" && (w.can ?? []).includes("discard") && !left.has(placeOf(w))).map(nameOf);
 };
+
+/**
+ * Where a workspace is: its machine and its name together. A session's workspace has one name on
+ * every machine (`s-<session>`), so its name alone never tells two machines apart.
+ */
+export const placeOf = (w: { readonly node?: string; readonly workspace: string }): string => `${w.node ?? ""}/${w.workspace}`;
 
 /** A workspace's machine by its name; `null` when it has none, never its id. */
 const nameOf = (w: { readonly machine?: string }): string | null => ((w.machine ?? "") === "" ? null : (w.machine ?? null));
 
 /** The work left behind no export has taken: exported work is safe on its branch. */
-export const leftBehind = (s: Saves): ReadonlyArray<string | null> => (s.stale ?? []).filter((w) => w.export !== "exported").map((w) => machineOf(s, w.workspace));
+export const leftBehind = (s: Saves): ReadonlyArray<string | null> => (s.stale ?? []).filter((w) => w.export !== "exported").map((w) => machineOf(s, w));
 
 /** The answer to "is my work safe?", first, in a sentence; and whether it is cause for care. */
 export const headline = (s: Saves, known: Known = { sinceRead: 0, answered: true, leftOn: [] }): { readonly words: string; readonly safe: boolean } => {
@@ -147,16 +153,18 @@ export const idleWords = (at: string): string => {
 };
 
 /**
- * The machine a stale workspace was on, by its name: its record's own, else the session's
- * workspace of that name (one name on every machine, so the stale record's comes first). `null`
- * when none has a name: a machine's id is no word for a person.
+ * The machine stale workspace `w` was on, by its name: its record's own, else the session's
+ * workspace in the same place (`placeOf`). `null` when none has a name: a machine's id is no word
+ * for a person.
  */
-export const machineOf = (s: Saves, workspace: string): string | null => {
-  const stale = (s.stale ?? []).find((w) => w.workspace === workspace);
-  if (stale !== undefined && (stale.machine ?? "") !== "") return stale.machine ?? null;
-  const w = (s.workspaces ?? []).find((x) => x.workspace === workspace);
-  return w === undefined ? null : nameOf(w);
+export const machineOf = (s: Saves, w: Stale): string | null => {
+  if ((w.machine ?? "") !== "") return w.machine ?? null;
+  const same = (s.workspaces ?? []).find((x) => placeOf(x) === placeOf(w));
+  return same === undefined ? null : nameOf(same);
 };
+
+/** Whether the owner may discard stale workspace `w`: its record says so, or the session's workspace in the same place does. */
+export const discardableOf = (s: Saves, w: Stale): boolean => (w.can ?? []).includes("discard") || (s.workspaces ?? []).some((x) => placeOf(x) === placeOf(w) && (x.can ?? []).includes("discard"));
 
 /** How a machine is named in a sentence: by its name, or, with none known, as "that machine". */
 export const machineWords = (machine: string | null): { readonly title: string; readonly there: string } =>

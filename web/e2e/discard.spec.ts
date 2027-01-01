@@ -130,6 +130,36 @@ test("once a discarded workspace leaves the list, focus goes to the next one's b
   await expect(panel.locator("p").first()).toBeFocused();
 });
 
+test("work left behind on two machines, under the one name a session's workspace has, is told apart: each item and its dialog name their own machine, and its discard asks for that machine", async ({ page, server, ada }) => {
+  const { sid } = await session(server, ada);
+  const A = "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c";
+  const B = "7d2f4a6c-8e1b-4c3d-9f5a-0b1c2d3e4f5a";
+  const left = (node: string, machine: string) => ({ workspace: "s-left-1", node, machine, label: "not saved · another workspace took over · workspace kept", unsaved: 2, since_secs: 600, can: ["export", "discard"] });
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/saves`,
+    (r) => json(r, 200, { state: "live", label: "saving as it goes", last_secs: 60, stale: [left(A, "mac-mini"), left(B, "big-box")], workspaces: [] }),
+  );
+  const asked: Array<{ node: string }> = [];
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/discard`,
+    (r) => {
+      const body = r.request().postDataJSON() as { node: string };
+      asked.push(body);
+      return json(r, 200, { result: "preview", node: body.node, machine: body.node === A ? "mac-mini" : "big-box", workspace: "s-left-1", label: "kept", lost: LOST_1, code: "a1b2c3" });
+    },
+  );
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${sid}`);
+  await page.getByRole("tab", { name: "Saves" }).click();
+  const items = page.getByRole("listitem").filter({ hasText: /^Work left on/ });
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText("Work left on mac-mini");
+  await expect(items.nth(1)).toContainText("Work left on big-box");
+  await items.nth(1).getByRole("button", { name: "Discard…" }).click();
+  await expect(page.getByRole("alertdialog", { name: "Discard the work left on big-box?" })).toBeVisible();
+  await expect.poll(() => asked.map((a) => a.node)).toEqual([B]);
+});
+
 test("work left behind offers its export first in the discard dialog", async ({ page, server, ada, pg }) => {
   const { sid } = await session(server, ada);
   pg.sql(server.db, `INSERT INTO stale_workspaces (session_id, node_id, workspace, epoch, unsaved) VALUES ('${sid}', 'mac-mini', 's-left-1', 1, 2)`);

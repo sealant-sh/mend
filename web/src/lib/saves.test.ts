@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Failure } from "#/api/client.ts";
 import type { Saves } from "#/api/generated.ts";
 
-import { anyExporting, bytes, chainName, discardRefusal, earlierWords, exportRefusal, exportWords, headline, idleWords, keptBehind, leftBehind, machineOf, recoverRefusal, secsAgo, type Stale, tellAgent, withoutWords } from "./saves.ts";
+import { anyExporting, bytes, chainName, discardRefusal, earlierWords, exportRefusal, exportWords, headline, idleWords, keptBehind, leftBehind, discardableOf, machineOf, placeOf, recoverRefusal, secsAgo, type Stale, tellAgent, withoutWords } from "./saves.ts";
 
 const saves = (over: Partial<Saves> = {}): Saves => ({ state: "live", label: "saving as it goes", ...over });
 
@@ -55,11 +55,31 @@ describe("the parts of the saves, and their size", () => {
 describe("work left on another machine, and its export", () => {
   it("finds the machine from the session's workspaces, by its name and never its id", () => {
     const s = saves({ workspaces: [{ node: "0b5c3f4e-1d2a-4c6b-9e8f-7a1b2c3d4e5f", machine: "mac-mini", workspace: "s-1a2b3c4d", inc: 1, label: "kept", words: "kept" }, { node: "9f8e7d6c-5b4a-4321-8fed-cba987654321", workspace: "s-5e6f", inc: 1, label: "kept", words: "kept" }] });
-    expect(machineOf(s, "s-1a2b3c4d")).toBe("mac-mini");
-    expect(machineOf(s, "s-5e6f")).toBeNull();
-    expect(machineOf(s, "other")).toBeNull();
+    expect(machineOf(s, stale({ node: "0b5c3f4e-1d2a-4c6b-9e8f-7a1b2c3d4e5f", workspace: "s-1a2b3c4d" }))).toBe("mac-mini");
+    expect(machineOf(s, stale({ node: "9f8e7d6c-5b4a-4321-8fed-cba987654321", workspace: "s-5e6f" }))).toBeNull();
+    expect(machineOf(s, stale({ workspace: "other" }))).toBeNull();
     // The stale record's own name comes first.
-    expect(machineOf(saves({ stale: [stale({ workspace: "s-5e6f", machine: "big-box" })], workspaces: s.workspaces ?? [] }), "s-5e6f")).toBe("big-box");
+    expect(machineOf(s, stale({ workspace: "s-5e6f", machine: "big-box" }))).toBe("big-box");
+  });
+
+  it("tells two machines apart though the session's workspace has one name on both", () => {
+    const A = "0b5c3f4e-1d2a-4c6b-9e8f-7a1b2c3d4e5f";
+    const B = "9f8e7d6c-5b4a-4321-8fed-cba987654321";
+    const s = saves({
+      stale: [stale({ node: A, workspace: "s-1a2b3c4d" }), stale({ node: B, workspace: "s-1a2b3c4d", can: [] })],
+      workspaces: [{ node: A, machine: "mac-mini", workspace: "s-1a2b3c4d", inc: 1, label: "kept", words: "kept" }, { node: B, machine: "big-box", workspace: "s-1a2b3c4d", inc: 1, label: "kept", words: "kept", can: ["discard"] }],
+    });
+    const [onA, onB] = s.stale ?? [];
+    expect(placeOf(onA ?? stale())).not.toBe(placeOf(onB ?? stale()));
+    expect(machineOf(s, onA ?? stale())).toBe("mac-mini");
+    expect(machineOf(s, onB ?? stale())).toBe("big-box");
+    expect(leftBehind(s)).toEqual(["mac-mini", "big-box"]);
+    // Each takes what its own machine's workspace may do, never the other's.
+    expect(discardableOf(s, onB ?? stale())).toBe(true);
+    expect(discardableOf(saves({ stale: [stale({ node: A, workspace: "s-1a2b3c4d", can: [] })], workspaces: s.workspaces ?? [] }), stale({ node: A, workspace: "s-1a2b3c4d", can: [] }))).toBe(false);
+    // Work left on one machine hides no kept workspace on another.
+    const kept = saves({ stale: [stale({ node: A, workspace: "s-1a2b3c4d" })], workspaces: [{ node: B, machine: "big-box", workspace: "s-1a2b3c4d", inc: 1, label: "kept", words: "kept", can: ["discard"] }] });
+    expect(keptBehind(kept)).toEqual(["big-box"]);
   });
 
   it("says where an export stands, and reads again while one is on its way", () => {
@@ -103,7 +123,7 @@ describe("the first sentence, kept true while it is looked at", () => {
   });
 
   it("counts as left behind only work no export has taken", () => {
-    const s = saves({ stale: [stale({ workspace: "a", export: "exported" }), stale({ workspace: "b", export: "asked" }), stale({ workspace: "c" })], workspaces: [{ node: "0b5c3f4e-1d2a-4c6b-9e8f-7a1b2c3d4e5f", machine: "mac-mini", workspace: "b", inc: 1, label: "kept", words: "kept" }] });
+    const s = saves({ stale: [stale({ workspace: "a", export: "exported" }), stale({ node: "0b5c3f4e-1d2a-4c6b-9e8f-7a1b2c3d4e5f", workspace: "b", export: "asked" }), stale({ workspace: "c" })], workspaces: [{ node: "0b5c3f4e-1d2a-4c6b-9e8f-7a1b2c3d4e5f", machine: "mac-mini", workspace: "b", inc: 1, label: "kept", words: "kept" }] });
     expect(leftBehind(s)).toEqual(["mac-mini", null]);
   });
 });
