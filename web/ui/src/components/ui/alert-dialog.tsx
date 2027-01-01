@@ -136,7 +136,7 @@ function AlertDialogCancel({
   return (
     <AlertDialogPrimitive.Close
       data-slot="alert-dialog-cancel"
-      className={cn(className)}
+      className={cn("max-lg:h-11", className)}
       render={<Button variant={variant} size={size} />}
       {...props}
     />

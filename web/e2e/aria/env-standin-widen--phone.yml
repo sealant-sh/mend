@@ -1,0 +1,70 @@
+- main:
+  - link "Back to Projects":
+    - /url: /p
+  - heading "checkout" [level=1]
+  - region "Repository":
+    - heading "Repository" [level=2]
+    - paragraph: Name
+    - text: checkout
+    - button "Rename…"
+    - paragraph: Repository
+    - text: /srv/repos/checkout
+    - button "Change address of /srv/repos/checkout…": Change address…
+    - paragraph: Added
+    - text: DAY
+  - region "Who sees it":
+    - heading "Who sees it" [level=2]
+    - paragraph: Shared with everyone in the organization
+    - text: Only the person who added it sees it and its sessions.
+    - switch "Shared with everyone in the organization"
+  - region "Network":
+    - heading "Network" [level=2]
+    - paragraph: Where its workspaces may connect.
+    - paragraph: Standard
+    - text: The public internet, never a private, metadata or host address.
+    - button "Change…"
+    - paragraph: Where it's in effect
+    - status:
+      - paragraph: No workspace of it runs now.
+    - paragraph: Last changed
+    - text: "Never: it's the Standard every project starts with."
+  - region "Variables and secrets":
+    - heading "Variables and secrets" [level=2]
+    - paragraph: What every session of this project gets in its workspace, besides its code. A change applies from each session's next message.
+    - form "Where STRIPE_SECRET_KEY goes":
+      - paragraph: "STRIPE_SECRET_KEY: where the value goes. It stays kept from the agent."
+      - group:
+        - text: Hosts
+        - textbox "Hosts":
+          - /placeholder: api.stripe.com
+          - text: api.stripe.com, files.example.com
+        - paragraph: "Exact names, separated by commas. Name only the API this key is for: a host that sends back what it receives, such as an echo or debugging endpoint, hands the value to the workspace."
+      - group:
+        - text: Header
+        - textbox "Header": Authorization
+        - paragraph:
+          - text: "Your app sends the stand-in where the key goes:"
+          - code: "Authorization: Bearer $STRIPE_SECRET_KEY"
+      - 'button "Limit it further: ports, methods and paths"'
+      - paragraph: As mend_sec_k3v9q2m7x4t8w1z6r5p0n2b8, in the Authorization header to api.stripe.com and files.example.com, on port 443, for any method and any path.
+      - group:
+        - text: Its value, given again
+        - button "Show"
+        - textbox "Its value, given again"
+        - paragraph: "This sends the value somewhere it doesn't go now (it would go to another host, files.example.com): give it again."
+      - button "Save where it goes"
+      - button "Cancel"
+    - heading "Variables" [level=3]
+    - paragraph: "None yet: ports, modes, switches and public addresses go here."
+    - heading "Secrets · 1" [level=3]
+    - paragraph: No one reads a secret back, here or in mend. Whoever runs a session's machine can read what the session is given.
+    - list "Secrets":
+      - listitem:
+        - text: STRIPE_SECRET_KEY Brokered, as mend_sec_k3v9q2m7x4t8w1z6r5p0n2b8, in the Authorization header to api.stripe.com, for any method and any path.
+        - button "Where it goes, STRIPE_SECRET_KEY…": Where it goes…
+        - button "Replace STRIPE_SECRET_KEY…": Replace…
+        - button "Remove STRIPE_SECRET_KEY…": Remove…
+  - region "Delete this project":
+    - heading "Delete this project" [level=2]
+    - paragraph: "It goes with its variables and secrets, and every session in it, for everyone. This can't be undone. The repository itself isn't touched: branches and pull requests already pushed stay."
+    - button "Delete project…"

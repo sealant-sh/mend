@@ -1,0 +1,78 @@
+- main:
+  - link "Back to Projects":
+    - /url: /p
+  - heading "checkout" [level=1]
+  - region "Repository":
+    - heading "Repository" [level=2]
+    - paragraph: Name
+    - text: checkout
+    - button "Rename…"
+    - paragraph: Repository
+    - text: /srv/repos/checkout
+    - button "Change address of /srv/repos/checkout…": Change address…
+    - paragraph: Added
+    - text: DAY
+  - region "Who sees it":
+    - heading "Who sees it" [level=2]
+    - paragraph: Shared with everyone in the organization
+    - text: Only the person who added it sees it and its sessions.
+    - switch "Shared with everyone in the organization"
+  - region "Network":
+    - heading "Network" [level=2]
+    - paragraph: Where its workspaces may connect.
+    - paragraph: Standard
+    - text: The public internet, never a private, metadata or host address.
+    - button "Change…"
+    - paragraph: Where it's in effect
+    - status:
+      - paragraph: No workspace of it runs now.
+    - paragraph: Last changed
+    - text: "Never: it's the Standard every project starts with."
+  - region "Variables and secrets":
+    - heading "Variables and secrets" [level=2]
+    - paragraph: What every session of this project gets in its workspace, besides its code. A change applies from each session's next message.
+    - form "Add a secret":
+      - group:
+        - text: Name
+        - textbox "Name":
+          - /placeholder: STRIPE_SECRET_KEY
+          - text: STRIPE_API_KEY
+      - group:
+        - text: Value
+        - button "Show"
+        - textbox "Value": sk_test_madeup_0123456789
+        - paragraph: "No one reads it back, here or in mend: to change it, give its value again."
+      - group "What the agent gets":
+        - text: What the agent gets
+        - radiogroup:
+          - 'radio "The value itself (Direct). It''s in the workspace''s environment: the agent, and anything it runs, reads it. Works with any tool."'
+          - strong: The value itself
+          - text: "(Direct). It's in the workspace's environment: the agent, and anything it runs, reads it. Works with any tool."
+          - radio "A stand-in, never the value (Brokered). The workspace holds a stand-in, mend_sec_…. Mend puts the real value into one header of the HTTPS requests to the hosts you name, and nowhere else. For an API key sent in a header. Not for a password in a URL, basic auth, or a key a tool signs requests with." [checked]
+          - strong: A stand-in, never the value
+          - text: (Brokered). The workspace holds a stand-in, mend_sec_…. Mend puts the real value into one header of the HTTPS requests to the hosts you name, and nowhere else. For an API key sent in a header. Not for a password in a URL, basic auth, or a key a tool signs requests with.
+      - group:
+        - text: Hosts
+        - textbox "Hosts":
+          - /placeholder: api.stripe.com
+          - text: api.stripe.com
+        - paragraph: "Exact names, separated by commas. Name only the API this key is for: a host that sends back what it receives, such as an echo or debugging endpoint, hands the value to the workspace."
+      - group:
+        - text: Header
+        - textbox "Header": Authorization
+        - paragraph:
+          - text: "Your app sends the stand-in where the key goes:"
+          - code: "Authorization: Bearer $STRIPE_API_KEY"
+      - 'button "Limit it further: ports, methods and paths"'
+      - paragraph: As mend_sec_… (made when it's saved), in the Authorization header to api.stripe.com, on port 443, for any method and any path.
+      - button "Save the secret"
+      - button "Cancel"
+    - heading "Variables" [level=3]
+    - paragraph: "None yet: ports, modes, switches and public addresses go here."
+    - heading "Secrets" [level=3]
+    - paragraph: No one reads a secret back, here or in mend. Whoever runs a session's machine can read what the session is given.
+    - paragraph: "None yet: keys, tokens and passwords go here."
+  - region "Delete this project":
+    - heading "Delete this project" [level=2]
+    - paragraph: "It goes with its variables and secrets, and every session in it, for everyone. This can't be undone. The repository itself isn't touched: branches and pull requests already pushed stay."
+    - button "Delete project…"

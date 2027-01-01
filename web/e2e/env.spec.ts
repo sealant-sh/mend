@@ -144,15 +144,15 @@ test.describe("on a server that keeps secrets", () => {
     await page.goto(`${server.url}/p/${id}`);
     const env = page.getByRole("region", { name: "Variables and secrets" });
     const list = env.getByRole("list", { name: "Secrets" });
-    await expect(list).toContainText(`Brokered, as ${placeholder}, in the authorization header to api.stripe.com, for GET and paths /v1/.`);
+    await expect(list).toContainText(`Brokered, as ${placeholder}, in the Authorization header to api.stripe.com, for GET and paths /v1/.`);
     await env.getByRole("button", { name: "Replace STRIPE_KEY…" }).click();
     const form = page.getByRole("form", { name: "Replace STRIPE_KEY" });
     await form.getByLabel("Its new value", { exact: true }).fill("sk_madeup_brokered_console_0002");
     await form.getByRole("button", { name: "Replace it" }).click();
-    await expect(env.getByRole("status")).toHaveText("STRIPE_KEY's new value is saved. It stays brokered, in the authorization header to api.stripe.com, for GET and paths /v1/, and reaches running workspaces at once. It is never shown again.");
+    await expect(env.getByRole("status")).toHaveText("STRIPE_KEY's new value is saved. It stays brokered, in the Authorization header to api.stripe.com, for GET and paths /v1/, and reaches running workspaces at once. It is never shown again.");
     // No delivery went: the server kept it Brokered, its placeholder and rule too.
     expect(sent.at(-1)).toEqual({ changes: [{ name: "STRIPE_KEY", lane: "secret", value: "sk_madeup_brokered_console_0002" }], revision: 1 });
-    await expect(list).toContainText(`Brokered, as ${placeholder}, in the authorization header to api.stripe.com, for GET and paths /v1/.`);
+    await expect(list).toContainText(`Brokered, as ${placeholder}, in the Authorization header to api.stripe.com, for GET and paths /v1/.`);
     const now = await op.get<{ secrets: { name: string; delivery?: string; placeholder?: string; hosts?: string[] }[] }>(`/projects/${id}/env`);
     expect(now.body.secrets.find((s) => s.name === "STRIPE_KEY")).toMatchObject({ delivery: "brokered", placeholder, hosts: ["api.stripe.com"] });
     expect(await page.content()).not.toContain("sk_madeup_brokered_console");

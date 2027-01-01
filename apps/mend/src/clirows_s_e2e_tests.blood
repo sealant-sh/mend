@@ -446,7 +446,7 @@ test "cli rows S: each command that needs only a server, run as built" {
             let envh = api_get(root, port, ada_key, "/projects/$web_id/env")?
             check(mut failures, ok(hv) && ok(hm) && hm.err.contains("moved ROWS_HOOK to the secrets") && hm.err.contains("Given brokered") && brokered_of(envh, "ROWS_HOOK").starts_with("brokered mend_sec_") && !env_names(envh, "variables").contains(",ROWS_HOOK,") && !envh.contains("hook-brokered-for-rows"), "env set --brokered --move moves a variable straight to a Brokered secret: $hm / $envh")
             let bl = as(cli, ada, ["env", "--project", "web"], "")?
-            check(mut failures, ok(bl) && bl.out.contains("  ROWS_API_KEY  brokered, set ") && bl.out.contains("in the authorization header to api.rows.example, for GET and paths /v1/") && !bl.out.contains("brokered-for-rows"), "env lists a Brokered secret's rule: $bl")
+            check(mut failures, ok(bl) && bl.out.contains("  ROWS_API_KEY  brokered, set ") && bl.out.contains("in the Authorization header to api.rows.example, for GET and paths /v1/") && !bl.out.contains("brokered-for-rows"), "env lists a Brokered secret's rule: $bl")
             json_same(cli, ada, ["env", "--project", "web"], "LOAD_A", "env", mut failures)?
             // A project renamed, read back by the API; the same name again is said unchanged; and
             // back, since the rows after this name it.

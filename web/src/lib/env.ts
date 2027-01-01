@@ -1,6 +1,7 @@
 import type { Failure } from "#/api/client.ts";
 import type { EnvDraft, ProjectEnv } from "#/api/generated.ts";
 
+import { headerShown } from "./brokered.ts";
 import { failureWords, sentence, type Words } from "./words.ts";
 
 /**
@@ -323,7 +324,7 @@ export const reachWords = (e: EnvEntry): string => {
   const on = ports.length === 0 || (ports.length === 1 && ports[0] === 443) ? "" : ` on port ${ports.join(", ")}`;
   const methods = (e.methods ?? []).length === 0 ? "any method" : (e.methods ?? []).join(", ");
   const paths = (e.paths ?? []).length === 0 ? "any path" : `paths ${(e.paths ?? []).join(", ")}`;
-  return `in the ${e.header ?? ""} header to ${(e.hosts ?? []).join(", ")}${on}, for ${methods} and ${paths}`;
+  return `in the ${headerShown(e.header ?? "")} header to ${(e.hosts ?? []).join(", ")}${on}, for ${methods} and ${paths}`;
 };
 
 /** How a secret reaches the workspace, in words: a Brokered one as `mend env` says it, with each

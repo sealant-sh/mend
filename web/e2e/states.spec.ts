@@ -1359,6 +1359,74 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "env-standin-add",
+    says: "A secret kept from the agent, being added: what the agent gets chosen in words, the hosts with their warning, the header with how the app sends the stand-in, and where the value will go",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await envAnswer(page, id, {});
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Add a secret" }).click();
+      const form = page.getByRole("form", { name: "Add a secret" });
+      await form.getByLabel("Name", { exact: true }).fill("STRIPE_API_KEY");
+      await form.getByLabel("Value", { exact: true }).fill("sk_test_madeup_0123456789");
+      await form.getByRole("radio", { name: /^A stand-in, never the value/ }).check();
+      await form.getByLabel("Hosts", { exact: true }).fill("api.stripe.com");
+      await expect(form).toContainText("Authorization: Bearer $STRIPE_API_KEY");
+    },
+  },
+  {
+    name: "env-standin-saved",
+    says: "A secret kept from the agent, just saved: what happens next, and the stand-in itself with a button to copy it",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      const saved = { secrets: [{ name: "STRIPE_API_KEY", delivery: "brokered", placeholder: "mend_sec_k3v9q2m7x4t8w1z6r5p0n2b8", header: "authorization", hosts: ["api.stripe.com"], ports: [443] }] };
+      await envAnswer(page, id, {});
+      await page.route(
+        (url) => url.pathname === `/projects/${id}/env`,
+        (r) => (r.request().method() === "POST" ? r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ project: id, revision: 8, variables: [], may_change: true, keeps_secrets: true, ...saved }) }) : r.fallback()),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Add a secret" }).click();
+      const form = page.getByRole("form", { name: "Add a secret" });
+      await form.getByLabel("Name", { exact: true }).fill("STRIPE_API_KEY");
+      await form.getByLabel("Value", { exact: true }).fill("sk_test_madeup_0123456789");
+      await form.getByRole("radio", { name: /^A stand-in, never the value/ }).check();
+      await form.getByLabel("Hosts", { exact: true }).fill("api.stripe.com");
+      await form.getByRole("button", { name: "Save the secret" }).click();
+      await expect(page.getByRole("button", { name: "Copy the stand-in" })).toBeVisible();
+    },
+  },
+  {
+    name: "env-standin-narrow",
+    says: "Where a secret kept from the agent goes, narrowed: a host taken away, no value asked, the value kept",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await envAnswer(page, id, { secrets: [{ name: "STRIPE_SECRET_KEY", delivery: "brokered", placeholder: "mend_sec_k3v9q2m7x4t8w1z6r5p0n2b8", header: "authorization", hosts: ["api.stripe.com", "files.stripe.com"], ports: [443], methods: ["GET", "POST"] }] });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Where it goes, STRIPE_SECRET_KEY…" }).click();
+      const form = page.getByRole("form", { name: "Where STRIPE_SECRET_KEY goes" });
+      await form.getByLabel("Hosts", { exact: true }).fill("api.stripe.com");
+      await expect(form).toContainText("It only narrows where the value goes, so the value is kept.");
+    },
+  },
+  {
+    name: "env-standin-widen",
+    says: "Where a secret kept from the agent goes, widened: another host, so the value is asked for again, saying why",
+    reach: async ({ page, server, ada }) => {
+      const { id } = await aProject({ server, ada });
+      await envAnswer(page, id, { secrets: [{ name: "STRIPE_SECRET_KEY", delivery: "brokered", placeholder: "mend_sec_k3v9q2m7x4t8w1z6r5p0n2b8", header: "authorization", hosts: ["api.stripe.com"], ports: [443] }] });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p/${id}`);
+      await page.getByRole("button", { name: "Where it goes, STRIPE_SECRET_KEY…" }).click();
+      const form = page.getByRole("form", { name: "Where STRIPE_SECRET_KEY goes" });
+      await form.getByLabel("Hosts", { exact: true }).fill("api.stripe.com, files.example.com");
+      await expect(form.getByLabel("Its value, given again")).toBeVisible();
+    },
+  },
+  {
     name: "logins-none",
     says: "Logins, none connected",
     reach: async ({ page, server, ada }) => {

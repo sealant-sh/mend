@@ -420,14 +420,14 @@ function DeleteDialog({ p, onClose }: { readonly p: Project; readonly onClose: (
         <AlertDialogFooter>
           {busy !== "" || preview.state === "failed" ? (
             <>
-              <AlertDialogCancel className="max-lg:h-11">Close</AlertDialogCancel>
+              <AlertDialogCancel>Close</AlertDialogCancel>
               <Button variant="outline" className="max-lg:h-11" onClick={() => void read()}>
                 Check again
               </Button>
             </>
           ) : (
             <>
-              <AlertDialogCancel className="max-lg:h-11">Keep it</AlertDialogCancel>
+              <AlertDialogCancel>Keep it</AlertDialogCancel>
               <Button variant="destructive" className="max-lg:h-11" disabled={!ready} onClick={() => void remove()}>
                 {pending ? "Deleting…" : deleteWords(name, sessions)}
               </Button>
