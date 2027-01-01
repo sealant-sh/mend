@@ -283,14 +283,17 @@ priv fn landing_faults(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sy
             check(mut failures, done is .Some(d) && d.state == "refused" && d.why.contains("has commits this landing does not have") && d.why.contains("--as"), "a branch that moved refuses it, saying what to do: ${std.text.show(done)}")
         }
         check(mut failures, git_in(project, "rev-parse refs/heads/$branch") == teammate, "and the branch is never forced: it stays at the teammate's commit")
-        // While a turn runs.
-        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && echo 400 > codex-words && echo 0.05 > codex-delay")?
+        // While a turn runs: held open by its stand-in agent until the landing was refused.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && touch codex-hold")?
         let long = prompt(s.port, s.r.key, s.sid, "long", mut failures)?
-        sleep_ms(3_000)
+        let deadline = now_ns() + 120_000_000_000
+        while now_ns() < deadline && phase_of(s.port, s.r.key, s.sid)? != "running" { sleep_ms(100) }
+        let long_phase = phase_of(s.port, s.r.key, s.sid)?
+        check(mut failures, long_phase == "running", "the held turn runs within 120 s: $long_phase")
         let busy = land_now(s, "busy")?
         check(mut failures, busy.status == 409 && busy.body.contains("a turn of the session is running"), "a landing while a turn runs is refused: ${busy.status} ${busy.body}")
+        let _ = in_workspace(s.r, s.sid, "agent", "rm -f /workspace/repo/codex-hold")?
         let _ = read_until_settled(s.port, s.r.key, s.sid, long, 300_000)?
-        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && echo 20 > codex-words && echo 0.01 > codex-delay")?
         // Work written a moment before: well inside the guest's quiet time, so no automatic save
         // has it. The landing's own mark does.
         let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'just now\\n' > late.txt")?

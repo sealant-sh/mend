@@ -8,7 +8,7 @@ namespace agent.replay
 // before it acts, and run or not as the answer says), `ask` for a question it waits on,
 // `recall` for the conversation so far, and `land:<name>` for a call of Mend's tool `land`
 // (Codex's alone). `/workspace/repo/codex-mode`, `codex-words` and
-// `codex-delay` shape it. Every line each was sent is in `/tmp/fake-codex.in`.
+// `codex-delay` shape it, and `codex-hold` holds a turn open, its words said, until it goes. Every line each was sent is in `/tmp/fake-codex.in`.
 
 /// Stands in for `codex app-server`: it answers the adapter's requests, streams a reply to each
 /// turn a word at a time, appends the prompt to `changes.txt`, and keeps every line it was sent in
@@ -54,6 +54,9 @@ stream() {
     fi
     sleep "$$delay"
   done
+  # A test holds the turn open, its words said, while /workspace/repo/codex-hold is there, and
+  # lets it go by removing it: a turn as long as the test needs, and no longer.
+  while [ -f /workspace/repo/codex-hold ]; do sleep 0.05; done
   # Asked before it acts (the home's config says approval_policy = "on-request"), `tool` asks to
   # run a command as Codex 0.180.0 does (item/commandExecution/requestApproval), and acts on the
   # answer: accept and acceptForSession run it (the latter not asked again in the thread),
@@ -225,6 +228,9 @@ stream() {
     i=$$((i+1))
     sleep "$$delay"
   done
+  # A test holds the turn open, its words said, while /workspace/repo/codex-hold is there, and
+  # lets it go by removing it: a turn as long as the test needs, and no longer.
+  while [ -f /workspace/repo/codex-hold ]; do sleep 0.05; done
   out '{"type":"stream_event","event":{"type":"content_block_stop","index":0},"session_id":"'"$$sid"'"}'
   out '{"type":"assistant","message":{"id":"m'"$$u"'","type":"message","role":"assistant","content":[{"type":"text","text":"'"$$all"'"}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'"}'
   case "$$x" in

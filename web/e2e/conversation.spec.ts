@@ -392,7 +392,7 @@ test("an answer whose connection dropped says Mend doesn't know whether it arriv
   // Trying again is safe, and the server takes the answer once.
   await card.getByRole("button", { name: "Approve once" }).click();
   await expect(card).toContainText("Approved once.");
-  expect(pg.sql(server.db, `SELECT state || ' ' || decision FROM agent_requests WHERE session_id = '${id}' AND id = 'r1'`)).toBe("answered accept");
+  await expect.poll(() => pg.sql(server.db, `SELECT state || ' ' || decision FROM agent_requests WHERE session_id = '${id}' AND id = 'r1'`)).toBe("answered accept");
 });
 
 test("a question is answered in the person's own words, and someone else only reads that it waits for the owner", async ({ page, server, ada, pg }) => {

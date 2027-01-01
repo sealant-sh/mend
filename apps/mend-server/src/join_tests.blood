@@ -627,12 +627,15 @@ test "with two slots, five sessions all run; a third waits for a free slot; an i
                 let (text, outcome) = turn_text(seen.view_of(), turns[i])
                 check(mut failures, outcome == "completed" && text == reply_to("five$i", 10), "session $i of five completed: $outcome")
             }
-            // Two busy sessions, then a third: it waits until a slot is free, then runs.
+            // Two busy sessions, then a third: it waits until a slot is free, then runs. Each busy
+            // turn is held open by its stand-in agent while `codex-hold` is in its workspace, so the
+            // two are both running for as long as the test needs, however loaded the machine.
             let slow0 = rig_path(r, "slow0")
             let slow1 = rig_path(r, "slow1")
             for d in [slow0.clone(), slow1.clone()] {
                 std.sys.Fs.make_dir_all(d)?
-                make_repo(d, "normal", 300)?
+                std.sys.Fs.write(std.path.join(d, "codex-hold"), std.bytes.of_str("held\n"))?
+                make_repo(d, "normal", 10)?
             }
             let a = session_on(port, r.key, slow0, mut failures)?
             let b = session_on(port, r.key, slow1, mut failures)?
@@ -640,19 +643,27 @@ test "with two slots, five sessions all run; a third waits for a free slot; an i
             let tb = prompt(port, r.key, b, "slow b", mut failures)?
             let deadline = now_ns() + 300_000_000_000
             while now_ns() < deadline && (phase_of(port, r.key, a)? != "running" || phase_of(port, r.key, b)? != "running") { sleep_ms(100) }
+            let a_up = phase_of(port, r.key, a)?
+            let b_up = phase_of(port, r.key, b)?
+            check(mut failures, a_up == "running" && b_up == "running", "both held turns run at once within 300 s: $a_up, $b_up")
+            // Without both running, nothing after this says anything of slots: it ends here.
+            if a_up != "running" || b_up != "running" { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the two held turns were never seen running at once ($a_up, $b_up)" } }
             let tc = prompt(port, r.key, sids[0], "third", mut failures)?
             sleep_ms(1_500)
             let c_phase = phase_of(port, r.key, sids[0])?
             let a_phase = phase_of(port, r.key, a)?
             let b_phase = phase_of(port, r.key, b)?
             check(mut failures, c_phase == "sending" && a_phase == "running" && b_phase == "running", "the third waits while both slots are busy: $c_phase, $a_phase, $b_phase")
+            // Let one go: its slot frees, and the third runs in it.
+            let _ = in_workspace(r, a, "agent", "rm -f /workspace/repo/codex-hold")?
             let sc = read_until_settled(port, r.key, sids[0], tc, 300_000)?
             let (c_text, c_outcome) = turn_text(sc.view_of(), tc)
             check(mut failures, c_outcome == "completed" && c_text == reply_to("third", 10), "the third ran once a slot was free: $c_outcome")
+            let _ = in_workspace(r, b, "agent", "rm -f /workspace/repo/codex-hold")?
             for (sid, t, label) in [(a, ta, "slow a"), (b, tb, "slow b")] {
                 let seen = read_until_settled(port, r.key, sid, t, 300_000)?
                 let (text, outcome) = turn_text(seen.view_of(), t)
-                check(mut failures, outcome == "completed" && text == reply_to(label, 300), "$label completed: $outcome")
+                check(mut failures, outcome == "completed" && text == reply_to(label, 10), "$label completed: $outcome")
             }
             // A prompt sent just as its session gives its slot back is never lost, and comes back
             // to the same Codex process.

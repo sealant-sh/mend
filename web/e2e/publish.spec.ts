@@ -102,7 +102,7 @@ test.describe("the server's own ask", () => {
     await card.getByRole("button", { name: "Push it" }).click();
     await expect(card.getByRole("button", { name: "Push it" })).toHaveCount(0);
     await expect(card).toContainText(`Pushed mend/fix-login to ${target}.`);
-    expect(decided(pg, server, sid, `publish-${pg.sql(server.db, `SELECT id FROM landings WHERE session_id = '${sid}'`)}`)).toMatch(/^(answered|delivered) accept$/);
+    await expect.poll(() => decided(pg, server, sid, `publish-${pg.sql(server.db, `SELECT id FROM landings WHERE session_id = '${sid}'`)}`)).toMatch(/^(answered|delivered) accept$/);
     expect(branchAt(target, "mend/fix-login")).toBe(head);
     // The card says how it ended: the landing's own note doesn't say it again.
     await expect(page.getByText("Landed on mend/fix-login.")).toHaveCount(0);
@@ -160,7 +160,7 @@ test("an ask to push on GitHub names the login and the host, marks a byte that i
   await expect(card).toContainText("⟨U+200B⟩ marks a character that would otherwise be hidden or change how the text reads, and ⟨0xFF⟩ a byte that isn't text.");
   await card.getByRole("button", { name: "Push it" }).click();
   await expect(card).toContainText("Accepted: pushing mend/fix-login…");
-  expect(decided(pg, server, id, "r1")).toBe("answered accept");
+  await expect.poll(() => decided(pg, server, id, "r1")).toBe("answered accept");
   // This rig runs no lander: how the push ends is written as the lander writes it.
   appendEvent(pg, server, id, "", "landing.ended", { landing, branch: "mend/fix-login", state: "refused", reason: "github.com refused the push: mend/fix-login is protected" });
   await expect(card).toContainText("Accepted, but not pushed: github.com refused the push: mend/fix-login is protected.");
@@ -346,7 +346,7 @@ test("a description of 65,536 characters, every one marked, two kinds alternatin
   appendEvent(pg, server, id, turn, "turn.text", { turn_id: turn, text: "Waiting for your answer." });
   await expect(page.getByText("Waiting for your answer.")).toBeVisible();
   await card.getByRole("button", { name: "Don't" }).click();
-  expect(decided(pg, server, id, "r1")).toBe("answered decline");
+  await expect.poll(() => decided(pg, server, id, "r1")).toBe("answered decline");
 });
 
 test("when the server couldn't read where the commit's links lead, the card says every file is taken as one the host may run", async ({ page, server, ada, pg }) => {
@@ -377,7 +377,7 @@ for (const [what, eventPublish] of [["a newer shape", { tool: 5, branch: ["mend/
     await expectAccessible(page);
     await card.getByRole("button", { name: "Don't" }).click();
     await expect(card).toContainText("Declined: nothing was pushed.");
-    expect(decided(pg, server, id, "r1")).toBe("answered decline");
+    await expect.poll(() => decided(pg, server, id, "r1")).toBe("answered decline");
   });
 }
 
