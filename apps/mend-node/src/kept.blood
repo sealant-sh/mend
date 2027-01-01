@@ -427,6 +427,7 @@ pub fn kept_keep(root: str, project: str, repo: str, set: str, scratch: str, nam
 pub fn kept_forget_all(root: str) -> u64 needs { std.Log, std.sys.Fs, std.sys.Process, std.sys.Random } {
     let all = kept_on_disk(root)
     for d in all { kept_drop(root, d.0, d.1, "kept.forgotten", "all that was kept is forgotten") }
+    let _ = kept_clear_big(root, 0, true)
     kept_forget_list(root)
     all.len()
 }
@@ -436,6 +437,7 @@ pub fn kept_forget_all(root: str) -> u64 needs { std.Log, std.sys.Fs, std.sys.Pr
 /// drops. Returns how many pairs it dropped.
 pub fn kept_sweep(root: str, now_ms: u64, grace_ms: u64 = KEPT_GRACE_MS, margin: u64 = KEPT_MARGIN_BYTES) -> u64 needs { std.Log, std.sys.Fs, std.sys.Process, std.sys.Random, linux.Sys } {
     let _ = kept_clear_leftovers(root, false)
+    let _ = kept_clear_big(root, now_ms, false, grace_ms)
     let used: Vec<((str, str), u64)> = []
     for u in kept_uses(root) { used.push((u.pair.clone(), u.used)) }
     let stale = kept_stale(used, now_ms, grace_ms)
@@ -448,6 +450,29 @@ pub fn kept_sweep(root: str, now_ms: u64, grace_ms: u64 = KEPT_GRACE_MS, margin:
         if free >= margin { break }
         kept_drop(root, u.pair.0, u.pair.1, "kept.room", "the disk is short of room")
         n += 1
+    }
+    n
+}
+
+/// Removes what says a pair is too big (`<key>.big`, forge_fetch.blood): every one with `all`,
+/// else each a day old. Returns how many it removed.
+pub fn kept_clear_big(root: str, now_ms: u64, all: bool, grace_ms: u64 = KEPT_GRACE_MS) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for p in std.sys.Fs.list(keep_root(root)) ?? [] {
+        if p.name.len() != 36 { continue }
+        let parent = std.path.join(keep_root(root), p.name)
+        for e in std.sys.Fs.list(parent) ?? [] {
+            if !e.name.ends_with(".big") || !kept_key_ok(e.name[0..e.name.len() - 4]) { continue }
+            let path = std.path.join(parent, e.name)
+            let old = match kept_big_of(std.sys.Fs.read_text(path) ?? "") {
+                .Some(b) => now_ms >= b.at_ms + grace_ms,
+                .None => true,
+            }
+            if all || old {
+                let _ = try std.sys.Fs.remove(path) // discard: the next sweep tries again
+                n += 1
+            }
+        }
     }
     n
 }

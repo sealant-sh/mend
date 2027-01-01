@@ -34,7 +34,7 @@ priv fn kept_first_turn(port: u16, key: str, sid: str, mut failures: Vec<str>) -
 priv fn kept_said_more(log: str, marker: str, before: u64, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } { wait_said(log, marker, before + 1, ms) }
 
 @tag("db")
-@timeout(ms: 1_500_000)
+@timeout(ms: 2_700_000)
 test "a forge's repository is kept on the machine as the forge lists it for each person: a pull request's head never comes, a second session takes the kept pack, and one the forge refuses gets nothing of it" {
     provide { linux.Sys, std.sys.Host, ossl.Sys } {
         let name = "a forge's repository is kept on the machine as the forge lists it for each person: a pull request's head never comes, a second session takes the kept pack, and one the forge refuses gets nothing of it"
@@ -64,6 +64,11 @@ test "a forge's repository is kept on the machine as the forge lists it for each
         let made: Option<str> = try {
             forge_repo(f.dir, "private/kept", "git checkout -q -b pr; echo pr > pr.txt; git add pr.txt; git commit -qm pr; git checkout -q main")?
             forge_repo(f.dir, "open/shared", "true")?
+            // What a start costs: repositories of 80 and 300 MiB of history, in files of 10 MiB of
+            // random bytes, as `localclone_e2e_tests` makes them.
+            for (mib, path) in [(80u64, "private/m80"), (300u64, "private/m300")] {
+                forge_repo(f.dir, path, "i=0; while [ $$i -lt ${mib / 10} ]; do i=$$((i + 1)); head -c 10M /dev/urandom > blob-$$i.bin; git add blob-$$i.bin; git commit -qm \"blob $$i\"; done")?
+            }
             // A commit git's fsck refuses (a time zone no clock has), on main.
             forge_repo(f.dir, "private/bad", "tree=$$(git write-tree); bad=$$(printf 'tree %s\\nparent %s\\nauthor A <a@b> 1 +99999\\ncommitter A <a@b> 1 +0000\\n\\nbad\\n' $$tree $$(git rev-parse HEAD) | git hash-object -t commit -w --literally --stdin); git update-ref refs/heads/main $$bad")?
             let work = std.path.join(f.dir, "work-private-kept")
@@ -145,6 +150,26 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             check(mut failures, kept_said_count(std.sys.Fs.read_text(node_log) ?? "", "git refused what the forge sent") == 1, "said once for that set of refs")
             let bad_keep = sh_out("ls '${std.path.join(rig_path(r, "state"), "keep/$bad_p")}'/*/kept.pack 2>/dev/null | wc -l")
             check(mut failures, bad_keep == "0", "no pack is kept for it: $bad_keep")
+
+            // What it costs and saves, against the stand-in forge: the clone as a start makes it
+            // today (in the first session's workspace, through its proxy, with her login), the
+            // first start here, and the second.
+            for (mib, path) in [(80u64, "private/m80"), (300u64, "private/m300")] {
+                let came = "the repository's code came in, from what this machine keeps, in "
+                let before = ms_said(std.sys.Fs.read_text(node_log) ?? "", came).len()
+                let p = project_on(port, r.key, "m$mib", "$base/$path.git", mut failures)?
+                let one = session_in(port, r.key, p, mut failures)?
+                check(mut failures, kept_first_turn(port, r.key, one, mut failures)? == "completed", "her first turn on $mib MiB completed")
+                let two = session_in(port, r.key, p, mut failures)?
+                check(mut failures, kept_first_turn(port, r.key, two, mut failures)? == "completed", "her second turn on $mib MiB completed")
+                let today = try in_workspace(r, one, "agent", "t0=$$(date +%s%N); GIT_LFS_SKIP_SMUDGE=1 git clone -q '$base/$path.git' /tmp/today && t1=$$(date +%s%N) && echo $$(( (t1 - t0) / 1000000 )); rm -rf /tmp/today")
+                let today_ms = match today { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
+                let all = ms_said(std.sys.Fs.read_text(node_log) ?? "", came)
+                check(mut failures, all.len() == before + 2 && !today_ms.is_empty(), "both starts on $mib MiB came from what the machine keeps, and today's clone was timed: ${all.len() - before} '$today_ms'")
+                if all.len() == before + 2 && !today_ms.is_empty() {
+                    std.sys.Stdio.eprintln("kept: a forge's $mib MiB: today's clone $today_ms ms, the first start here ${all[before]} ms, the second ${all[before + 1]} ms")
+                }
+            }
 
             // Bob, a member with no Git login of his own, in her shared project: the forge refuses
             // to list it for him, and nothing of what the machine keeps goes to him.

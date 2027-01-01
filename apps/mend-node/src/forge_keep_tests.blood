@@ -28,7 +28,10 @@ test "of what a forge lists only HEAD, its branch, branches and tags count: a pu
 }
 
 test "the fetch wants the listed ids by id, into the kept repository, and its git inherits nothing" {
-    assert forge_fetch_args("/k/repo.git", "https://git.test/acme/app.git", [C1, C2]) == ["-C", "/k/repo.git", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", "https://git.test/acme/app.git", C1, C2]
+    // The ids on standard input, never the command line: tens of thousands of refs would pass the
+    // system's limit on its length.
+    assert forge_fetch_args("/k/repo.git", "https://git.test/acme/app.git") == ["-C", "/k/repo.git", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--stdin", "--", "https://git.test/acme/app.git"]
+    assert forge_fetch_input([C1, C2]) == "$C1\n$C2\n"
     assert forge_list_args("https://git.test/acme/app.git") == ["ls-remote", "--symref", "--", "https://git.test/acme/app.git", "HEAD", "refs/heads/*", "refs/tags/*"]
     let env = forge_env(std.Redacted.new("http://mend:tok-0000@127.0.0.1:40001"), "/e/ca.pem", "/k/home", "/usr/bin:/bin")
     for kv in ["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=https", "GIT_TERMINAL_PROMPT=0", "PATH=/usr/bin:/bin"] { assert env.contains(kv) }
@@ -44,7 +47,7 @@ test "the fetch wants the listed ids by id, into the kept repository, and its gi
         pairs.push("=${k[key.len()..k.len()]}=${v[value.len()..v.len()]}")
     }
     assert env.contains("GIT_CONFIG_COUNT=${pairs.len()}")
-    for want in ["=http.proxy=http://mend:tok-0000@127.0.0.1:40001", "=http.proxyAuthMethod=basic", "=http.sslCAInfo=/e/ca.pem", "=http.sslVerify=true", "=http.followRedirects=false", "=credential.helper=", "=core.hooksPath=/dev/null", "=transfer.fsckObjects=true", "=transfer.bundleURI=false", "=gc.auto=0", "=maintenance.auto=false", "=submodule.recurse=false", "=protocol.https.allow=always", "=protocol.allow=never"] {
+    for want in ["=http.lowSpeedLimit=1024", "=http.lowSpeedTime=30", "=fetch.unpackLimit=1", "=http.proxy=http://mend:tok-0000@127.0.0.1:40001", "=http.proxyAuthMethod=basic", "=http.sslCAInfo=/e/ca.pem", "=http.sslVerify=true", "=http.followRedirects=false", "=credential.helper=", "=core.hooksPath=/dev/null", "=transfer.fsckObjects=true", "=transfer.bundleURI=false", "=gc.auto=0", "=maintenance.auto=false", "=submodule.recurse=false", "=protocol.https.allow=always", "=protocol.allow=never"] {
         assert pairs.any({ p => p.ends_with(want) })
     }
     // Nothing of the node's own environment: none of the names that would undo a rule.
@@ -75,4 +78,59 @@ test "the kept repository's refs become the listed ones and no other, so its nex
     let r = Refs { tips: [Tip { object: C1, name: "refs/heads/main" }, Tip { object: T1, name: "refs/tags/v1" }], branch: "refs/heads/main", head: C1 }
     assert forge_ref_updates(r, "refs/heads/main\nrefs/heads/gone\n\nrefs/tags/old\n") == "delete refs/heads/gone\ndelete refs/tags/old\nupdate refs/heads/main $C1\nupdate refs/tags/v1 $T1\n"
     assert forge_ref_updates(r, "") == "update refs/heads/main $C1\nupdate refs/tags/v1 $T1\n"
+}
+
+test "only a ref that moved is fetched again, and a pair too big waits a day or a bigger limit" {
+    assert forge_ref_moved("fatal: remote error: upload-pack: not our ref $C1\n")
+    assert forge_ref_moved("error: Server does not allow request for unadvertised object $C1")
+    assert !forge_ref_moved("error: RPC failed; curl 28 Operation too slow. Less than 1024 bytes/sec transferred the last 30 seconds")
+    assert !forge_ref_moved("fatal: unable to access 'https://git.test/a/': Received HTTP code 403 from proxy after CONNECT")
+    let b = KeptBig { bytes: 2_000, at_ms: 10_000 }
+    assert kept_big_of(kept_big_text(b)) == .Some(b.clone())
+    assert kept_big_of("") == .None && kept_big_of("x 1") == .None
+    assert kept_big_holds(b, 10_000 + 1, 2_000, 100)
+    // A day on, or a limit grown past what it reached: fetched again.
+    assert !kept_big_holds(b, 10_000 + 100, 2_000, 100)
+    assert !kept_big_holds(b, 10_001, 2_001, 100)
+}
+
+priv fn fresh_sh(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broke } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; $script"]
+    let o = std.sys.Process.run_status(c)?
+    if o.status != (std.sys.Exit.Code { code: 0 }) { fail broke("$script: ${o.stderr}") }
+    o.stdout.trim()
+}
+
+test "a first fetch into an empty kept repository keeps one pack, holding exactly what the listed ids reach" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-forge-fresh-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let d = tmp.path()
+        // A repository with two commits on main, and a pull request's head no listed id reaches.
+        let ids = fresh_sh("set -e; git init -q -b main '$d/src'; cd '$d/src'; echo a > a; git add a; git -c user.email=t@e -c user.name=t commit -qm one; echo b > b; git add b; git -c user.email=t@e -c user.name=t commit -qm two; git checkout -q -b pr; echo p > p; git add p; git -c user.email=t@e -c user.name=t commit -qm pr; git checkout -q main; echo $$(git rev-parse main) $$(git rev-parse pr)")?.split(" ")
+        let main = ids[0].clone()
+        let pr = ids[1].clone()
+        let bare = "$d/repo.git"
+        fresh_sh("git init -q --bare '$bare'")?
+        let args = forge_fetch_args(bare, "file://$d/src")
+        let quoted = ""
+        for a in args { quoted.push(" '$a'") }
+        // The settings of the node's own git that this rests on: what comes in stays a pack.
+        fresh_sh("printf '%s' '${forge_fetch_input([main.clone()])}' | git -c protocol.file.allow=always -c fetch.unpackLimit=1 -c transfer.unpackLimit=1$quoted")?
+        let name = forge_one_pack(bare)
+        assert name.len() == 40
+        // Exactly the objects main reaches: every one in the pack, and no other.
+        let reach = fresh_sh("git -C '$d/src' rev-list --objects $main | cut -d' ' -f1 | sort")?
+        let held = fresh_sh("git show-index < '$bare/objects/pack/pack-$name.idx' | cut -d' ' -f2 | sort")?
+        assert reach == held
+        assert !held.contains(pr)
+        // As the start sends it: its SHA-1s and size.
+        let fp = forge_fresh_pack(bare, name)
+        let sum = fresh_sh("sha1sum '$bare/objects/pack/pack-$name.pack' | cut -d' ' -f1")?
+        assert fp is .Some(p) && p.name == name && p.sum == sum && p.bytes > 0 && p.idx_sum.len() == 40
+        // A repository holding more than that one pack is packed again: a loose object beside it.
+        fresh_sh("printf 'x\\n' | git -C '$bare' hash-object -w --stdin >/dev/null")?
+        assert forge_one_pack(bare).is_empty()
+    }
 }

@@ -252,3 +252,29 @@ test "a forge's kept repository takes the kept pack as its own, linked, counted 
         assert sh_ok("git -C '$bare' cat-file -t $head")? == "commit"
     }
 }
+
+test "a forge's repository too big is not fetched again for a day or until the limit grows, and the sweep and forget-kept clear what says so" {
+    provide { std.sys.Host, linux.Sys, std.Log.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-kept-big-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path()
+        let repo = "https://git.test/acme/big.git"
+        let _ = kept_heard(root, [KeptPair { project: P1, repo: repo.clone() }], true)
+        assert kept_made(std.path.join(keep_root(root), P1))
+        kept_big_write(root, P1, repo, 5_000, 1_000)
+        assert kept_big_now(root, P1, repo, 2_000, 5_000)
+        assert !kept_big_now(root, P1, repo, 2_000, 5_001)
+        assert !kept_big_now(root, P2, repo, 2_000, 5_000)
+        // Not a pair: nothing else reads it as one.
+        assert kept_on_disk(root).is_empty()
+        // The sweep leaves it within the day, and clears it after.
+        let _ = kept_sweep(root, 2_000, KEPT_GRACE_MS, 0)
+        assert kept_big_now(root, P1, repo, 2_000, 5_000)
+        let _ = kept_sweep(root, 1_000 + KEPT_GRACE_MS, KEPT_GRACE_MS, 0)
+        assert !(std.sys.Fs.exists(kept_big_path(root, P1, kept_key(repo))) ?? true)
+        // Forget-kept clears it at once.
+        kept_big_write(root, P1, repo, 5_000, 1_000)
+        let _ = kept_forget_all(root)
+        assert !(std.sys.Fs.exists(kept_big_path(root, P1, kept_key(repo))) ?? true)
+    }
+}

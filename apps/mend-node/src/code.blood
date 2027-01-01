@@ -368,8 +368,11 @@ priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, pa
 /// The pack of `refs` (in `format`) of the repository at `path` put in `REPO`, as `pack_in` says,
 /// for `repo`, whose pair `lock` holds when what is kept may be used and kept: the pack kept for
 /// this very set goes in as it is, else the one made now is kept in its place. For a forge's
-/// repository (`forge`), the kept repository `path` then takes the kept pack as its own.
-priv fn pack_refs_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, path: str, refs: Refs, format: str, scratch_root: str, keep: KeepAt, move lock: Option<std.sys.Fs.Lock>, forge: bool) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks, linux.Sys } fails { Broke } {
+/// repository (`forge`), the kept repository `path` then takes the kept pack as its own; `fresh`,
+/// the pack its first fetch brought, whole and indexed, goes in as the start's own, not packed
+/// again, and is kept. A kept or fresh pack at fault fails a forge's start, which then clones as
+/// before: its kept repository is what it would be packed from.
+priv fn pack_refs_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, path: str, refs: Refs, format: str, scratch_root: str, keep: KeepAt, move lock: Option<std.sys.Fs.Lock>, forge: bool, fresh: Option<KeptPack> = .None) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks, linux.Sys } fails { Broke } {
     // A directory of the node's own, 0700, in its state directory, never this machine's temp dir
     // (memory on many machines, and kept for good when a node dies before it removes it): the pack
     // is indexed there, it goes once the pack is in, and what a node that died left goes when the
@@ -397,10 +400,15 @@ priv fn pack_refs_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: st
     // again; else the one made now is kept in its place (docs/blood-kept-packs.md).
     let set = kept_set(refs, format)
     let kept: Option<KeptPack> = if lock.is_some() { kept_pick(keep.root, keep.project, repo, set) } else { .None }
+    let from: Option<KeptPack> = if kept.is_some() { kept.clone() } else if lock.is_some() { fresh.clone() } else { .None }
     let sent: Result<(str, str, u64), Broke> = match host_git(["init", "--bare", "-q", "--object-format=$format", "--", scratch.clone()]) {
         .Ok(_) => {
-            let first = try pack_sent(mut c, user, repo, path, refs, scratch, format, kept)
+            let first = try pack_sent(mut c, user, repo, path, refs, scratch, format, from)
             match move first {
+                .Err(b) if forge && from.is_some() && kept_fault(b.why) => {
+                    kept_drop(keep.root, keep.project, kept_key(repo), "kept.damaged", "it did not go in whole: ${b.why}")
+                    .Err(b)
+                },
                 // A kept pack at fault (its SHA-1, its index's, what git checks of it) is dropped,
                 // and the start goes on with one made now, in a repository cleared of what came
                 // in of it: it never fails for what was kept. Any other fault (the workspace's
@@ -425,13 +433,20 @@ priv fn pack_refs_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: st
             std.Log.log(.Info, "node.keep", "the repository of project ${keep.project} came in from the pack this machine kept for its refs", [.Str(telemetry.STATE, "kept.used"), .Uint(telemetry.BYTES, bytes)])
             true
         } else {
+            // The first fetch's pack is kept as the pack a start made is: its files linked into
+            // the scratch, where `kept_keep` takes them from.
+            if from is .Some(fp) && fp.name == name { link_into(fp, std.path.join(scratch, "objects/pack")) }
             kept_keep(keep.root, keep.project, repo, set, scratch, name, sum, bytes, now)
         }
         // A forge's kept repository takes the pack of this very set as its own; one whose pack is
         // not kept (too big, the disk short of room) does not stay either: the pair's other pack,
         // of an older set, would not hold what was just fetched.
         if forge && kept_now { kept_link_repo(keep.root, keep.project, repo, name) }
-        if forge && !kept_now { kept_drop(keep.root, keep.project, kept_key(repo), "kept.too_big", "its pack was not kept, so its kept repository goes with it") }
+        if forge && !kept_now {
+            kept_drop(keep.root, keep.project, kept_key(repo), "kept.too_big", "its pack was not kept, so its kept repository goes with it")
+            // Too big for what this machine keeps: not fetched again for a day, whatever its refs.
+            if !kept_fits(bytes, linux.disk_free(keep_root(keep.root)) ?? 0) { kept_big_write(keep.root, keep.project, repo, bytes, now) }
+        }
     }
     match move lock {
         .Some(l) => l.release(),
@@ -462,7 +477,8 @@ priv fn forge_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, s
     let ready = forge_ready(keep, at, repo)
     match ready {
         .Some(r) => {
-            pack_refs_in(mut c, user, repo, r.path, r.refs, r.format, scratch_root, keep, move lock, true)?
+            let fresh: Option<KeptPack> = if r.fresh.is_empty() { .None } else { forge_fresh_pack(r.path, r.fresh) }
+            pack_refs_in(mut c, user, repo, r.path, r.refs, r.format, scratch_root, keep, move lock, true, fresh)?
             true
         },
         .None => {
@@ -473,6 +489,14 @@ priv fn forge_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, s
             false
         },
     }
+}
+
+/// Links pack `p`'s files into directory `packs` under its own name, as a start's scratch holds
+/// the pack it made.
+priv fn link_into(p: KeptPack, packs: str) needs { std.sys.Process } {
+    let sh = std.sys.command("sh")
+    sh.args = ["-c", "set -eu; ln -f \"$1\" \"$3/pack-$4.pack\"; ln -f \"$2\" \"$3/pack-$4.idx\"", "mend-link-pack", p.pack.clone(), p.idx.clone(), packs.clone(), p.name.clone()]
+    let _ = try std.sys.Process.run_status(sh) // discard: not linked, `kept_keep` finds no pack and keeps nothing; the start's code is in already
 }
 
 /// What a kept pack at fault says first: its own bytes, its index, or what came in of it. Each
@@ -595,6 +619,7 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
     // in a workspace, and no way out but its proxy), so it says what to do instead of git's words.
     let ssh = api.ssh_problem(repo)
     if !ssh.is_empty() { fail broke(ssh) }
+    let t0 = std.sys.Clock.now()
     // A forge's repository this machine keeps: the forge answers first, for this person, and what
     // it lists comes from the kept repository. Anything short of that, and the clone is as before.
     let forged: Result<bool, Broke> = if is_url(repo) { try forge_in(mut c, user, repo, scratch_root, keep) } else { .Ok(false) }
@@ -621,6 +646,11 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
             fail b
         }
     }
+    // How long the code took to come in, and which way: what a start from a forge costs against
+    // its clone (docs/blood-kept-packs.md).
+    let code_ms = (std.sys.Clock.now() - t0) / 1_000_000
+    let way = if forged is .Ok(true) { "from what this machine keeps" } else if is_url(repo) { "cloned" } else { "packed on this machine" }
+    std.Log.log(.Info, "node.start", "the repository's code came in, $way, in $code_ms ms", [.Str(telemetry.STATE, "start.code"), .Uint(telemetry.DURATION_MS, code_ms)])
     // The workspace's git never repacks on its own: a repack writes every object again in new
     // packs, and the next save would upload the whole repository again (docs/blood-capture.md).
     // The setting is in the repository's own config, so it travels with its saves.
