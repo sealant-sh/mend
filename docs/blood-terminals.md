@@ -42,10 +42,13 @@ whom, for which session, how long, and how many bytes went each way (`terminal.o
 `terminal.closed`); never what was typed or shown.
 
 **The guest's journal does keep what was shown**, on the workspace's own disk, so a late attach can
-replay it: readable by the guest and by whoever can run a process in that workspace (the agent,
-the owner's shells), bounded by the guest's journal limits, taken by no save (the capture reads
-the repository and `HOME_SAVED` only), and removed when the shell's process is forgotten or the
-guest starts again.
+replay it: readable by the guest and by root in the workspace, not by the agent's user. The guest
+opens each journal file 0600 (`mg_open_file`, `apps/mend-guest/src/sys.c`) in a directory it makes
+0700 (`mg_make_dir`), both owned by the guest's user, which is root in a container and in a
+microVM; piece 2's test asserts that the agent's user is refused. What the agent can read is what
+is typed and shown as it happens, through the shell itself (below). The journal is bounded by the
+guest's journal limits, taken by no save (the capture reads the repository and `HOME_SAVED`
+only), and removed when the shell's process is forgotten or the guest starts again.
 
 ## What a shell can reach
 
