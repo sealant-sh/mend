@@ -63,8 +63,10 @@ pub const TERM_ACTIVE_MS: u64 = 60_000
 /// said it holds: longer than a node takes to come back, and than a detached shell's 10 minutes.
 pub const TERM_LOST_AFTER_MS: u64 = 900_000
 
-/// Checks again that whoever opened each stream may still read its session, with the facts read
-/// now, and ends the streams of those who may not. One read for each credential and each session.
+/// Checks again that whoever opened each stream may still read it, with the facts read now, and
+/// ends the streams of those who may not: a session's stream as `ReadSession` of that session, a
+/// list's feed (no session) as `ListSessions` in the person's organization, as its looks ask. One
+/// read for each credential and each session.
 pub fn recheck_streams() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
     let ws = Hub.watchers()
     if ws.is_empty() { return 0 }
@@ -80,9 +82,13 @@ pub fn recheck_streams() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
             ended += 1
             continue
         }
-        if !targets.contains(session) { targets.insert(session.clone(), store.target_of(a, access.Action.ReadSession, session)?) }
-        let t = targets.lookup(session) ?? access.Target.Server
-        if access.decide(a, access.Action.ReadSession, t) != access.Verdict.Allow {
+        // A list's feed is no session's: asked as a session "", it would be refused at every
+        // check, and every list's feed would end within a second of opening.
+        let act = if session.is_empty() { access.Action.ListSessions } else { access.Action.ReadSession }
+        let tkey = if session.is_empty() { "list:${a.org}" } else { session.clone() }
+        if !targets.contains(tkey) { targets.insert(tkey.clone(), store.target_of(a, act, session)?) }
+        let t = targets.lookup(tkey) ?? access.Target.Server
+        if access.decide(a, act, t) != access.Verdict.Allow {
             Hub.end_stream(flight)
             ended += 1
         }

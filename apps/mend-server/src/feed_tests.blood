@@ -94,3 +94,42 @@ test "a member's feed carries no byte of another's private session running a who
         assert removed && after is .None
     }
 }
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a list's feed stays open through every stream's access check, and ends there once its person is removed" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = server_database_url("list feeds rechecked") else {
+            assert server_database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?.id
+                let _ = store.create_invitation(signed(ada, .Invite, "")?, .Member, 7, "", Vec.filled<u8>(32, 2))? ?? fail sql.Error.NotFound
+                let .Joined { person: carol, .. } = store.accept_invitation_new(Vec.filled<u8>(32, 2), "Carol", "carol", "$$scrypt$$test", .Some(Vec.filled<u8>(32, 3)), "laptop")? else { fail sql.Error.NotFound }
+                let ada_list = store.list_summaries(store.grant_as(ada, .ListSessions, "")? ?? fail sql.Error.NotFound, "", 100)? ?? fail sql.Error.NotFound
+                let carol_list = store.list_summaries(store.grant_as(carol, .ListSessions, "")? ?? fail sql.Error.NotFound, "", 100)? ?? fail sql.Error.NotFound
+                let ada_feed = Hub.open_feed(1, 1, ada_list.cursor, now_ms(), store.actor_of_person(ada)? ?? fail sql.Error.NotFound) ?? 0
+                let carol_feed = Hub.open_feed(2, 1, carol_list.cursor, now_ms(), store.actor_of_person(carol)? ?? fail sql.Error.NotFound) ?? 0
+                // Checked as the feeder checks every second, a few times over: nobody lost access.
+                let first: u64 = 0
+                for _ in 0u64..3 { first += recheck_streams()? }
+                let both = drained(ada_feed) is .Some(_) && drained(carol_feed) is .Some(_)
+                let removed = store.remove_member(signed(ada, .RemoveMember, carol)?)? is .Removed { .. }
+                let then = recheck_streams()?
+                (first, both, removed, then, drained(ada_feed) is .Some(_), drained(carol_feed) is .None)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (first, both, removed, then, ada_on, carol_gone) = got?
+        assert first == 0 && both
+        assert removed && then == 1 && ada_on && carol_gone
+    }
+}
