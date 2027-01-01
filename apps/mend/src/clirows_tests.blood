@@ -1,0 +1,339 @@
+namespace mend
+
+// The gate over docs/blood-cli-commands.md: every command and flag the CLI's helps give is a row
+// of its table, run by a test on a suite's list or said not run and why; every help that names
+// --json says what it prints; and every command a person is told to run, in the words of the CLI,
+// the server, the node and the console, begins with a row's command.
+
+/// A file of the repository, read from its root or from this package's own directory.
+priv fn repo_text(rel: str) -> str needs { std.sys.Fs } {
+    for pre in ["", "../../"] {
+        let got: Option<str> = try std.sys.Fs.read_text("$pre$rel")
+        if got is .Some(t) { return t }
+    }
+    ""
+}
+
+priv fn repo_dir(rel: str) -> str needs { std.sys.Fs } {
+    for pre in ["", "../../"] {
+        if std.sys.Fs.exists("$pre$rel") ?? false { return "$pre$rel" }
+    }
+    rel.clone()
+}
+
+/// The `mend ...` lines of every usage block of `text`: from a line with `Usage:` to the next
+/// blank line, a flag line that wraps joined to the one before it.
+priv fn usage_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i]
+        if l.contains("Usage:") {
+            let rest = (l.split("Usage:").get_cloned(1) ?? "").trim()
+            if !rest.is_empty() { out.push(rest) }
+            i += 1
+            while i < lines.len() && !lines[i].trim().is_empty() {
+                let s = lines[i].trim()
+                if s.starts_with("mend ") {
+                    out.push(s)
+                } else if (s.starts_with("[") || s.starts_with("--")) && !out.is_empty() {
+                    let last = out.len() - 1
+                    out[last] = "${out[last]} $s"
+                }
+                i += 1
+            }
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn no_comma(t: str) -> str { if t.ends_with(",") { t[0..t.len() - 1].clone() } else { t.clone() } }
+
+priv fn is_placeholder(t: str) -> bool {
+    if t.is_empty() { return false }
+    for i in 0u64..t.len() {
+        let b = t.byte(i)
+        if !((b >= 'A' && b <= 'Z') || b == '.') { return false }
+    }
+    true
+}
+
+/// A usage line's command, its literal words with operands and options left out, and its flags.
+priv fn key_of(line: str) -> (str, Vec<str>) {
+    // A description after a wide gap is not the command's.
+    let cut = match (try line.find("  ")).ok() { .Some(at) => line[0..at].clone(), .None => line.clone() }
+    // Operands, spaces and all.
+    let bare = ""
+    let depth: u64 = 0
+    let from: u64 = 0
+    for i in 0u64..cut.len() {
+        let c = cut.byte(i)
+        if c == '<' {
+            if depth == 0 { bare.push(cut[from..i]) }
+            depth += 1
+        } else if c == '>' && depth > 0 {
+            depth -= 1
+            if depth == 0 { from = i + 1 }
+        }
+    }
+    if depth == 0 { bare.push(cut[from..]) }
+    let words: Vec<str> = []
+    let flags: Vec<str> = []
+    let nest: i64 = 0
+    let toks = bare.split_whitespace()
+    for j in 1u64..toks.len() {
+        let t = toks[j]
+        // Flags, inside options or not.
+        for part in t.replace("[", " ").replace("]", " ").replace("(", " ").replace(")", " ").replace("|", " ").split_whitespace() {
+            let f = no_comma(part)
+            if f.starts_with("--") && f.len() > 2 || (f.starts_with("-") && f.len() == 2 && f != "--") {
+                let name = match (try f.find("=")).ok() { .Some(at) => f[0..at].clone(), .None => f.clone() }
+                if !flags.contains(name) { flags.push(name) }
+            }
+        }
+        let opens = t.count("[").to_i64() + t.count("(").to_i64()
+        let closes = t.count("]").to_i64() + t.count(")").to_i64()
+        if nest == 0 && opens == 0 && !t.starts_with("-") && t != "..." && !is_placeholder(t) {
+            words.push(no_comma(t))
+        }
+        nest += opens - closes
+        if nest < 0 { nest = 0 }
+    }
+    (std.text.join(words, " "), flags)
+}
+
+/// The commands of `lines`, each with its flags, pipes between alternatives closed up.
+priv fn commands_of(lines: Vec<str>, mut out: Map<str, Vec<str>>) {
+    for l in lines {
+        let closed = l.replace(" | ", "|")
+        for part in closed.split(", mend ") {
+            let p = if part.starts_with("mend") { part.clone() } else { "mend $part" }
+            let (k, fs) = key_of(p)
+            let had = out.lookup(k) ?? []
+            for f in fs { if !had.contains(f) { had.push(f.clone()) } }
+            out.insert(k, had)
+        }
+    }
+}
+
+/// Every command of the CLI's helps, with its flags: each topic of `help_for`, the access
+/// commands' help and `mend server`'s; the whole program's flags under "".
+priv fn help_commands() -> Map<str, Vec<str>> needs { std.sys.Fs } {
+    let out: Map<str, Vec<str>> = Map.new()
+    let src = repo_text("apps/mend/src/args.blood")
+    for l in src.lines() {
+        let t = l.trim()
+        if t.starts_with("\"") && t.ends_with("=> \"\"\"") {
+            let rest: str = t[1..].clone()
+            let topic: str = rest.split("\"").get_cloned(0) ?? ""
+            if help_for(topic) is .Some(h) { commands_of(usage_lines(h), mut out) }
+        }
+    }
+    commands_of(usage_lines(ACCESS_HELP), mut out)
+    commands_of(usage_lines(SERVER_HELP), mut out)
+    // The main help's own flags, which no topic gives.
+    let own: Vec<str> = []
+    for l in usage_lines(MAIN_HELP) {
+        for w in l.split_whitespace() {
+            let f = w.replace("[", "").replace("]", "").replace(",", "").replace(".", "")
+            if f.starts_with("--") && (f == "--help" || f == "--version" || f == "--verbose") && !own.contains(f) { own.push(f) }
+        }
+    }
+    out.insert("", own)
+    out
+}
+
+/// One row of the page's table.
+priv struct Row {
+    command: str
+    run: Vec<str>
+    not_run: Vec<str>
+    by: str
+}
+
+priv fn ticked(cell: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = cell.split("`")
+    let i: u64 = 1
+    while i < parts.len() {
+        out.push(parts[i].replace("\\|", "|"))
+        i += 2
+    }
+    out
+}
+
+/// The flags named in backticks in a cell.
+priv fn flags_in(cell: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in ticked(cell.replace("\u{1}", "|")) { if t.starts_with("-") { out.push(t.clone()) } }
+    out
+}
+
+/// The page's rows, from its one table.
+priv fn page_rows() -> Vec<Row> needs { std.sys.Fs } {
+    let out: Vec<Row> = []
+    for l in repo_text("docs/blood-cli-commands.md").lines() {
+        if !l.starts_with("| `") { continue }
+        // A pipe escaped in a cell is not a column's end.
+        let parts = l.replace("\\|", "\u{1}").split("|")
+        if parts.len() < 7 { continue }
+        let cells: Vec<str> = []
+        for i in 1u64..parts.len() { cells.push(parts[i].trim()) }
+        let cmd_cell = cells[0].replace("\u{1}", "|")
+        let command = (ticked(cmd_cell).get_cloned(0) ?? "").trim()
+        out.push(Row { command, run: flags_in(cells[1]), not_run: flags_in(cells[2]), by: cells[5].clone() })
+    }
+    out
+}
+
+test "every command of the CLI's helps is a row of docs/blood-cli-commands.md, and every row a command of them" {
+    provide { std.sys.Host } {
+        let helps = help_commands()
+        let rows = page_rows()
+        assert rows.len() > 60
+        let missing: Vec<str> = []
+        for k in helps.keys() { if !rows.any({ r => r.command == k }) { missing.push("mend $k") } }
+        let extra: Vec<str> = []
+        for r in rows { if helps.lookup(r.command) is .None { extra.push("mend ${r.command}") } }
+        if !missing.is_empty() { std.sys.Stdio.eprintln("in a help and not a row: ${std.text.join(missing, "; ")}") }
+        if !extra.is_empty() { std.sys.Stdio.eprintln("a row and in no help: ${std.text.join(extra, "; ")}") }
+        assert missing.is_empty() && extra.is_empty()
+    }
+}
+
+test "every flag a help gives a command is run, or said not run and why, and no row names a flag its command lacks" {
+    provide { std.sys.Host } {
+        let helps = help_commands()
+        let wrong: Vec<str> = []
+        for r in page_rows() {
+            let given = helps.lookup(r.command) ?? []
+            for f in given {
+                if !r.run.contains(f) && !r.not_run.contains(f) { wrong.push("mend ${r.command} $f: neither run nor said not run") }
+            }
+            for f in r.run { if !given.contains(f) { wrong.push("mend ${r.command} $f: run, and in no help") } }
+            for f in r.not_run { if !given.contains(f) { wrong.push("mend ${r.command} $f: said not run, and in no help") } }
+        }
+        if !wrong.is_empty() { std.sys.Stdio.eprintln(std.text.join(wrong, "\n")) }
+        assert wrong.is_empty()
+    }
+}
+
+test "every row's test is on a suite's list, or the row says why it is not run" {
+    provide { std.sys.Host } {
+        let lists = ""
+        let dir = repo_dir("tooling/gates/suites")
+        for e in std.sys.Fs.list(dir)? {
+            let p = std.path.join(dir, e.name)
+            if e.name.ends_with(".txt") { lists.push(repo_text_at(p)) } else {
+                for sub in std.sys.Fs.list(p) ?? [] {
+                    let sp = std.path.join(p, sub.name)
+                    if sub.name.ends_with(".txt") { lists.push(repo_text_at(sp)) } else {
+                        for f in std.sys.Fs.list(sp) ?? [] { if f.name.ends_with(".txt") { lists.push(repo_text_at(std.path.join(sp, f.name))) } }
+                    }
+                }
+            }
+        }
+        let unlisted: Vec<str> = []
+        for r in page_rows() {
+            if r.by.starts_with("not run:") { continue }
+            if r.by.is_empty() || !lists.contains(r.by) { unlisted.push("mend ${r.command}: \"${r.by}\"") }
+        }
+        if !unlisted.is_empty() { std.sys.Stdio.eprintln("on no suite's list: ${std.text.join(unlisted, "; ")}") }
+        assert unlisted.is_empty()
+    }
+}
+
+priv fn repo_text_at(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+test "every help that names --json says what it prints" {
+    provide { std.sys.Host } {
+        let src = repo_text("apps/mend/src/args.blood")
+        let silent: Vec<str> = []
+        for l in src.lines() {
+            let t = l.trim()
+            if t.starts_with("\"") && t.ends_with("=> \"\"\"") {
+                let rest: str = t[1..].clone()
+            let topic: str = rest.split("\"").get_cloned(0) ?? ""
+                if help_for(topic) is .Some(h) && h.contains("--json") && !h.contains("JSON") { silent.push(topic) }
+            }
+        }
+        assert silent.is_empty()
+        assert ACCESS_HELP.contains("--json") && ACCESS_HELP.contains("JSON")
+    }
+}
+
+/// The command words after `mend ` at `at` in `text`: up to two words of letters, `-` and `|`.
+priv fn words_at(text: str, at: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = at
+    while out.len() < 2 && i < text.len() {
+        // A word starts with a letter: `--help` after `mend server` is a flag, not a command.
+        if !(text.byte(i) >= 'a' && text.byte(i) <= 'z') { break }
+        let j = i
+        while j < text.len() && ((text.byte(j) >= 'a' && text.byte(j) <= 'z') || text.byte(j) == '-' || text.byte(j) == '|') { j += 1 }
+        if j == i { break }
+        out.push(text[i..j].clone())
+        if j >= text.len() || text.byte(j) != ' ' { break }
+        i = j + 1
+    }
+    out
+}
+
+/// Whether the words after `mend ` begin a row's command: the first the first word of some
+/// command (a group's name alone is one), and the second, when the group has no command of one
+/// word, one of that group's next words.
+priv fn names_a_command(words: Vec<str>, commands: Vec<str>) -> bool {
+    let .Some(w1) = words.get_cloned(0) else { return true }
+    let w2 = words.get_cloned(1) ?? ""
+    if w1 == "server" && w2 == "keep" { return true }
+    let group: Vec<Vec<str>> = []
+    for c in commands {
+        let ws = c.split_whitespace()
+        if ws.is_empty() { continue }
+        if ws[0].split("|").contains(w1) { group.push(ws) }
+    }
+    if group.is_empty() { return false }
+    if w2.is_empty() || group.any({ ws => ws.len() == 1 }) { return true }
+    for ws in group {
+        if ws.len() > 1 {
+            for a in w2.split("|") { if ws[1].split("|").contains(a) { return true } }
+        }
+    }
+    false
+}
+
+test "every command a person is told to run, in the words of the CLI, the server, the node and the console, begins with a row's command" {
+    provide { std.sys.Host } {
+        let commands: Vec<str> = []
+        for r in page_rows() { commands.push(r.command.clone()) }
+        let leads = ["`mend ", "run mend ", "Run mend ", "with mend ", "use mend ", "Use mend ", "try mend ", "Try mend ", "type mend ", "see mend ", "See mend "]
+        let wrong: Vec<str> = []
+        let seen: u64 = 0
+        for d in ["apps/mend/src", "apps/mend-server/src", "apps/mend-node/src", "pkg/api/src", "web/src", "web/src/pages", "web/src/components", "web/src/lib"] {
+            let dir = repo_dir(d)
+            for e in std.sys.Fs.list(dir) ?? [] {
+                let n = e.name.clone()
+                if n.ends_with("_tests.blood") || n.contains(".test.") { continue }
+                if !(n.ends_with(".blood") || n.ends_with(".ts") || n.ends_with(".tsx")) { continue }
+                let text = repo_text_at(std.path.join(dir, n))
+                for lead in leads {
+                    let from: u64 = 0
+                    loop {
+                        let .Some(at) = (try text.find_from(lead, from)).ok() else { break }
+                        from = at + lead.len()
+                        seen += 1
+                        let ws = words_at(text, from)
+                        if !names_a_command(ws, commands) { wrong.push("$d/$n: mend ${std.text.join(ws, " ")}") }
+                    }
+                }
+            }
+        }
+        if !wrong.is_empty() { std.sys.Stdio.eprintln("not a row's command:\n${std.text.join(wrong, "\n")}") }
+        assert seen > 100
+        assert wrong.is_empty()
+    }
+}
+

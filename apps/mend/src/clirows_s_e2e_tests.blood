@@ -1,0 +1,486 @@
+namespace mend
+
+// The rows of docs/blood-cli-commands.md that need only a server (rig S), run with the built
+// `mend` as a person types them: one mend-server on one scratch database, with a master key, and
+// no node. Machines are made with `mend-server create-node` and never connect; a session waits
+// for one. What changes is read back through the API, with the key in a header file, never on a
+// command line. Each check names its row.
+
+/// One person at the CLI: their environment and key.
+priv struct Who {
+    env: Vec<str>
+    key: str
+    dir: str
+}
+
+priv fn who(root: str, name: str, key: str) -> Who {
+    let dir = std.path.join(root, "cli-$name")
+    Who { env: cli_env(dir, 10), key: key.clone(), dir }
+}
+
+/// What `mend args` did for `w`, with `stdin`.
+priv fn as(cli: str, w: Who, args: Vec<str>, stdin: str) -> Ran needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    run_cli(cli, w.env, args, stdin)?
+}
+
+priv fn ok(r: Ran) -> bool { r.code == 0 }
+
+/// The body of `GET path` as the person with `key`, with the key in a header file.
+priv fn api_get(root: str, port: u16, key: str, path: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let head = std.path.join(root, "auth.header")
+    std.sys.Fs.write(head, std.bytes.of_str("Authorization: Bearer $key\n"))?
+    let c = std.sys.command("curl")
+    c.args = ["-s", "-H", "@$head", "http://127.0.0.1:$port$path"]
+    let out = std.sys.Process.run_status(c)?
+    let _ = try std.sys.Fs.remove(head)
+    out.stdout
+}
+
+/// The body of `POST path` with `body` as the person with `key`: key and body in files.
+priv fn api_post(root: str, port: u16, key: str, path: str, body: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let head = std.path.join(root, "auth.header")
+    let data = std.path.join(root, "post.json")
+    std.sys.Fs.write(head, std.bytes.of_str("Authorization: Bearer $key\n"))?
+    std.sys.Fs.write(data, std.bytes.of_str(body))?
+    let c = std.sys.command("curl")
+    c.args = ["-s", "-X", "POST", "-H", "@$head", "-H", "Content-Type: application/json", "--data-binary", "@$data", "http://127.0.0.1:$port$path"]
+    let out = std.sys.Process.run_status(c)?
+    let _ = try std.sys.Fs.remove(head)
+    out.stdout
+}
+
+/// Approves CLI login code `code` as a browser does: signs in on the approval page with `login`
+/// and the password in `pw_file`'s first line, then approves. The fields go in a file and the
+/// cookie in a jar, never on a command line. Returns the page's status after the approval.
+priv fn approve_as_browser(root: str, at: str, code: str, login: str, password: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let jar = std.path.join(root, "browser.jar")
+    let form = std.path.join(root, "browser.form")
+    std.sys.Fs.write(form, std.bytes.of_str("do=sign-in&code=$code&login=$login&password=$password"))?
+    let sign = std.sys.command("curl")
+    sign.args = ["-s", "-o", "/dev/null", "-c", jar.clone(), "-H", "Origin: $at", "--data-binary", "@$form", "$at/approve"]
+    let _ = std.sys.Process.run_status(sign)?
+    std.sys.Fs.write(form, std.bytes.of_str("do=approve&code=$code"))?
+    let ok = std.sys.command("curl")
+    ok.args = ["-s", "-o", "/dev/null", "-w", "%{http_code}", "-b", jar.clone(), "-H", "Origin: $at", "--data-binary", "@$form", "$at/approve"]
+    let out = std.sys.Process.run_status(ok)?
+    let _ = try std.sys.Fs.remove(form)
+    let _ = try std.sys.Fs.remove(jar)
+    out.stdout.trim()
+}
+
+/// What `--json` printed, as JSON values: the whole output as one value, or one per line.
+priv fn json_of(out: str) -> Vec<std.json.Value> {
+    let whole = try std.json.decode_value_bytes(std.bytes.of_str(out.trim()).view_of(), 64)
+    if whole is .Ok(v) { return [v] }
+    let each: Vec<std.json.Value> = []
+    for l in out.lines() {
+        if l.trim().is_empty() { continue }
+        match try std.json.decode_value_bytes(std.bytes.of_str(l.trim()).view_of(), 64) {
+            .Ok(v) => each.push(v),
+            .Err(_) => return [],
+        }
+    }
+    each
+}
+
+/// The first value of `field` anywhere in `v` whose sibling `key` is `value`, or "".
+priv fn find_in(v: std.json.Value, key: str, value: str, field: str) -> str {
+    match v {
+        .Object { keys, values } => {
+            let hit = false
+            for i in 0u64..keys.len() {
+                if keys[i] == key && (values[i].as_str() ?? "") == value { hit = true }
+            }
+            if hit {
+                for i in 0u64..keys.len() { if keys[i] == field { return values[i].as_str() ?? "" } }
+            }
+            for i in 0u64..values.len() {
+                let r = find_in(values[i], key, value, field)
+                if !r.is_empty() { return r }
+            }
+            ""
+        },
+        .List { items } => {
+            for i in 0u64..items.len() {
+                let r = find_in(items[i], key, value, field)
+                if !r.is_empty() { return r }
+            }
+            ""
+        },
+        _ => "",
+    }
+}
+
+priv fn found(vs: Vec<std.json.Value>, key: str, value: str, field: str) -> str {
+    for v in vs {
+        let r = find_in(v, key, value, field)
+        if !r.is_empty() { return r }
+    }
+    ""
+}
+
+/// `--json` parses, and holds `must`, which the plain output says too.
+priv fn json_same(cli: str, w: Who, args: Vec<str>, must: str, row: str, mut failures: Vec<str>) needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let plain = as(cli, w, args, "")?
+    let with: Vec<str> = args.clone()
+    with.push("--json")
+    let j = as(cli, w, with, "")?
+    check(mut failures, ok(plain) && plain.out.contains(must), "$row: mend ${std.text.join(args, " ")} says $must: $plain")
+    check(mut failures, ok(j) && !json_of(j.out).is_empty() && j.out.contains(must), "$row: its --json parses and holds $must too: $j")
+}
+
+/// `w` without the quotes and punctuation a sentence puts around it.
+priv fn bare(w: str) -> str {
+    let marks = "`'\".,:;()"
+    let from: u64 = 0
+    let to = w.len()
+    while from < to && marks.contains(w[from..from + 1]) { from += 1 }
+    while to > from && marks.contains(w[to - 1..to]) { to -= 1 }
+    w[from..to].clone()
+}
+
+/// A top-level string `field` of the JSON object `body`, or "".
+priv fn top_str(body: str, field: str) -> str {
+    let v = (try std.json.decode_value_bytes(std.bytes.of_str(body).view_of(), 64)).ok() ?? return ""
+    ((try v.get(field)).ok() ?? std.json.Value.Null).as_str() ?? ""
+}
+
+/// The first http link in `text`, or "".
+priv fn link_in(text: str) -> str {
+    for w in text.split_whitespace() {
+        let t = bare(w)
+        if t.starts_with("http") { return t }
+    }
+    ""
+}
+
+/// A word of the form of a confirm code in `text`: letters and digits, with a digit, not `but`.
+priv fn code_in(text: str, but: str) -> str {
+    let found = ""
+    for w in text.split_whitespace() {
+        let t = bare(w)
+        let alnum = true
+        let digit = false
+        for i in 0u64..t.len() {
+            let b = t.byte(i)
+            let is_d = b >= '0' && b <= '9'
+            if is_d { digit = true }
+            if !(is_d || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) { alnum = false }
+        }
+        if t.len() >= 4 && alnum && digit && !but.starts_with(t) { found = t }
+    }
+    found
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "cli rows S: each command that needs only a server, run as built" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "cli rows S: each command that needs only a server, run as built"
+        let .Some((url, server_bin, cli)) = needs_binaries(name) else {
+            assert binaries_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let _ = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let tmp = std.sys.Env.var("TMPDIR") ?? ""
+        let root = std.path.join(if tmp.is_empty() { "/tmp" } else { tmp }, "mend-rows-$db")
+        std.sys.Fs.make_dir_all(root)?
+        let failures: Vec<str> = []
+        // Ada is the first person: the server's operator, and her organization's owner.
+        let ada_key = create_person_key(server_bin, db_url, "Ada")?
+        let key_file = std.path.join(root, "ada.key")
+        std.sys.Fs.write(key_file, std.bytes.of_str("$ada_key\n"))?
+        let pw = "ada-pass-0123456789"
+        let pw_file = std.path.join(root, "ada.pw")
+        std.sys.Fs.write(pw_file, std.bytes.of_str("$pw\n"))?
+        let setp = std.sys.command("sh")
+        setp.args = ["-c", "exec \"$$0\" set-password --key-file \"$$1\" --login ada --database-url \"$$2\" < \"$$3\"", server_bin.clone(), key_file.clone(), db_url.clone(), pw_file.clone()]
+        let _ = std.sys.Process.run_status(setp)?
+        let srv = start_server(server_bin, db_url, 0, [])?
+        let port = srv.port
+        let at = "http://127.0.0.1:$port"
+        let ada = who(root, "ada", ada_key)
+        let p: Vec<str> = ["--login", "ada", "--password-file", pw_file.clone()]
+        let t0 = now_ns()
+        let ran: Option<()> = try {
+            // 1, 2: logging in, with and without --key-stdin.
+            let l1 = as(cli, ada, ["login", at.clone(), "--key-stdin"], "$ada_key\n")?
+            check(mut failures, ok(l1) && api_get(root, port, ada_key, "/auth/me")?.contains("\"name\":\"Ada\""), "1: mend login --key-stdin: $l1")
+            let other = who(root, "ada2", ada_key)
+            let l2 = as(cli, other, ["login", at.clone()], "$ada_key\n")?
+            check(mut failures, ok(l2), "2: mend login, the key on stdin without the flag: $l2")
+            // 4: help for every topic, and the version.
+            for topic in ["", "login", "project", "project add", "project ls", "project git", "project store", "codex", "claude", "answer", "connect", "logins", "send", "attach", "stop", "saves", "export", "discard", "session delete", "session machines", "recover", "sessions", "diff", "checkpoints", "pr", "land", "server", "node", "nodes", "keys", "project network", "project share"] {
+                let args: Vec<str> = if topic.is_empty() { ["--help"] } else { topic.split(" ") }
+                if !topic.is_empty() { args.push("--help") }
+                let h = as(cli, ada, args, "")?
+                check(mut failures, ok(h) && "${h.out}${h.err}".contains("Usage"), "4: mend ${topic} --help: $h")
+            }
+            let v = as(cli, ada, ["--version"], "")?
+            check(mut failures, ok(v) && v.out.contains("mend "), "4: mend --version: $v")
+            // 5: --verbose says the trace first, and the server's log has it.
+            let vb = as(cli, ada, ["--verbose", "sessions"], "")?
+            check(mut failures, ok(vb) && vb.err.contains("trace"), "5: mend --verbose sessions says its trace: $vb")
+            // 6-8: who one is, the organization, one's keys (a key may not list keys: a password).
+            json_same(cli, ada, ["whoami"], "Ada", "6", mut failures)?
+            json_same(cli, ada, ["org"], "Ada", "7", mut failures)?
+            let kk = as(cli, ada, ["keys"], "")?
+            check(mut failures, kk.code == 2 && kk.err.contains("--login"), "8: mend keys with the key alone asks for a login, since a key may not list keys: $kk")
+            let keys_args: Vec<str> = ["keys"]
+            for x in p { keys_args.push(x.clone()) }
+            let kp = as(cli, ada, keys_args, "")?
+            check(mut failures, ok(kp), "8: mend keys with a password: $kp")
+            // 9, 10: a key made, shown once and working; then revoked, and refused.
+            let add_args: Vec<str> = ["keys", "add", "second", "--days", "3"]
+            for x in p { add_args.push(x.clone()) }
+            let ka = as(cli, ada, add_args, "")?
+            let second: str = ka.out.trim()
+            check(mut failures, ok(ka) && api_get(root, port, second, "/auth/me")?.contains("\"name\":\"Ada\""), "9: mend keys add: the key printed once works: $ka")
+            let kj_args: Vec<str> = ["keys", "--json"]
+            for x in p { kj_args.push(x.clone()) }
+            let kj = as(cli, ada, kj_args, "")?
+            let kid = found(json_of(kj.out), "name", "second", "id")
+            let rv_args: Vec<str> = ["keys", "revoke", kid.clone()]
+            for x in p { rv_args.push(x.clone()) }
+            let kr = as(cli, ada, rv_args, "")?
+            check(mut failures, ok(kr) && !api_get(root, port, second, "/auth/me")?.contains("\"name\":\"Ada\""), "10: mend keys revoke: the key is refused after: $kr")
+            // 11-13: invitations.
+            let inv_args: Vec<str> = ["invite", "--days", "2", "--note", "for bob"]
+            for x in p { inv_args.push(x.clone()) }
+            let i1 = as(cli, ada, inv_args, "")?
+            let link = link_in("${i1.out} ${i1.err}")
+            check(mut failures, ok(i1) && !link.is_empty(), "11: mend invite --days --note prints a link: $i1")
+            let own_args: Vec<str> = ["invite", "--owner"]
+            for x in p { own_args.push(x.clone()) }
+            let i2 = as(cli, ada, own_args, "")?
+            check(mut failures, ok(i2) && !link_in("${i2.out} ${i2.err}").is_empty(), "11: mend invite --owner: $i2")
+            let il = as(cli, ada, ["invitations", "--json"], "")?
+            let owner_inv = found(json_of(il.out), "role", "owner", "id")
+            check(mut failures, ok(il) && !owner_inv.is_empty() && il.out.contains("for bob"), "12: mend invitations --json lists both, with the note: $il")
+            let irv_args: Vec<str> = ["invitations", "revoke", owner_inv.clone()]
+            for x in p { irv_args.push(x.clone()) }
+            let ir = as(cli, ada, irv_args, "")?
+            check(mut failures, ok(ir) && as(cli, ada, ["invitations", "--json"], "")?.out.contains("revoked"), "13: mend invitations revoke: $ir")
+            // 14: Bob joins by the link, with a login and password, from one file.
+            let bob = who(root, "bob", "")
+            let bob_file = std.path.join(root, "bob.join")
+            std.sys.Fs.write(bob_file, std.bytes.of_str("$link\nbob-pass-0123456789\n"))?
+            let j1 = as(cli, bob, ["join", "--name", "Bob", "--login", "bob", "--password-file", bob_file.clone()], "")?
+            let bw = as(cli, bob, ["whoami"], "")?
+            check(mut failures, ok(j1) && ok(bw) && bw.out.contains("Bob"), "14: mend join --name --login: $j1 / $bw")
+            let bob_id = found(json_of(as(cli, ada, ["org", "--json"], "")?.out), "name", "Bob", "person")
+            // 16, 17, 21: a role, a reset link, and the reset used.
+            for role in ["owner", "member"] {
+                let ra: Vec<str> = ["members", "role", bob_id.clone(), role.clone()]
+                for x in p { ra.push(x.clone()) }
+                let r = as(cli, ada, ra, "")?
+                check(mut failures, ok(r) && as(cli, ada, ["org", "--json"], "")?.out.contains("\"role\":\"$role\""), "16: mend members role $role: $r")
+            }
+            let rs_args: Vec<str> = ["members", "reset", bob_id.clone()]
+            for x in p { rs_args.push(x.clone()) }
+            let rs = as(cli, ada, rs_args, "")?
+            let reset_link = link_in("${rs.out} ${rs.err}")
+            check(mut failures, ok(rs) && !reset_link.is_empty(), "17: mend members reset prints a link: $rs")
+            let rfile = std.path.join(root, "bob.reset")
+            std.sys.Fs.write(rfile, std.bytes.of_str("$reset_link\nbob-pass-new-0123456\n"))?
+            let pr = as(cli, bob, ["password", "reset", "--password-file", rfile.clone()], "")?
+            check(mut failures, ok(pr), "21: mend password reset with the link: $pr")
+            // 20: Ada's password changed, and back.
+            let cfile = std.path.join(root, "ada.change")
+            std.sys.Fs.write(cfile, std.bytes.of_str("$pw\n$pw-x\n"))?
+            let pc = as(cli, ada, ["password", "--login", "ada", "--password-file", cfile.clone()], "")?
+            check(mut failures, ok(pc), "20: mend password: $pc")
+            std.sys.Fs.write(cfile, std.bytes.of_str("$pw-x\n$pw\n"))?
+            let _ = as(cli, ada, ["password", "--login", "ada", "--password-file", cfile.clone()], "")?
+            // 35, 36: projects, one shared at once, and one of Bob's.
+            let repo = "https://example.com/acme/web.git"
+            let pa = as(cli, ada, ["project", "add", "--name", "web", repo], "")?
+            check(mut failures, ok(pa) && pa.err.contains("yours alone to see"), "35: mend project add --name: $pa")
+            let pj = as(cli, ada, ["project", "add", "--json", "https://example.com/acme/a.git", "https://example.com/acme/b.git"], "")?
+            check(mut failures, ok(pj) && !json_of(pj.out).is_empty(), "35: mend project add --json with two repositories: $pj")
+            json_same(cli, ada, ["project", "ls"], "web", "36", mut failures)?
+            let bs = as(cli, bob, ["project", "add", "--shared", "--name", "bobs", "https://example.com/bob/app.git"], "")?
+            check(mut failures, ok(bs) && bs.err.contains("shared with the organization") && as(cli, ada, ["project", "ls"], "")?.out.contains("bobs"), "35: mend project add --shared: every member sees it: $bs")
+            // 24-27: sharing and the network policy (the last needs a password).
+            let sh = as(cli, ada, ["project", "share", "web"], "")?
+            let sp = as(cli, ada, ["project", "share", "web", "--private"], "")?
+            check(mut failures, ok(sh) && ok(sp), "24: mend project share, and --private: $sh / $sp")
+            json_same(cli, ada, ["project", "network", "web"], "standard", "25", mut failures)?
+            let web_id = found(json_of(as(cli, ada, ["project", "ls", "--json"], "")?.out), "name", "web", "id")
+            let setr: Vec<str> = ["project", "network", "web", "set", "restricted", "pypi.org"]
+            for x in p { setr.push(x.clone()) }
+            let nr = as(cli, ada, setr, "")?
+            check(mut failures, ok(nr) && api_get(root, port, ada_key, "/projects/$web_id/network")?.contains("restricted"), "26: mend project network set restricted HOST: $nr")
+            for h in ["files.example.org", "example.com:8443", "example.net:80,443", "example.com/acme/repo"] {
+                let al: Vec<str> = ["project", "network", "web", "allow", h.clone()]
+                for x in p { al.push(x.clone()) }
+                let a = as(cli, ada, al, "")?
+                check(mut failures, ok(a), "27: mend project network allow $h: $a")
+            }
+            let rm: Vec<str> = ["project", "network", "web", "remove", "pypi.org"]
+            for x in p { rm.push(x.clone()) }
+            let nrm = as(cli, ada, rm, "")?
+            let policy = api_get(root, port, ada_key, "/projects/$web_id/network")?
+            check(mut failures, ok(nrm) && policy.contains("files.example.org") && !policy.contains("pypi.org"), "27: mend project network remove, read back: $nrm $policy")
+            let sets: Vec<str> = ["project", "network", "web", "set", "standard"]
+            for x in p { sets.push(x.clone()) }
+            check(mut failures, ok(as(cli, ada, sets, "")?), "26: mend project network set standard")
+            // 37: Ada's answer about her Git login in Bob's project, for all and for one.
+            let ga = as(cli, ada, ["project", "git", "allow", "bobs"], "")?
+            let gw = as(cli, ada, ["project", "git", "without", "bobs", "--repository", "https://example.com/bob/app.git"], "")?
+            check(mut failures, ok(ga) && ok(gw), "37: mend project git allow, and without --repository: $ga / $gw")
+            // 38: the store of a project with no saves.
+            json_same(cli, ada, ["project", "store", "web"], "0", "38", mut failures)?
+            // 39-42, 44, 45: logins, never a secret shown.
+            let c1 = as(cli, ada, ["connect", "codex", "--api-key"], "sk-made-up-for-rows-0000\n")?
+            let c2 = as(cli, ada, ["connect", "codex", "--api-key", "--endpoint", "https://gateway.example.com/v1"], "sk-made-up-for-rows-0001\n")?
+            check(mut failures, ok(c1) && ok(c2) && api_get(root, port, ada_key, "/logins")?.contains("gateway.example.com"), "39: mend connect codex --api-key, and --endpoint: $c1 / $c2")
+            let auth = std.path.join(root, "auth.json")
+            std.sys.Fs.write(auth, std.bytes.of_str(r#"{"OPENAI_API_KEY":null,"tokens":{"id_token":"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0In0.c2ln","access_token":"eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.c2ln","refresh_token":"made-up","account_id":"acct"},"last_refresh":"2026-12-31T00:00:00Z"}"#))?
+            let c3 = as(cli, ada, ["connect", "codex", "--from-file", auth.clone()], "")?
+            check(mut failures, ok(c3), "40: mend connect codex --from-file: $c3")
+            // 41: the device sign-in, against a stand-in `codex` first on PATH: this tests Mend's
+            // side (it runs codex login --device-auth in a directory of its own and sends what it
+            // made), not Codex's.
+            let bin = std.path.join(root, "bin")
+            std.sys.Fs.make_dir_all(bin)?
+            std.sys.Fs.write(std.path.join(bin, "codex"), std.bytes.of_str("#!/bin/sh\n[ \"$$1 $$2\" = \"login --device-auth\" ] || exit 2\nmkdir -p \"$$CODEX_HOME\"\ncp '$auth' \"$$CODEX_HOME/auth.json\"\necho made >'$root/codex.ran'\n"))?
+            let _ = sh_out("chmod 755 '${std.path.join(bin, "codex")}'")?
+            let denv = ada.env.clone()
+            denv.push("PATH=$bin:/usr/bin:/bin")
+            let c4 = run_cli(cli, denv, ["connect", "codex"], "")?
+            check(mut failures, ok(c4) && (std.sys.Fs.exists(std.path.join(root, "codex.ran")) ?? false), "41: mend connect codex signs in through codex login --device-auth (a stand-in here): $c4")
+            let c5 = as(cli, ada, ["connect", "claude"], "sk-ant-oat01-made-up-for-rows-0000\n")?
+            let c6 = as(cli, ada, ["connect", "claude", "--api-key", "--endpoint", "https://gateway.example.com/anthropic"], "sk-ant-api03-made-up-for-rows\n")?
+            check(mut failures, ok(c5) && ok(c6), "42: mend connect claude, and --api-key --endpoint: $c5 / $c6")
+            json_same(cli, ada, ["logins"], "Codex", "44", mut failures)?
+            let all_out = "${c1.out}${c1.err}${c2.out}${c2.err}${c5.out}${c5.err}${as(cli, ada, ["logins", "--json"], "")?.out}"
+            check(mut failures, !all_out.contains("sk-made-up-for-rows") && !all_out.contains("sk-ant-oat01-made-up-for-rows"), "44: no login's secret is shown")
+            let lr = as(cli, ada, ["logins", "remove", "claude"], "")?
+            check(mut failures, ok(lr) && !api_get(root, port, ada_key, "/logins")?.contains("\"agent\":\"claude\""), "45: mend logins remove claude: $lr")
+            // A session that waits for a machine, and the machines made for it.
+            // Made through the API: `mend codex` would wait for a machine this rig never has.
+            let made = api_post(root, port, ada_key, "/sessions", "{\"project_id\":\"$web_id\",\"agent\":\"codex\"}")?
+            let sid = top_str(made, "id")
+            let _ = api_post(root, port, ada_key, "/sessions/$sid/prompts", "{\"text\":\"hello\"}")?
+            let sessions = as(cli, ada, ["sessions", "--json"], "")?
+            let short: str = if sid.len() >= 8 { sid[0..8].clone() } else { sid.clone() }
+            check(mut failures, !sid.is_empty() && sessions.out.contains(sid), "54: the session is listed: $sessions $made")
+            json_same(cli, ada, ["sessions"], short, "54", mut failures)?
+            json_same(cli, ada, ["saves", short.clone()], "", "55", mut failures)?
+            let cn = std.sys.command(server_bin)
+            cn.args = ["create-node", "--name", "box", "--database-url", db_url.clone()]
+            let _ = std.sys.Process.run(cn)?
+            json_same(cli, ada, ["nodes"], "box", "69", mut failures)?
+            json_same(cli, ada, ["session", "machines", short.clone()], "box", "56", mut failures)?
+            let rn = as(cli, ada, ["nodes", "rename", "box", "boxy"], "")?
+            check(mut failures, ok(rn) && api_get(root, port, ada_key, "/machines")?.contains("boxy"), "71: mend nodes rename: $rn")
+            let dr = as(cli, ada, ["nodes", "drain", "boxy"], "")?
+            let ud = as(cli, ada, ["nodes", "undrain", "boxy"], "")?
+            check(mut failures, ok(dr) && ok(ud) && !api_get(root, port, ada_key, "/machines")?.contains("\"drained\":true"), "72: mend nodes drain, then undrain: $dr / $ud")
+            let lm = as(cli, ada, ["nodes", "limit", "boxy", "--sessions", "3", "--memory", "4G", "--disk", "20G"], "")?
+            check(mut failures, ok(lm), "73: mend nodes limit: $lm")
+            let f1 = as(cli, ada, ["nodes", "forget", "boxy"], "")?
+            let fcode = code_in("${f1.out} ${f1.err}", "")
+            let f2 = as(cli, ada, ["nodes", "forget", "boxy", "--confirm", fcode.clone()], "")?
+            check(mut failures, f1.code != 0 && ok(f2) && !api_get(root, port, ada_key, "/machines")?.contains("boxy"), "75: mend nodes forget changes nothing without the code, and forgets with it: $f1 / $f2")
+            let cn2 = std.sys.command(server_bin)
+            cn2.args = ["create-node", "--name", "box2", "--database-url", db_url.clone()]
+            let _ = std.sys.Process.run(cn2)?
+            let rmv = as(cli, ada, ["nodes", "remove", "box2"], "")?
+            check(mut failures, ok(rmv), "74: mend nodes remove: $rmv")
+            // 52: a stop drops a turn that waits to be sent.
+            let st = as(cli, ada, ["stop", short.clone(), "--json"], "")?
+            check(mut failures, ok(st) && !json_of(st.out).is_empty(), "52: mend stop --json of a turn waiting to be sent: $st")
+            // 57: a session deleted, nothing without the code.
+            let d1 = as(cli, ada, ["session", "delete", short.clone()], "")?
+            let dcode = code_in("${d1.out} ${d1.err}", sid)
+            let d2 = as(cli, ada, ["session", "delete", short.clone(), "--confirm", dcode.clone(), "--json"], "")?
+            check(mut failures, d1.code != 0 && ok(d2) && !json_of(d2.out).is_empty() && !api_get(root, port, ada_key, "/sessions/$sid")?.contains("\"id\":\"$sid\""), "57: mend session delete: nothing without the code, gone with it: $d1 / $d2")
+            // 19, 23, 28, 18: Bob removed with a private project, which Ada takes over; Carol's
+            // leaving refused when it is her only organization.
+            let _ = as(cli, bob, ["project", "add", "--name", "bobpriv", "https://example.com/bob/priv.git"], "")?
+            let mr: Vec<str> = ["members", "remove", bob_id.clone()]
+            for x in p { mr.push(x.clone()) }
+            let rb = as(cli, ada, mr, "")?
+            check(mut failures, ok(rb), "18: mend members remove: $rb")
+            let dep = as(cli, ada, ["departed", "--json"], "")?
+            let priv_id = found(json_of(dep.out), "name", "bobpriv", "id")
+            check(mut failures, ok(dep) && !priv_id.is_empty() && ok(as(cli, ada, ["departed"], "")?), "23: mend departed lists what Bob left: $dep")
+            let tk = as(cli, ada, ["project", "take-over", priv_id.clone()], "")?
+            check(mut failures, ok(tk) && as(cli, ada, ["project", "ls"], "")?.out.contains("bobpriv"), "28: mend project take-over: $tk")
+            // 22: the audit log, and after one of its ids.
+            let au = as(cli, ada, ["audit", "--json"], "")?
+            check(mut failures, ok(au) && au.out.contains("invitation.created") && ok(as(cli, ada, ["audit", "--json", "--after", "3"], "")?) && ok(as(cli, ada, ["audit"], "")?), "22: mend audit, and --after: $au")
+            // 29-34: the operator's commands.
+            let op_orgs: Vec<str> = ["operator", "orgs"]
+            for x in p { op_orgs.push(x.clone()) }
+            check(mut failures, ok(as(cli, ada, op_orgs, "")?), "29: mend operator orgs")
+            let op_add: Vec<str> = ["operator", "org", "add", "second"]
+            for x in p { op_add.push(x.clone()) }
+            let oa = as(cli, ada, op_add, "")?
+            let olink = link_in("${oa.out} ${oa.err}")
+            check(mut failures, ok(oa) && !olink.is_empty(), "30: mend operator org add prints a first owner's link: $oa")
+            let op_json: Vec<str> = ["operator", "orgs", "--json"]
+            for x in p { op_json.push(x.clone()) }
+            let oid = found(json_of(as(cli, ada, op_json, "")?.out), "name", "second", "id")
+            for n in ["2", "-1"] {
+                let ol: Vec<str> = ["operator", "org", "limit", oid.clone(), n.clone()]
+                for x in p { ol.push(x.clone()) }
+                check(mut failures, ok(as(cli, ada, ol, "")?), "31: mend operator org limit $n")
+            }
+            let oi: Vec<str> = ["operator", "org", "invite", oid.clone()]
+            for x in p { oi.push(x.clone()) }
+            check(mut failures, ok(as(cli, ada, oi, "")?), "32: mend operator org invite")
+            // 15: Ada joins the second organization as herself.
+            let afile = std.path.join(root, "ada.join")
+            std.sys.Fs.write(afile, std.bytes.of_str("$olink\n$pw\n"))?
+            let ja = as(cli, ada, ["join", "--as-me", "--login", "ada", "--password-file", afile.clone()], "")?
+            check(mut failures, ok(ja) && as(cli, ada, ["whoami", "--json"], "")?.out.contains("second"), "15: mend join --as-me: $ja")
+            // 33, 34: a reset link and a disabled person, on Carol.
+            let carol_key = create_person_key(server_bin, db_url, "Carol")?
+            let pj_args: Vec<str> = ["operator", "people", "--json"]
+            for x in p { pj_args.push(x.clone()) }
+            let carol = found(json_of(as(cli, ada, pj_args, "")?.out), "name", "Carol", "id")
+            let or: Vec<str> = ["operator", "reset", carol.clone()]
+            for x in p { or.push(x.clone()) }
+            check(mut failures, ok(as(cli, ada, or, "")?), "33: mend operator reset")
+            let od: Vec<str> = ["operator", "disable", carol.clone()]
+            for x in p { od.push(x.clone()) }
+            let dis = as(cli, ada, od, "")?
+            check(mut failures, ok(dis) && !api_get(root, port, carol_key, "/auth/me")?.contains("\"name\":\"Carol\""), "34: mend operator disable: her key is refused: $dis")
+            // 19: leaving one's only organization is refused in words; with two it works.
+            let dan_file = std.path.join(root, "dan.join")
+            let di_args: Vec<str> = ["invite"]
+            for x in p { di_args.push(x.clone()) }
+            let dinv = link_in("${as(cli, ada, di_args, "")?.out}")
+            std.sys.Fs.write(dan_file, std.bytes.of_str("$dinv\ndan-pass-0123456789\n"))?
+            let dan = who(root, "dan", "")
+            let _ = as(cli, dan, ["join", "--name", "Dan", "--login", "dan", "--password-file", dan_file.clone()], "")?
+            let lv = as(cli, dan, ["leave"], "")?
+            check(mut failures, lv.code != 0 && lv.err.contains("only organization"), "19: mend leave from one's only organization is refused in words: $lv")
+            let lva = as(cli, ada, ["leave"], "")?
+            check(mut failures, ok(lva), "19: mend leave, with another organization to be in: $lva")
+            // 3: the browser's approval, done as a browser does: signed in on the page, then approved.
+            let bro = who(root, "browser", "")
+            let started = spawn_cli(cli, bro.env, ["login", at.clone(), "--browser"], "")?
+            let shown = try pump_until(mut started, 30_000, { _, err => err.contains("/approve") })
+            let acode = code_in(err_of(started).replace(at, ""), "")
+            let page = (try approve_as_browser(root, at, acode, "ada", pw)).ok() ?? ""
+            let lb = finish_cli(move started, 60_000)?
+            let bw2 = as(cli, bro, ["whoami"], "")?
+            check(mut failures, shown is .Ok(true) && page.starts_with("2") && ok(lb) && ok(bw2) && bw2.out.contains("Ada"), "3: mend login --browser: the page approves its code, and the key mend saved works: $page $lb $bw2")
+        }
+        let took = (now_ns() - t0) / 1_000_000_000
+        std.sys.Stdio.eprintln("show: the S rows ran in $took s")
+        let log = end_server(move srv, 15)?
+        check(mut failures, ran.is_some(), "ran without errors")
+        check(mut failures, !log.contains(ada_key), "the key never reached the server's log")
+        std.sys.Fs.remove_tree(root) ?? ()
+        store.drop_scratch(base, db)?
+        assert check_all(failures)
+    }
+}

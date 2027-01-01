@@ -98,6 +98,9 @@ test "cli rows N: each command that needs a turn, run as built" {
             check(mut failures, ansok, "49: mend answer takes the answer: $ansout$anserr")
             let done = wait_for_ms(120_000, { => !(std.sys.Fs.read_text("$bg.code") ?? "").is_empty() })
             check(mut failures, done && (std.sys.Fs.read_text("$bg.out") ?? "").contains("you chose blue"), "49: the agent had the answer: ${std.sys.Fs.read_text("$bg.out") ?? ""}")
+            // 53: a final save asked, and not waited for.
+            let (svok, svout, sverr) = at_run(at, "stop ${s.sid} --save --no-wait", "")?
+            check(mut failures, svok, "53: mend stop --save --no-wait returns at once with where the save is: $svout$sverr")
             // 48: the approvals. No stand-in agent asks before it acts, so --accept, --decline,
             // --accept-session and --cancel have nothing to answer: they are not run here.
             std.sys.Stdio.eprintln("show: 48: mend answer --accept|--accept-session|--decline|--cancel not run: no stand-in agent asks for an approval")

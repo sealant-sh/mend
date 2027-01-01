@@ -131,7 +131,7 @@ An operator's `--image` is theirs. One that is not here is asked of its registry
     words rather than fill the disk.
 - **The machine says how it stands,** in its status messages and on its row (`api.Machine`): a
   new `image` field of `preparing` (and what it is doing, with bytes so far), `ready` (the image's
-  digest) or `failed` (why, and when it tries again). `GET /machines` and `mend status` show it,
+  digest) or `failed` (why, and when it tries again). `GET /machines`, `mend nodes` and `mend server status` show it,
   and 4.2a does the page.
 - **A session started early waits, saying so, and the server holds it back** (1b, #2365). Each
   node says how its image stands (`nodeproto.Image`: `ready`, `preparing`, `failed` with why), and
@@ -142,7 +142,7 @@ An operator's `--image` is theirs. One that is not here is asked of its registry
   (`waiting_on` `machine` for both). It goes on by itself, at once, when one says ready. A
   session with another machine to go to goes there, and never waits on a failed one. A session
   already on a machine stays there whatever its image does: only a new workspace needs one.
-- **A failed preparation tries again,** further and further apart, and `mend status` says how to
+- **A failed preparation tries again,** further and further apart, and `mend nodes` says how to
   start it now.
 - **The install ends without waiting:** "Mend is ready at …. The workspace image is being
   prepared (about a minute); a session started before then waits for it." `--wait` waits, for
@@ -351,7 +351,7 @@ They are worth asking about again when either is true:
 
 1. **The image, prepared in the background (A).**
    - The node's preparer: once per machine, safe across a crash, bounded, with spans.
-   - The machine's `image` state in `api.Machine`, `GET /machines` and `mend status`.
+   - The machine's `image` state in `api.Machine`, `GET /machines`, `mend nodes` and `mend server status`.
    - `api.Waiting.ImagePreparing` and `ImageFailed`, and placement only on a ready machine.
    - `mend server start` no longer fails without the image.
    - CI: the tests above, but the upgrade.

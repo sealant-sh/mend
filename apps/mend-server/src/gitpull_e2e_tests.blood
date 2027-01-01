@@ -230,14 +230,20 @@ test "a pull request on GitHub from a landing: made once with the commit's words
                 // A landing after the ask moves the branch: not merged, and the words say how to look.
                 let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'again for a new one\n' >> landed.txt")?
                 let _ = sh_run("$at land $sid --as first </dev/null")?
-                let fresh = sh_run("$at pr $sid --title 'To be moved' </dev/null")?
+                let was = count_of(gh_pulls(f), "\"number\"")
+                let fresh = sh_run("$at pr $sid --title 'To be moved' --base main --no-wait </dev/null")?
+                // Asked and not waited for: the test waits, until GitHub has it and the server reads it open.
+                check(mut failures, wait_for_ms(120_000, { => count_of(gh_pulls(f), "\"number\"") > was }), "65: GitHub gets the one asked with --no-wait")
+                let asked_id = pull_id_numbered(port, r.key, sid, was + 1)
+                check(mut failures, pull_becomes(port, r.key, sid, asked_id, "open", 120_000) is .Some(_), "65: the server reads it open")
                 check(mut failures, fresh.status == (std.sys.Exit.Code { code: 0 }), "65: a new one is asked: ${fresh.stdout}${fresh.stderr}")
                 let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'moved on\n' >> landed.txt")?
                 let _ = sh_run("$at land $sid --as first </dev/null")?
-                let moved = sh_run("$at pr $sid --merge --method merge </dev/null")?
+                let newest = count_of(gh_pulls(f), "\"number\"")
+                let moved = sh_run("$at pr $sid --merge --method merge --pull '#$newest' </dev/null")?
                 check(mut failures, moved.status != (std.sys.Exit.Code { code: 0 }) && moved.stderr.contains("the branch moved since you looked") && moved.stderr.contains("See what is there now with mend pr ") && moved.stderr.contains(" --show, then merge again."), "67: mend pr --merge after the branch moved says how to look: ${moved.stdout}${moved.stderr}")
                 let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'landed with --pr\\n' >> landed.txt")?
-                let with_pr = sh_run("$at land $sid --as second --pr --title 'Landed with --pr' </dev/null")?
+                let with_pr = sh_run("$at land $sid --as second --pr --base main --title 'Landed with --pr' --body 'Landed by mend land --pr.' </dev/null")?
                 check(mut failures, with_pr.status == (std.sys.Exit.Code { code: 0 }) && gh_pulls(f).contains("\"title\": \"Landed with --pr\""), "64: mend land --pr lands and asks for one: ${with_pr.stdout}${with_pr.stderr}")
                 // The token from a file, never on a command line: other tests read every process's.
                 let token_file = rig_path(r, "forge-token")
