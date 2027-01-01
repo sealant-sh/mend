@@ -208,6 +208,8 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
         let node = try bg_node_with(r, port, node_log, [], hooks)
         let sid = ""
         let kept = ""
+        // When kept was last left detached, for what the node's sweep (20 s) has counted of it.
+        let kept_since: u64 = 0
         let ran = try {
             connect_test_login(port, r.key, test_agent())?
             let p = call(port, "POST", "/projects", r.key, "{\"name\":\"life\",\"repositories\":[${std.json.encode(repo)}]}")?
@@ -395,6 +397,7 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
                 tl_drop(x)
             }
             for t in opened { check(mut failures, tl_listed_until(port, r.key, sid, t, "detached", 30_000), "$t detaches") }
+            kept_since = now_ns()
             let fifth = call(port, "POST", "/sessions/$sid/terminals", r.key, r#"{"rows":24,"cols":80}"#)?
             check(mut failures, fifth.status == 409 && fifth.body.contains("\"too_many\""), "four detached terminals fill the session: ${fifth.status} ${fifth.body}")
             for t in opened {
@@ -411,8 +414,9 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
         // The built `mend shell`, as a person runs it, in the pty `script` gives it: typed in, then
         // its line dropped by the server starting again, come back to, typed in again, and left
         // with ~.. Its keys are files the test writes once the screen shows what they wait for. It
-        // starts here and is waited on after `kept` is left again, so its opening adds nothing to
-        // `kept`'s time detached, which the node's sweep ends at 20 s.
+        // starts here, and its notice is waited on before `kept` is attached to, so it names kept as
+        // detached (the only one then: the others are closed); kept's sweep clock starts again at
+        // that attach, and it is printed how long it had run.
         let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
         check(mut failures, !cli.is_empty(), "MEND_CLI_BIN names the built mend")
         let shd = rig_path(r, "shell")
@@ -426,7 +430,11 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
             let runner = "w() { until [ -e \"$shd/$$1\" ]; do sleep 0.2; done; cat \"$shd/$$1\"; }\n(w k1; w k2; w k3; sleep 5) | script -qfec \"$at shell $sid\" /dev/null > '$sh_out' 2>&1\necho $$? > '$shd/done'\n"
             std.sys.Fs.write(std.path.join(shd, "run.sh"), std.bytes.of_str(runner))?
             shell_bg = .Some(start_bg(["sh", std.path.join(shd, "run.sh")], [], std.path.join(shd, "log"))?)
+            // Its opening read the terminals while kept was detached for certain: before kept is
+            // attached to, so the notice must name it.
+            check(mut failures, tl_file_until(sh_out, "can read what you type", 60_000), "mend shell opens a terminal and says the agent can read what is typed: ${std.text.show(std.sys.Fs.read_text(sh_out) ?? "")}")
         }
+        std.sys.Stdio.eprintln("terminal: kept had been detached ${(now_ns() - kept_since) / 1_000_000} ms when it was attached to again on the node started again; the node's sweep ends it at 20000")
         // Attached to again on the node started again, then left again.
         let (kn, kn_why, knrx) = tl_attach(port, r.key, sid, kept, 24)?
         check(mut failures, kn != 0, "a detached terminal is attached to again after its node started again: $kn_why")
@@ -456,10 +464,9 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
         }
         if shell_bg is .Some(_) {
             let opened_at = now_ns()
-            check(mut failures, tl_file_until(sh_out, "can read what you type", 60_000), "mend shell opens a terminal and says the agent can read what is typed: ${std.text.show(std.sys.Fs.read_text(sh_out) ?? "")}")
             std.sys.Fs.write(std.path.join(shd, "k1"), std.bytes.of_str("printf '%s-%s\\n' one shell\r"))?
             check(mut failures, tl_file_until(sh_out, "one-shell", 30_000), "what is typed in mend shell runs in the workspace's shell")
-            std.sys.Stdio.eprintln("terminal: mend shell's opening and first key waited ${(now_ns() - opened_at) / 1_000_000} ms here, beyond what it took beside the attach to kept")
+            std.sys.Stdio.eprintln("terminal: mend shell's first key took ${(now_ns() - opened_at) / 1_000_000} ms to run")
         }
         // The server starts again: the node says what it holds, and the server keeps it.
         kill_bg(srv)

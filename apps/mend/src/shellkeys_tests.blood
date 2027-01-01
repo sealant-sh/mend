@@ -102,3 +102,29 @@ test "each end of a terminal is said in its own words, with an exit code" {
     assert close_words(1011, "the machine's connection for this terminal ended", "s1").2 && close_words(1005, "", "s1").2
     assert close_words(1008, "a reason", "s1").0 == "the server ended the terminal: a reason"
 }
+
+test "while answers are dropped, Enter, Ctrl+C, an arrow and a key typed inside an answer all reach the shell, however the reads split, and after live" {
+    // Enter and Ctrl+C beside answers, an arrow, and Enter typed into the middle of a cursor report,
+    // which is then no answer: it goes whole, the key with it.
+    let t = std.bytes.of_str("ls\r\u{1b}[12;40R\u{3}\u{1b}[B\u{1b}[?62;22c\u{1b}[12;\r40Rx").view_of().to_vec()
+    let want = "ls\r\u{3}\u{1b}[B\u{1b}[12;\r40Rx"
+    for split in 0u64..t.len() + 1 {
+        let a = Answers.new()
+        a.replay()
+        let out = a.feed(t[0..split], 1_000)
+        for b in a.feed(t[split..], 1_001) { out.push(b) }
+        assert std.text.from_utf8_lossy(out.view_of()) == want
+    }
+    // Within 200 ms of `live` the same holds; after it, nothing is dropped.
+    let b = Answers.new()
+    b.replay()
+    b.live(5_000)
+    assert std.text.from_utf8_lossy(b.feed(t.view_of(), 5_000 + ANSWERS_AFTER_MS - 1).view_of()) == want
+    assert b.feed(t.view_of(), 5_000 + ANSWERS_AFTER_MS) == t
+    // An Enter after a lone `ESC [` waits for the sequence's end, and goes when the window closes.
+    let c = Answers.new()
+    c.replay()
+    assert c.feed(std.bytes.of_str("\u{1b}[\r").view_of(), 1_000).is_empty()
+    c.live(1_100)
+    assert c.flush(1_100 + ANSWERS_AFTER_MS) == std.bytes.of_str("\u{1b}[\r").view_of().to_vec()
+}
