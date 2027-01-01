@@ -261,20 +261,38 @@ pub fn Conn.write_file<S: ?Discard + Stream>(mut c: Conn<S>, path: str, data: [u
     }
 }
 
+/// How a process's input went in: the calls made, and how often and for how long the guest said
+/// its input was full (`InputFull`) before it took a piece.
+@derive(Eq, Show)
+pub struct InputWaits {
+    pub calls: u64 = 0
+    pub full: u64 = 0
+    pub full_ns: u64 = 0
+}
+
 /// Input for a running process, waiting while earlier input is still unwritten.
 pub fn Conn.write_input<S: ?Discard + Stream>(mut c: Conn<S>, name: str, data: [u8]) needs { std.sys.Clock } fails { Error } {
+    let waits = InputWaits {}
+    c.write_input_counted(name, data, mut waits)?
+}
+
+/// `write_input`, counting into `waits` the calls made and the waits for room.
+pub fn Conn.write_input_counted<S: ?Discard + Stream>(mut c: Conn<S>, name: str, data: [u8], mut waits: InputWaits) needs { std.sys.Clock } fails { Error } {
     let at: u64 = 0
     let full_since: Option<u64> = .None
     while at < data.len() {
         let end = std.num.min(at + guestproto.MAX_FILE, data.len())
         let piece = std.bytes.Bytes.with_capacity(end - at)
         piece.push_bytes(data[at..end])
+        waits.calls += 1
         match c.call(.Write { name: name.clone(), data: piece.into_vec() })? {
             .Done => {
                 at = end
                 full_since = .None
             },
             .Failed { error: .InputFull } => {
+                waits.full += 1
+                let w0 = std.sys.Clock.now()
                 let since = full_since ?? ms_now()
                 full_since = .Some(since)
                 if ms_now() > since + CALL_MS { fail Error.Timeout { what: "room in $name's input" } }
@@ -285,6 +303,7 @@ pub fn Conn.write_input<S: ?Discard + Stream>(mut c: Conn<S>, name: str, data: [
                     .Some(.Reply { .. }) | .None => {},
                     .Some(other) => keep(mut c, move other),
                 }
+                waits.full_ns += std.sys.Clock.now() - w0
             },
             .Failed { error } => fail Error.Refused { error },
             other => fail Error.Unexpected { reply: std.text.show(other) },

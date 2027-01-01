@@ -57,6 +57,7 @@ pub fn words() -> Vec<str> {
         "start.agent",
         "start.clone",
         "start.clone.bundle",
+        "start.clone.pieces",
         "start.clone.git",
         "start.guest",
         "start.image",
