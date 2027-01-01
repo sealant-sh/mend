@@ -1,0 +1,191 @@
+namespace mend.server
+
+// A node under its server's switch of error reports (docs/blood-error-reporting.md, "Its nodes"):
+// the rig's server and node, each with a Sentry of its own on one TLS stand-in (told apart by their
+// keys), and the node saying a test's error every 300 ms (`MEND_NODE_TEST_ERROR_MS`). The node
+// sends nothing until its server says so, sends at once when it does, stops at once at an off,
+// stops when it is cut off from its server, is told again when it is back, and still sends what it
+// holds as it stops in order. A node whose owner said no (`--no-error-reports`) sends nothing to
+// its own Sentry, and is listed on the operator's page as sending nothing. It kills the
+// server and the node it started, so CI runs it.
+
+priv const RN_SERVER_KEY: str = "serverkey0001"
+priv const RN_NODE_KEY: str = "nodekey00001"
+priv const RN_PASSWORD: str = "ada's long password"
+
+/// How many of the node's records in `log` say `what`.
+priv fn rn_said(log: str, what: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for l in (std.sys.Fs.read_text(log) ?? "").lines() { if l.contains(what) { n += 1 } }
+    n
+}
+
+/// Waits up to `ms` for `log` to say `what` `n` times.
+priv fn rn_wait_said(log: str, what: str, n: u64, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if rn_said(log, what) >= n { return true }
+        if now_ns() > deadline { return false }
+        sleep_ms(100)
+    }
+}
+
+/// How many envelopes the stand-in in `dir` read with the node's key.
+priv fn rn_node_envelopes(dir: str) -> u64 needs { std.sys.Process } { re_envelopes(dir, RN_NODE_KEY).1 }
+
+/// Waits up to `ms` for the node's envelopes to pass `n`; how many there are.
+priv fn rn_wait_node(dir: str, n: u64, ms: u64) -> u64 needs { std.sys.Process, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let got = rn_node_envelopes(dir)
+        if got > n || now_ns() > deadline { return got }
+        sleep_ms(100)
+    }
+}
+
+/// Watches `ms` for the node's envelopes to stay at what they are; what they are at the end.
+priv fn rn_quiet(dir: str, ms: u64) -> u64 needs { std.sys.Process, std.sys.Clock } {
+    // wait: nothing arriving is what is checked; the node says an error every 300 ms and its export
+    // sends each batch within a second, so a report let through in this time would be read
+    let deadline = now_ns() + ms * 1_000_000
+    while now_ns() < deadline { sleep_ms(100) }
+    rn_node_envelopes(dir)
+}
+
+/// Sets Ada's password and signs her in: her cookie, "" when refused.
+priv fn rn_sign_in(r: Rig, port: u16) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let file = rig_path(r, "ada.key")
+    if !(std.sys.Fs.exists(file) ?? false) {
+        std.sys.Fs.write(file, std.bytes.of_str("${r.key}\n"))?
+        // Each file and the URL as an argument of its own, never quoted into a shell line: the
+        // password has an apostrophe, and the URL may hold anything.
+        let pw = rig_path(r, "ada.password")
+        std.sys.Fs.write(pw, std.bytes.of_str("$RN_PASSWORD\n"))?
+        let set = std.sys.command("sh")
+        set.args = ["-c", "chmod 600 \"$$1\" \"$$3\" && exec \"$$0\" set-password --key-file \"$$1\" --login ada --database-url \"$$2\" < \"$$3\"", r.kit.server.clone(), file.clone(), r.db_url.clone(), pw.clone()]
+        let out = std.sys.Process.run_status(set)?
+        if out.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "mend-server set-password ended ${std.text.show(out.status)}: ${out.stdout.trim()} ${out.stderr.trim()}" } }
+    }
+    sign_in_as(port, "http://127.0.0.1:$port", "ada", RN_PASSWORD)?
+}
+
+@tag("db")
+@timeout(ms: 900_000)
+test "a node sends error reports only as its server says: nothing until told, at once on, at once off, nothing while cut off, told again when back, still sends as it stops, and one whose owner says no sends nothing and is listed" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a node sends error reports only as its server says: nothing until told, at once on, at once off, nothing while cut off, told again when back, still sends as it stops, and one whose owner says no sends nothing and is listed"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        // One stand-in Sentry over TLS, for the server's DSN and the node's.
+        let sentry = rig_path(r, "sentry")
+        std.sys.Fs.make_dir_all(sentry)?
+        let made: Result<(str, str), ossl.Error> = try {
+            let (cert, key) = ossl.make_ca("reports-nodes-test-ca")?
+            std.sys.write_text(rig_path(r, "ca.pem"), cert) ?? ()
+            let ca = ossl.Ca.load(std.bytes.of_str(cert), std.bytes.of_str(key))?
+            let issued = ca.issue("localhost", 7)?
+            ca.free()
+            issued
+        }
+        let (cert, ckey) = match made { .Ok(x) => x, .Err(_) => ("", "") }
+        std.sys.write_text(std.path.join(sentry, "cert.pem"), cert) ?? ()
+        std.sys.write_text(std.path.join(sentry, "key.pem"), ckey) ?? ()
+        let (sentry_pid, sentry_port) = tr_collector(sentry)
+        check(mut failures, sentry_port > 0, "the stand-in Sentry started")
+        let dsn_file = rig_path(r, "sentry.dsn")
+        std.sys.write_text(dsn_file, "https://$RN_SERVER_KEY@localhost:$sentry_port/42\n") ?? ()
+        let _ = tr_sh("chmod 600 '$dsn_file'")
+        let ca_env = "MEND_SENTRY_CA_FILE=${rig_path(r, "ca.pem")}"
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let bare_log = rig_path(r, "bare-node.log")
+        let server_argv: Vec<str> = [r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--sentry-dsn-file", dsn_file.clone()]
+        let srv = start_bg(server_argv, [ca_env.clone()], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node_env: Vec<str> = [ca_env.clone(), "SENTRY_DSN=https://$RN_NODE_KEY@localhost:$sentry_port/43", "MEND_NODE_TEST_ERROR_MS=300"]
+        let node = try bg_node_with(r, port, node_log, [], node_env)
+        check(mut failures, node is .Ok(_), "the node started")
+        let srv2: Option<Bg> = .None
+        let bare: Option<Bg> = .None
+        let ran = try {
+            check(mut failures, rn_wait_said(node_log, "connected to", 1, 60_000), "the node connected")
+            let cookie = rn_sign_in(r, port)?
+            check(mut failures, !cookie.is_empty(), "Ada signs in")
+            // Off, as it starts: told off, the node sends nothing, and it has a Sentry of its own.
+            let (r0, v0) = re_view(port, cookie)?
+            check(mut failures, v0.map({ move v => v.to == "off" && v.found == "own" && v.nodes_without.is_empty() }) ?? false, "off, with no node listed: ${r0.body}")
+            check(mut failures, rn_quiet(sentry, 3_000) == 0, "off, the node sent nothing")
+            // On: the node is told, and its errors reach its own Sentry with its own key.
+            let on = re_set(port, cookie, true, "own", 0)?
+            check(mut failures, on.status == 200, "on: ${on.status} ${on.body}")
+            check(mut failures, rn_wait_said(node_log, "error reports are on, to own", 1, 30_000), "the node was told on")
+            let got = rn_wait_node(sentry, 0, 30_000)
+            check(mut failures, got >= 1, "on, the node's error reached its Sentry: $got envelopes")
+            // Off: told at once, and nothing more leaves it.
+            let off = re_set(port, cookie, false, "", 1)?
+            check(mut failures, off.status == 200, "off: ${off.status} ${off.body}")
+            check(mut failures, rn_wait_said(node_log, "error reports are off", 1, 30_000), "the node was told off")
+            let after_off = rn_node_envelopes(sentry)
+            check(mut failures, rn_quiet(sentry, 4_000) == after_off, "off, the node sent nothing more")
+            // On again, then the server killed: the node, cut off, stops.
+            let again = re_set(port, cookie, true, "own", 2)?
+            check(mut failures, again.status == 200, "on again: ${again.status} ${again.body}")
+            check(mut failures, rn_wait_said(node_log, "error reports are on, to own", 2, 30_000), "the node was told on again")
+            kill_bg(srv)
+            check(mut failures, rn_wait_said(node_log, "its channel is gone", 1, 60_000), "cut off, the node said its reports are off")
+            let cut = rn_node_envelopes(sentry)
+            check(mut failures, rn_quiet(sentry, 4_000) == cut, "cut off, the node sent nothing")
+            // Back: told again on its hello, and its errors go again (the same error is folded into
+            // one report a minute, so this waits past the minute).
+            srv2 = .Some(start_bg(server_argv, [ca_env.clone()], server_log)?)
+            check(mut failures, wait_listening(server_log, port, 2, 60_000), "the server listens again")
+            check(mut failures, rn_wait_said(node_log, "error reports are on, to own", 3, 120_000), "back, the node was told on its hello")
+            let back = rn_wait_node(sentry, cut, 120_000)
+            check(mut failures, back > cut, "back, the node's errors reach its Sentry again: $back envelopes, $cut before")
+            // Stopped in order while on: what it holds under the yes is still sent as it ends.
+            let held = rn_node_envelopes(sentry)
+            if node is .Ok(n) {
+                let sent = signal_bg(n, 15)
+                check(mut failures, sent.is_empty(), "the node was told to stop: $sent")
+            }
+            let ended = rn_wait_node(sentry, held, 60_000)
+            check(mut failures, ended > held, "stopped while on, the node still sent what it held: $ended envelopes, $held before")
+            if node is .Ok(n) { kill_bg(n) }
+            // In its place, a node whose owner said no: it has a Sentry of its own, and sends
+            // nothing to it, whatever the server says, and it is listed as sending nothing.
+            let before_no = rn_node_envelopes(sentry)
+            bare = .Some(bg_node_with(r, port, bare_log, ["--no-error-reports"], node_env.clone())?)
+            check(mut failures, rn_wait_said(bare_log, "connected to", 1, 120_000), "the node that says no connected")
+            check(mut failures, rn_said(bare_log, "sends no error reports, whatever its server says") >= 1, "the node said it sends none")
+            let cookie2 = rn_sign_in(r, port)?
+            let listed = loop (i: u64 = 0) {
+                let (_, v) = re_view(port, cookie2)?
+                let names = v.map({ move x => x.nodes_without }) ?? []
+                if names == ["test"] || i > 300 { break names }
+                sleep_ms(100)
+                continue(i + 1)
+            }
+            check(mut failures, listed == ["test"], "the node that says no is listed: ${std.text.show(listed)}")
+            check(mut failures, rn_said(bare_log, "error reports are on") == 0, "the node that says no never said its reports are on")
+            check(mut failures, rn_quiet(sentry, 4_000) == before_no, "the node that says no sent nothing to its own Sentry")
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        // Nothing of the node's DSN is in what it or the server said.
+        let said = "${std.sys.Fs.read_text(node_log) ?? ""}${std.sys.Fs.read_text(bare_log) ?? ""}${std.sys.Fs.read_text(server_log) ?? ""}"
+        check(mut failures, !said.contains(RN_NODE_KEY) && !said.contains(RN_SERVER_KEY), "no DSN's key is in what the server or the node said")
+        if bare is .Some(b) { kill_bg(b) }
+        if node is .Ok(n) { kill_bg(n) }
+        if srv2 is .Some(s) { kill_bg(s) }
+        let _ = testkill.kill(std.num.parse_u64(sentry_pid) ?? 0, testkill.Its { programs: ["python3"], dir: r.dir.clone() }, 9)
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("the node said of its reports:\n${tr_sh("grep -i 'report\\|sentry\\|channel\\|connected' '$node_log' | tail -40")}\nthe server said:\n${tr_sh("grep -i 'report\\|node\\|warn\\|error' '$server_log' | tail -40")}")
+        }
+        end_rig(r)
+        assert report(failures)
+    }
+}

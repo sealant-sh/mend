@@ -1,0 +1,35 @@
+namespace node
+
+// A node blocks SIGTERM and SIGINT before its first thread (`stop_on_signal`), and the mask passes
+// through fork and exec. What it starts (proxies, keepers, relays, git, a monitor's tools) must
+// still answer SIGTERM: each child is read in its own /proc/self/status while the signals are
+// watched, whichever way std starts it.
+
+priv fn blocked_in_child(how: str) -> str needs { std.sys.Process } {
+    let c = std.sys.command("grep")
+    c.args = ["SigBlk", "/proc/self/status"]
+    if how == "run" { return (std.sys.Process.run_status(c) ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }).stdout.trim() }
+    let detached = how == "detached"
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: detached, reset_sigpipe: true, detached }) ?? return "did not start"
+    (child.close() ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }).stdout.trim()
+}
+
+priv fn blocked_here() -> str needs { std.sys.Fs } {
+    for l in (std.sys.Fs.read_text("/proc/thread-self/status") ?? "").lines() { if l.starts_with("SigBlk") { return l.clone() } }
+    "unread"
+}
+
+test "a child started while SIGTERM and SIGINT are watched blocks no signal, whichever way it starts" {
+    provide { std.sys.Host } {
+        let watching = std.sys.Signals.open([.Term, .Int])?
+        let here = blocked_here()
+        let run = blocked_in_child("run")
+        let io = blocked_in_child("io")
+        let detached = blocked_in_child("detached")
+        watching.close() ?? ()
+        // Watched, this thread blocks SIGINT (2) and SIGTERM (15): the bits 0x2 and 0x4000.
+        assert here.ends_with("0000000000004002")
+        // Each child blocks nothing.
+        for got in [run, io, detached] { assert got.starts_with("SigBlk:") && got.ends_with("0000000000000000") }
+    }
+}

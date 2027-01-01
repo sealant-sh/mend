@@ -112,6 +112,10 @@ priv struct Link {
     env_version: Map<str, u64> = Map.new()
     /// The answers given on this channel, by session and request.
     answers: Set<str> = Set.new()
+    /// Where its node can send error reports, as its hello said (`off`, `makers`, `own`), and the
+    /// generation of where they go (`Hub.reports`) it was last told.
+    sentry: str = "off"
+    reports_gen: u64 = 0
 }
 
 priv fn new_link(raw: i32, node: str, addr: str, now: u64) -> Link {
@@ -307,7 +311,7 @@ priv fn recover(mut e: Engine) -> u64 needs { sql.Db, Hub } fails { sql.Error } 
 
 /// A node said hello on channel `i`: welcome it, tell it what the server has of each of its logs,
 /// that a session it had runs elsewhere now, and give or ask about every turn of it again.
-priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, program: str, platform: str, slots: u64) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
+priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, program: str, platform: str, slots: u64, sentry: str) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
     let node = e.links[i].node.clone()
     // The name this server knows it by, not the one it gave.
     let name = match e.machines.get_view(node) { .Some(m) => m.name.clone(), .None => said.clone() }
@@ -327,9 +331,12 @@ priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, p
     e.links[i].hello = true
     e.links[i].name = name.clone()
     e.links[i].said = said.clone()
+    e.links[i].sentry = sentry.clone()
     e.seen.insert(node.clone(), now_ms())
     std.Log.log(.Info, "server.engine", "node $name ($node) connected", [.Str(telemetry.NODE_ID, node)])
     tell(mut e, i, .Welcome { version: nodeproto.VERSION, server: VERSION, name: name.clone() })
+    // Where its error reports go, at once: a node is off until it is told.
+    tell_reports(mut e, i, Hub.reports())
     let ids: Vec<str> = []
     for m in marks { ids.push(m.session.clone()) }
     // What the node's workspaces hold of logins, from before this channel: the sweep withdraws,
@@ -528,9 +535,9 @@ priv fn on_know(mut e: Engine, i: u64, turn: str, known: bool) needs { sql.Db, H
 priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error, Broke } {
     if m.problem() is .Some(why) { fail Broke { why: "a message with a bad $why" } }
     match m {
-        .Hello { node, sessions, program, platform, slots, .. } => {
+        .Hello { node, sessions, program, platform, slots, sentry, .. } => {
             if e.links[i].hello { fail Broke { why: "a second hello" } }
-            on_hello(mut e, i, node, sessions, program, platform, slots)?
+            on_hello(mut e, i, node, sessions, program, platform, slots, sentry)?
         },
         .Room { memory_mib, disk_mib } => {
             if !e.links[i].hello { fail Broke { why: "its room before its hello" } }
@@ -1012,6 +1019,39 @@ priv fn accept(mut e: Engine) needs { Hub, std.sys.Net, std.sys.Clock } {
     }
 }
 
+/// Tells channel `i` where its node's error reports go now (`r.to`), and notes that it was told.
+priv fn tell_reports(mut e: Engine, i: u64, r: Reports) needs { std.Log, std.sys.Clock } {
+    tell(mut e, i, .Reports { to: r.to.name() })
+    e.links[i].reports_gen = r.gen
+}
+
+/// Tells each node whose channel was not told the latest change of where error reports go.
+priv fn spread_reports(mut e: Engine, r: Reports) needs { std.Log, std.sys.Clock } {
+    for i in 0..e.links.len() {
+        if e.links[i].hello && !e.links[i].replaced && e.links[i].reports_gen != r.gen { tell_reports(mut e, i, r) }
+    }
+}
+
+/// The names of the connected nodes that would send nothing where the server found reports may
+/// go (`found`): under the operator's own Sentry, each with none of its own; under the makers',
+/// each with neither its own nor the built-in one.
+pub fn nodes_without(found: telemetry.export.ReportsTo, links: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    if found is .Off { return out }
+    for (name, sentry) in links {
+        let can = telemetry.export.ReportsTo.parse(sentry) ?? .Off
+        if telemetry.export.ReportsTo.for_node(found, can) is .Off && !out.contains(name) { out.push(name.clone()) }
+    }
+    out.sort()
+    out
+}
+
+priv fn linked_sentries(e: Engine) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for l in e.links { if l.hello && !l.replaced { out.push((l.name.clone(), l.sentry.clone())) } }
+    out
+}
+
 /// The ids of the nodes connected that said hello.
 priv fn linked_ids(e: Engine) -> Vec<str> {
     let ids: Vec<str> = []
@@ -1056,6 +1096,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
     // The nodes `/health` says are connected.
     let shown: str = ""
     let shown_ids: Vec<str> = []
+    let shown_without: Vec<str> = []
     loop {
         let connected = shown_nodes(e)
         let ids_now = linked_ids(e)
@@ -1064,6 +1105,15 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
             Hub.set_links(ids_now.clone())
             shown = connected
             shown_ids = ids_now
+        }
+        // Each change of where error reports go reaches every node at once, and the operator's
+        // page lists the nodes that would send nothing.
+        let reports = Hub.reports()
+        spread_reports(mut e, reports)
+        let without = nodes_without(reports.found, linked_sentries(e))
+        if without != shown_without {
+            Hub.set_nodes_without(without.clone())
+            shown_without = without
         }
         if handle.is_stopping() || handle.is_done() {
             Hub.set_lease(false)

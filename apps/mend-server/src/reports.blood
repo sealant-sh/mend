@@ -71,6 +71,7 @@ priv fn operator_view(r: Reports, s: store.ErrorReporting) -> api.OperatorReport
         to: r.to.name(), agreed: s.agreed.clone(), found: r.found.name(), why_off: r.why_off.clone(), host: r.host.clone(),
         changed_by: s.changed_by.clone(), changed_secs: s.changed_secs, revision: s.revision,
         sent: c.sent_errors, failed: c.failed_errors, withheld: c.withheld_errors, last_failure: Hub.export_last_failure(),
+        nodes_without: Hub.nodes_without(),
     }
 }
 

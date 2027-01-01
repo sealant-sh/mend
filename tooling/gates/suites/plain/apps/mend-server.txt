@@ -17,6 +17,7 @@ mend.server.a landing's name is a short lowercase one
 mend.server.a list of a change past its bound is refused in words, never shown as a change with no files
 mend.server.a manifest that names a path outside the build, or no index.html, is refused
 mend.server.a move is said with its new address, and once in a turn however often its address changes
+mend.server.a node sends where its server says only as it can, and the operator's page lists the nodes that would send nothing
 mend.server.a part of an export's bundle is written only whole, within the bound, and with room left on the disk
 mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
 mend.server.a policy's hosts are checked as the proxy checks them, and kept normalized

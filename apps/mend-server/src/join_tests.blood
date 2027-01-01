@@ -496,6 +496,24 @@ test "the server, the node or both killed at random moments of a turn: every rep
             check(mut failures, after_outcome == "completed" && after_text == reply_to("after", words), "the next prompt completed: $after_outcome")
             check(mut failures, starts_of(sent_to_codex(r, sid), "held") == 1, "the held prompt was never sent again")
             check(mut failures, codex_starts(r, sid) == started + 1, "Codex was started again once, after the write that cannot be known: ${codex_starts(r, sid)}")
+            // A round that stops the node with SIGTERM in the middle of a turn, as `systemctl
+            // restart` does: the node sends what its export holds and ends as a kill ends it. The
+            // turn goes on in its workspace, and completes once a node is back, with the same Codex.
+            let termed = prompt(port, r.key, sid, "termed", mut failures)?
+            let t_deadline = now_ns() + 120_000_000_000
+            while now_ns() < t_deadline && starts_of(sent_to_codex(r, sid), "termed") == 0 { sleep_ms(50) }
+            check(mut failures, starts_of(sent_to_codex(r, sid), "termed") == 1, "Codex has the prompt the node is stopped under")
+            let termed_sent = signal_bg(node, 15)
+            check(mut failures, termed_sent.is_empty(), "the node was sent SIGTERM: $termed_sent")
+            // It ends by itself within its flush (2 s at most); kill_bg then finds it gone.
+            let _ = try sh_run("i=0; while kill -0 ${node.pid} 2>/dev/null && [ $$i -lt 100 ]; do i=$$((i + 1)); sleep 0.05; done")
+            kill_bg(node)
+            node = bg_node(r, port, node_log)?
+            let st = read_until_settled(port, r.key, sid, termed, 180_000)?
+            let (termed_text, termed_outcome) = turn_text(st.view_of(), termed)
+            check(mut failures, termed_outcome == "completed" && termed_text == reply_to("termed", words), "the turn the node was stopped in went on and completed: $termed_outcome")
+            check(mut failures, starts_of(sent_to_codex(r, sid), "termed") == 1, "the prompt the node was stopped under reached Codex once")
+            check(mut failures, codex_starts(r, sid) == started + 1, "no Codex was started again for it: ${codex_starts(r, sid)}")
             kill_bg(node)
             kill_bg(srv)
         }

@@ -113,6 +113,7 @@ pub fn cmd_pair(root: str, url: str, name: str, again: bool) -> u8 needs { std.s
                     std.sys.Fs.rename(pending, token_path(root)) catch { e => fail io("keep the token in", e) }
                     write_secret(paired_file(root), std.json.encode(Paired { server: srv.origin.clone(), ca_file: srv.ca_file.clone(), name: me.clone() }))?
                     out("Paired: this machine is paired with ${srv.origin}. Its token is in ${token_path(root)}, which only you can read.")
+                    out("It sends its error reports where that server's operator says; to say no for this machine, run it with --no-error-reports (mend-node install -- --no-error-reports).")
                     out("Run it with `mend node install` (a service of your own that starts again after a reboot), or `mend-node serve`.")
                     return 0
                 },
@@ -163,6 +164,9 @@ pub fn unit_text(program: str, args: Vec<str>, env: Vec<str>) -> str {
     lines.push("ExecStart=${systemd_quote(program)} ${std.text.join(quoted, " ")}")
     // Stopped, its workspaces keep running and keep their work; it comes back and takes them up.
     lines.push("KillMode=process")
+    // A node told to stop sends what its export holds, then ends with the code a shell gives a
+    // process SIGTERM (or SIGINT) ended: a clean stop, not a failure.
+    lines.push("SuccessExitStatus=143 130")
     lines.push("Restart=always")
     lines.push("RestartSec=5")
     lines.push("")
@@ -239,8 +243,17 @@ pub fn cmd_install(unit: str, serve_args: Vec<str>) -> u8 needs { std.sys.Env, s
     let ctl = systemctl()
     let (reloaded, why) = run_tool(ctl, ["--user", "daemon-reload"])
     if !reloaded { fail broke("systemctl --user daemon-reload failed: $why. Is there a user systemd here (a login session, or lingering)?") }
-    let (enabled, why2) = run_tool(ctl, ["--user", "enable", "--now", "$unit.service"])
-    if !enabled { fail broke("systemctl --user enable --now $unit.service failed: $why2") }
+    let (enabled, why2) = run_tool(ctl, ["--user", "enable", "$unit.service"])
+    if !enabled { fail broke("systemctl --user enable $unit.service failed: $why2") }
+    // Restarted, not only started: run again on a machine already installed, with other flags
+    // (`-- --no-error-reports`), the service runs with them at once, not after the next reboot.
+    // A turn running then carries on: the unit's `KillMode=process` ends only this program, its
+    // workspaces, their agents and proxies keep running, and the node that starts again takes each
+    // agent's output up where it was (drive.blood). Only a turn whose prompt was being written to
+    // its agent at that moment ends interrupted, as its delivery cannot be known, and is never
+    // sent twice: the crash suite's "killed at random moments" holds both, at a kill.
+    let (started, why3) = run_tool(ctl, ["--user", "restart", "$unit.service"])
+    if !started { fail broke("systemctl --user restart $unit.service failed: $why3") }
     out("installed $path and started it: see it with `systemctl --user status $unit` and `journalctl --user -u $unit`")
     out(linger_words(lingering()))
     0

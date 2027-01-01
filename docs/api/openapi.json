@@ -13414,6 +13414,13 @@
           "last_failure": {
             "type": "string",
             "default": ""
+          },
+          "nodes_without": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of the connected machines that send nothing where reports may go: those whose\nowner said no for them, and under the operator's own Sentry those with none of their own."
           }
         },
         "required": [

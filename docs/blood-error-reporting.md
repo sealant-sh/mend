@@ -122,10 +122,6 @@ request's `X-Sentry-Auth`: `mend-telemetry/0.1`). The page says so beside the sw
 
 ## Its nodes
 
-**Not yet so.** Until step 3 is in, a node does not follow the switch: one started with its own
-`SENTRY_DSN` sends its errors there whatever the switch says, and off does not stop it. It never
-sends to the built-in destination. Step 3 removes this paragraph.
-
 A node sends its own errors with its own DSN today. Under the switch, a node sends only while its
 server says so, and to the destination the server's yes was for:
 
@@ -136,11 +132,22 @@ server says so, and to the destination the server's yes was for:
 - **`own`:** the node uses its own DSN. A node without one sends nothing, and never the built-in one.
   The operator's page lists those nodes by name: "these machines have no Sentry of their own named,
   and send nothing".
+  A node's hello says where it can send (`Hello.sentry`: `own`, `makers` or `off`), never a DSN,
+  and the server lists the connected nodes that send nothing where reports may go
+  (`nodes_without`): those whose owner said no, and those with no Sentry for where they go.
 - The makers' rule for what a report holds is the node's too: with `makers`, its reports carry no
   ids, port or pid.
+- **Whoever runs a machine can say no for it.** A node is often a member's own laptop: under
+  `makers`, the operator's yes would have it send to Mend's makers, who then see its network
+  address. `mend-node serve --no-error-reports` (through `mend node install -- --no-error-reports`)
+  says `off` in its hello and sends nothing, whatever its server says. It can only ever say no.
+  The help a person reads when they pair or install a machine says so.
 - A node starts off, and stays off until told. A node of an older protocol is told nothing and
   sends nothing: its own DSN is not honoured without its server's word.
-- **A node cut off from its server stops sending** until its server tells it again. Its errors
+- **A node cut off from its server stops sending** until its server tells it again. A channel
+  that closes is noticed at once; one whose network just goes quiet, once the node has heard
+  nothing for `nodeproto.QUIET_MS` (15 s; the server beats every 3 s). A node that is ending keeps
+  the state it has, so what it was allowed to send is still sent. Its errors
   meanwhile are counted withheld. That loses the reports of the cut itself, and it means "off" is
   never missed by a node that was away when it was said.
 - The server never sends a node a DSN.

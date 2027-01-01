@@ -6,7 +6,7 @@ const USAGE: str = """
 usage: mend-node [--runtime docker|vm] COMMAND ...
        mend-node run --image IMAGE --repo URL|PATH [--name NAME] [--user USER] -- COMMAND...
        mend-node pair https://SERVER [--name NAME] [--again]
-       mend-node serve [--server URL --token-file FILE] [--image IMAGE] [--user USER] [--max-sessions N] [--replay-agents]
+       mend-node serve [--server URL --token-file FILE] [--image IMAGE] [--user USER] [--max-sessions N] [--replay-agents] [--no-error-reports]
        mend-node rotate-token
        mend-node install [--unit NAME] [-- SERVE FLAGS]
        mend-node uninstall [--unit NAME]
@@ -41,6 +41,10 @@ among it. --max-sessions is how many sessions run at once (32); others wait in l
 $$MEND_NODE_CODEX and $$MEND_NODE_CLAUDE name the agents' programs in the workspace (`codex
 app-server`, `claude`). --replay-agents runs replay agents in their place, which are not real
 agents: they reach no provider and need no login.
+A machine sends its error reports where its server's operator says: to a Sentry named here
+($$SENTRY_DSN), or under their yes for it to the people who make Mend, who then see this machine's
+network address. --no-error-reports says no for this machine, whatever its server says (install
+passes it on: mend-node install -- --no-error-reports).
 
 """
 
@@ -178,7 +182,7 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str], q: telemetry.export.Queu
                 cmd_run(ctx, w, p.words)?
             },
             "serve" => {
-                let p = parse(rest, ["--server", "--token-file", "--image", "--user", "--max-sessions", "--access", "--allow"], ["--replay-agents"])
+                let p = parse(rest, ["--server", "--token-file", "--image", "--user", "--max-sessions", "--access", "--allow"], ["--replay-agents", "--no-error-reports"])
                 // A paired machine knows its server and where its token is.
                 let paired = load_paired(ctx.root)
                 let server = flag(p, "--server", match paired { .Some(x) => x.server.clone(), .None => "" })
@@ -193,7 +197,7 @@ priv fn on_runtime(ctx: Ctx, command: str, rest: [str], q: telemetry.export.Queu
                 if !flag(p, "--access", "").is_empty() || !flag(p, "--allow", "").is_empty() {
                     fail broke("--access and --allow are for mend-node run: a served workspace may reach what its project's network policy says, which an owner sets with mend project network")
                 }
-                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), codex: app_server(), claude: claude_program(), replay: p.switches.contains("--replay-agents"), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, restore_wait_ms: restore_wait_ms(), take_wait_file: std.sys.Env.var("MEND_NODE_TEST_TAKE_WAIT_FILE") ?? "", end_in_start: std.sys.Env.var("MEND_NODE_TEST_END_IN_START") ?? "", prepare_hold_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_PREPARE_HOLD_MS") ?? "") ?? 0, image_grace_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_IMAGE_GRACE_MS") ?? "") ?? IMAGE_GRACE_MS, keep_every_ms: if (std.sys.Env.var("MEND_NODE_TEST_IMAGE_GRACE_MS") ?? "").is_empty() { KEEP_EVERY_MS } else { 2_000 }, start: random_hex(8)? }
+                let cfg = Serve { ctx: ctx.clone(), image, user: flag(p, "--user", "agent"), codex: app_server(), claude: claude_program(), replay: p.switches.contains("--replay-agents"), hold_turn_write_ms: hold, idle_ms: idle, max_sessions: max, restore_wait_ms: restore_wait_ms(), take_wait_file: std.sys.Env.var("MEND_NODE_TEST_TAKE_WAIT_FILE") ?? "", end_in_start: std.sys.Env.var("MEND_NODE_TEST_END_IN_START") ?? "", prepare_hold_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_PREPARE_HOLD_MS") ?? "") ?? 0, image_grace_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_IMAGE_GRACE_MS") ?? "") ?? IMAGE_GRACE_MS, keep_every_ms: if (std.sys.Env.var("MEND_NODE_TEST_IMAGE_GRACE_MS") ?? "").is_empty() { KEEP_EVERY_MS } else { 2_000 }, start: random_hex(8)?, test_error_ms: std.num.parse_u64(std.sys.Env.var("MEND_NODE_TEST_ERROR_MS") ?? "") ?? 0, no_reports: p.switches.contains("--no-error-reports") }
                 cmd_serve(cfg, server, token, q, level)?
             },
             "diff" => if rest.len() == 1 { cmd_diff(ctx, rest[0])? } else { usage() },
@@ -248,7 +252,7 @@ priv fn machine_command(command: str, rest: Vec<str>) -> u8 needs { std.sys.Env,
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Signals } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--version" {
         let _ = try std.sys.Stdio.write_out(std.bytes.of_str("mend-node $VERSION\n").view_of())
@@ -277,23 +281,46 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
     c.codes = words()
     c.codes.append_move(ending_words())
     let q = telemetry.export.Queue.of(c)
-    // Until its server says where reports go (docs/blood-error-reporting.md, "Its nodes"), a node
-    // sends them to a Sentry its own operator named, as before, and never to Mend's makers.
-    if c.sentry.is_some() { q.set_reports(.Own) }
+    // Error reports are off until its server says where they go (`ToNode.Reports`,
+    // docs/blood-error-reporting.md, "Its nodes"), and off again whenever its channel is gone.
     // A layer that calls C is provided here, in `main`, and nowhere else. Standard output and
     // error wait for room when a parent left them non-blocking (`stdwrite.Waiting`).
     let code = provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys, stdwrite.Sys, stdwrite.Waiting } {
         if command == "serve" {
             provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()) } {
+                // SIGTERM and SIGINT are blocked before the first thread starts, so they reach the
+                // stopper below and not a thread that would end the node at once.
+                let watching: Option<std.sys.SignalWatcher> = (try std.sys.Signals.open([.Term, .Int])).ok()
+                // The watcher is linear: it reaches the stopper's thread through a channel.
+                let to_stopper: std.sync.Channel<std.sys.SignalWatcher> = std.sync.Channel.new(1)
+                match move watching {
+                    .Some(w) => match move to_stopper.send(move w) {
+                        .Ok(()) => (),
+                        .Err(.Full { item }) | .Err(.Closed { item }) => item.close() ?? (),
+                    },
+                    .None => (),
+                }
+                let worker_done = std.sync.WaitFlag.new()
+                let served = std.sync.WaitFlag.new()
                 // The worker sends what the queue holds; it never logs, so nothing it does comes back.
-                scope {
-                    let worker = fork { telemetry.export.run(q, c) }
+                let ended = scope {
+                    let worker = fork {
+                        telemetry.export.run(q, c)
+                        worker_done.notify_all()
+                    }
+                    let stopper = fork { stop_on_signal(to_stopper, q, worker_done, served) }
                     defer {
+                        served.notify_all()
+                        std.tasks.Task.join_ok(move stopper)
                         q.shutdown()
                         let _ = std.tasks.Task.join(move worker)
                     }
                     node_main(name, command, rest, q, c.min_level)
                 }
+                std.sync.Channel.close_drain(move to_stopper) { move w => w.close() ?? () }
+                std.sync.WaitFlag.close(move served)
+                std.sync.WaitFlag.close(move worker_done)
+                ended
             }
         } else {
             // A person's command: what it shares with `serve` is said as the line it always was,
@@ -338,4 +365,37 @@ priv fn node_main(name: str, command: str, rest: Vec<str>, q: telemetry.export.Q
                 1
             },
         }    }
+}
+
+
+/// How long a node that is told to stop gives its export to send what it holds.
+pub const STOP_FLUSH_MS: u64 = 2_000
+
+/// Waits for SIGTERM or SIGINT until `served` is set. On one, the node ends as a kill ends it,
+/// touching no slot, workspace or file: its export is given at most `STOP_FLUSH_MS` to send what
+/// it holds, and the node ends with the code a shell gives a process that signal ended (143 for
+/// SIGTERM, 130 for SIGINT), which its unit counts as a clean stop (`SuccessExitStatus`). Its sessions' turns
+/// go on in their workspaces (`KillMode=process`).
+priv fn stop_on_signal(inbox: std.sync.Channel<std.sys.SignalWatcher>, q: telemetry.export.Queue, worker_done: std.sync.WaitFlag, served: std.sync.WaitFlag) needs { std.Log, std.sys.Signals, std.sys.Process } {
+    let .Ok(w) = inbox.try_recv() else {
+        std.Log.log(.Warn, "node", "cannot watch for SIGTERM: a stop ends this machine's node at once, and what its export holds is lost")
+        return
+    }
+    let number: i32 = loop {
+        if served.is_set() { break 0 }
+        let got = try std.sys.Signals.wait(w, .Some(100_000_000))
+        if got is .Ok(.Some(sig)) { break match sig { .Int => 2, _ => 15 } }
+    }
+    if number == 0 {
+        w.close() ?? ()
+        return
+    }
+    {
+        q.shutdown()
+        let _ = worker_done.wait_timeout(STOP_FLUSH_MS * 1_000_000 + 500_000_000)
+        w.close() ?? ()
+        // It ends with the code a shell gives a process that signal ended. It does not raise the
+        // signal again: every thread blocks it, so it would never be taken.
+        std.sys.Process.exit((128 + number).to_u8())
+    }
 }
