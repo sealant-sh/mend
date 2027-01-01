@@ -326,12 +326,21 @@ jobs:
           MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_TEST_KEEP_LOGS: ${{ runner.temp }}/kept-logs
         run: |
           set -e
           . "$RUNNER_TEMP/s3.env"
           python3 -I tooling/gates/gates.py run resume
           MEND_TEST_SAVES_STORE=s3 python3 -I tooling/gates/gates.py run resume-dies --label resume-s3
           MEND_TEST_SAVES_STORE=s3 python3 -I tooling/gates/gates.py run slowstore
+      - name: Keep the resume rig's logs (diagnosis draft)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: resume-kept-logs-${{ github.job }}
+          path: ${{ runner.temp }}/kept-logs
+          if-no-files-found: warn
+          retention-days: 7
       # A stale workspace's work exported to the stand-in forge, whose container is of the net
       # test image (python3 and git).
       - name: An export to a forge, from a workspace another took over from
