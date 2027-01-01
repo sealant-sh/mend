@@ -112,9 +112,9 @@ priv fn bridge_checks(dir: str, heads: str, port: u64, mut bad: Vec<str>) needs 
 @timeout(ms: 180_000)
 test "a node's bridge lets through only a CONNECT to its fetch's host with its token, asks git for it, bounds each head, the connections and the bytes, and ends with its input" {
     provide { std.sys.Host } {
-        let bin = std.sys.Env.var("MEND_GUEST_BIN") ?? ""
-        if bin.is_empty() {
-            std.test.skip("needs MEND_GUEST_BIN, a built mend-guest")
+        // The built guest, in a run that may start processes (`guest_bin`, saves_tests.blood).
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
             return
         }
         let mk = std.sys.command("mktemp")
