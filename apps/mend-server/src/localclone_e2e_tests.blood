@@ -88,8 +88,12 @@ test "a repository on the node's machine comes in whole, with what came in befor
             check(mut failures, in_ws(r, sid, "git -C /workspace/repo config --get core.bigFileThreshold || echo none") == "none", "the bundle's threshold stays with the host's git: the workspace's repository has none")
             // Set as git clone sets it: HEAD's branch its own, tracking origin's, whose HEAD is it;
             // one pack with its index, and nothing of the pack's coming in left beside them.
+            // What `git clone` of the bundle left before: the same four answers. A turn has run by
+            // now, and the stand-in agent writes its files, so its status is not read; nothing in
+            // the node or the stand-ins changes branch.
             let branch = sh_out("git -C '$repo' symbolic-ref --short HEAD")
-            check(mut failures, in_ws(r, sid, "cd /workspace/repo && git symbolic-ref --short HEAD && git config branch.$branch.remote && git config branch.$branch.merge && git rev-parse --abbrev-ref origin/HEAD") == "$branch\norigin\nrefs/heads/$branch\norigin/$branch", "HEAD's branch is checked out, tracking origin's, as a clone leaves it")
+            let tracking = in_ws(r, sid, "cd /workspace/repo && git symbolic-ref --short HEAD && git config branch.$branch.remote && git config branch.$branch.merge && git rev-parse --abbrev-ref origin/HEAD")
+            check(mut failures, tracking == "$branch\norigin\nrefs/heads/$branch\norigin/$branch", "HEAD's branch is checked out, tracking origin's, as a clone leaves it: '$tracking', not '$branch\norigin\nrefs/heads/$branch\norigin/$branch'")
             check(mut failures, sh_out("ls -A '${rig_path(r, "state")}/scratch' 2>/dev/null | wc -l") == "0", "nothing of the pack is left in the node's scratch: ${sh_out("ls -la '${rig_path(r, "state")}/scratch' 2>&1")}")
             check(mut failures, in_ws(r, sid, "ls /workspace/repo/.git/objects/pack | sed 's/-[0-9a-f]*\\././' | sort | tr '\\n' ' '") == "pack.idx pack.pack", "one pack and its index, nothing else left in the pack directory: ${in_ws(r, sid, "ls -la /workspace/repo/.git/objects/pack")}")
             // A shallow clone on the machine: its session says what to do, not git's words.
