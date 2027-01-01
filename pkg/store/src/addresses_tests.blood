@@ -20,13 +20,27 @@ test "a repository's new address is written only as it was checked, never while 
                 // Nothing known yet: no base commit, nothing landed.
                 let f0 = address_facts(g, 1)? ?? fail sql.Error.NotFound
                 assert f0.url == "https://git.test/acme/app" && f0.known.is_empty()
-                // No session had a workspace: nothing was cloned from it.
-                assert !f0.cloned
+                // No turn went out: no base may still come.
+                assert !f0.pending
                 assert address_facts(g, 2)? is .None
-                // A session takes a workspace: cloned from it, though its base is not said yet.
-                let _ = sql"INSERT INTO workspaces (session_id, node_id, name, inc) VALUES ($sid::uuid, 'n1', 's-made-up', 1)".exec()?
+                // A queued turn that never went out is none either.
+                let t = p_queue_prompt(carol, sid, "first")? ?? fail sql.Error.NotFound
+                let tid = t.id.clone()
+                assert !(address_facts(g, 1)? ?? fail sql.Error.NotFound).pending
+                // One that went out and has not settled, with no base said: one may still come.
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
                 let fc = address_facts(g, 1)? ?? fail sql.Error.NotFound
-                assert fc.cloned && fc.known.is_empty()
+                assert fc.pending && fc.known.is_empty()
+                // Settled, failed, with no base said (its clone failed): none may come now, and the
+                // address may be corrected.
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'failed', settled_at = now() WHERE id = $tid::uuid".exec()?
+                assert !(address_facts(g, 1)? ?? fail sql.Error.NotFound).pending
+                // A deleted session's turn never counts.
+                let _ = sql"UPDATE turns SET phase = 'running', outcome = NULL, settled_at = NULL WHERE id = $tid::uuid".exec()?
+                let _ = sql"UPDATE sessions SET deleted_at = now() WHERE id = $sid::uuid".exec()?
+                assert !(address_facts(g, 1)? ?? fail sql.Error.NotFound).pending
+                let _ = sql"UPDATE sessions SET deleted_at = NULL WHERE id = $sid::uuid".exec()?
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'failed', settled_at = now() WHERE id = $tid::uuid".exec()?
                 // A base commit and a landed one are what it is known by; a landing not pushed is not.
                 let _ = sql"UPDATE sessions SET base_commit = 'aaaa' WHERE id = $sid::uuid".exec()?
                 let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, commit_id, when_secs) VALUES ($sid::uuid, $carol::uuid, 'mend/one', 'pushed', 'bbbb', 1), ($sid::uuid, $carol::uuid, 'mend/two', 'failed', 'cccc', 1)".exec()?

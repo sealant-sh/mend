@@ -176,3 +176,94 @@ priv fn read_stream_kinds(port: u16, key: str, sid: str, kind: str, ms: u64) -> 
         sleep_ms(500)
     }
 }
+
+@tag("db")
+@timeout(ms: 1_500_000)
+test "a project made with a wrong address is corrected by mend, and the session that failed on it goes on from the new one" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a project made with a wrong address is corrected by mend"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+        if forge_image.is_empty() || cli.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container and the built mend; set MEND_NODE_NET_TEST_IMAGE and MEND_CLI_BIN")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let started: Option<(LendForge, str)> = try {
+            let f = start_lend_forge(r0, forge_image)?
+            let image = image_trusting(r0, f.ca)?
+            (f, image)
+        }
+        let .Some((f, image)) = started else {
+            std.sys.Stdio.eprintln("the stand-in forge or its image did not start")
+            end_rig(r0)
+            assert false
+            return
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let up: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store-key-file", rig_path(r, "master.key"), "--store", rig_path(r, "store"), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = up else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}"
+            connect_test_login(port, r.key, "codex")?
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            // A typo in the address: nothing is there, so the clone fails and the turn with it.
+            let pid = said_project(port, r.key, cookie, origin, "typo", "$base/smart/open/pubb.git", mut failures)?
+            let sid = session_in(port, r.key, pid, mut failures)?
+            let t1 = prompt(port, r.key, sid, "hello", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 != "completed", "the first turn fails on the wrong address: $o1")
+            // Corrected with mend, as the person runs it: nothing came from the old address, so
+            // there is nothing to compare, and it changes.
+            let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+            let pw = rig_path(r, "ada-password")
+            std.sys.Fs.write(pw, std.bytes.of_str("$LEND_PASSWORD\n"))?
+            let _ = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+            let right = "$base/smart/open/pub.git"
+            let fixed = sh_run("$at project address ${api.project_ref(pid)} '$right' --login ada --password-file '$pw' 2>&1")?
+            check(mut failures, fixed.status == (std.sys.Exit.Code { code: 0 }) && fixed.stdout.contains("at its new address"), "the address is corrected: ${fixed.stdout}")
+            // The same session's next message goes on, from the new address.
+            let t2 = prompt(port, r.key, sid, "again", mut failures)?
+            let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
+            check(mut failures, o2 == "completed", "the same session's next turn completes from the new address: $o2")
+            check(mut failures, origin_of(r, sid) == right, "its workspace's origin is the new address: ${origin_of(r, sid)}")
+        }
+        check(mut failures, ran is .Some(_), "ran without I/O errors")
+        kill_bg(node)
+        kill_bg(srv)
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("the forge saw:\n${std.text.join(forge_lines(f, "/"), "\n")}")
+            let nlog = std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""
+            for l in nlog.split("\n") { if l.contains("node.slot") || l.contains("clone") { std.sys.Stdio.eprintln("node: $l") } }
+        }
+        end_lend_forge(f)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        end_rig(r)
+        assert report(failures)
+    }
+}

@@ -70,14 +70,20 @@ The server knows commits of the old repository: each session's base commit, kept
 (`landings.commit_id`). In order,
 cheapest first:
 
-1. **Nothing depends on the old address**: no session of the project ever had a workspace, so
-   nothing was cloned from it, and no landing pushed. Then there is nothing to prove, and the
-   address changes. This is the case of a typo or an SSH address fixed right after the project was
-   made, which is the case #2368 sends people to. No known commit is not the same as no
-   dependence: a session whose workspace cloned the repository says which commit it started from
-   only when its first turn ends (the node's `Base`, with a store or without). Until then the
-   change is refused in words: the histories cannot be compared yet, and the person asks again
-   once that turn has ended.
+1. **Nothing depends on the old address**: no session said a base commit, none may still, and no
+   landing pushed. Then there is nothing to prove, and the address changes. This is the case of a
+   typo, an SSH address, a private repository with no login or one that moved, fixed right after
+   the project was made or after a session failed on it, which is the case #2368 sends people to.
+   A base may still come while a session that is not deleted, with none said, has a turn that
+   went out and has not settled (`sending` or `running`; one still `queued` never went out): it
+   may be cloning the old address now. The change is then refused in words ("the histories
+   cannot be compared yet … ask again once the turn has ended, or stop it first"). A node says a
+   session's base as soon as its workspace is open with a turn to run (`Base`, with a store or
+   without), not only when the agent ends the turn, so a turn that fails, that the agent refuses,
+   or whose agent goes away has said it too. A clone that failed says none, and its turn settles
+   failed: nothing came from that address. What is left: a node lost for good between the clone
+   and that first word, in a window of milliseconds; its workspace went with it, and nothing of
+   it reads the old address again.
 2. **An advertised tip is a known commit.** `git ls-remote` of the new address, through the
    address guard (`Dial.public_only`, and `--forge-host`), with the asker's own Git login for that
    host when they have one, or none. If any tip it advertises is a base commit or a landed commit,

@@ -17,8 +17,9 @@ pub struct AddressFacts {
     /// The commits the old repository is known by: every base commit of the project's sessions,
     /// and every commit a landing of them pushed.
     pub known: Vec<str> = []
-    /// Whether any session of the project ever had a workspace, so cloned it from the old address.
-    pub cloned: bool = false
+    /// Whether a base commit may still come (`forge.HistoryFacts.pending`): a session not deleted,
+    /// with none said, has a turn that went out and has not settled.
+    pub pending: bool = false
 }
 
 @derive(sql.Row)
@@ -26,7 +27,7 @@ priv struct AddressRow {
     repository_id: str
     url: str
     known: str
-    cloned: bool
+    pending: bool
 }
 
 /// The repository at position `n` (from 1) of the project `g` is for, with what it is known by;
@@ -35,9 +36,9 @@ pub fn address_facts(g: access.Grant, n: i64) -> Option<AddressFacts> needs { sq
     if g.action() != access.Action.ChangeRepository { return .None }
     let id = g.subject()
     let cap = KNOWN_COMMITS_MAX
-    let .Some(row) = sql"SELECT r.id::text AS repository_id, r.url, coalesce((SELECT string_agg(c, ',') FROM (SELECT DISTINCT c FROM (SELECT s.base_commit AS c FROM sessions s WHERE s.project_id = r.project_id AND s.base_commit <> '' UNION SELECT l.commit_id AS c FROM landings l JOIN sessions s ON s.id = l.session_id WHERE s.project_id = r.project_id AND l.state = 'pushed' AND l.commit_id <> '') k LIMIT $cap) q), '') AS known, EXISTS (SELECT 1 FROM workspaces x JOIN sessions s ON s.id = x.session_id WHERE s.project_id = r.project_id) AS cloned FROM repositories r WHERE r.project_id = $id::uuid AND r.position = $n".query_opt<AddressRow>()? else { return .None }
+    let .Some(row) = sql"SELECT r.id::text AS repository_id, r.url, coalesce((SELECT string_agg(c, ',') FROM (SELECT DISTINCT c FROM (SELECT s.base_commit AS c FROM sessions s WHERE s.project_id = r.project_id AND s.base_commit <> '' UNION SELECT l.commit_id AS c FROM landings l JOIN sessions s ON s.id = l.session_id WHERE s.project_id = r.project_id AND l.state = 'pushed' AND l.commit_id <> '') k LIMIT $cap) q), '') AS known, EXISTS (SELECT 1 FROM sessions s JOIN turns t ON t.session_id = s.id WHERE s.project_id = r.project_id AND s.deleted_at IS NULL AND s.base_commit = '' AND t.phase IN ('sending', 'running')) AS pending FROM repositories r WHERE r.project_id = $id::uuid AND r.position = $n".query_opt<AddressRow>()? else { return .None }
     let known: Vec<str> = if row.known.is_empty() { [] } else { row.known.split(",") }
-    .Some(AddressFacts { repository_id: row.repository_id.clone(), url: row.url.clone(), known, cloned: row.cloned })
+    .Some(AddressFacts { repository_id: row.repository_id.clone(), url: row.url.clone(), known, pending: row.pending })
 }
 
 /// What a change of address came to.

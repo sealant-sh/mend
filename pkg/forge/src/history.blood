@@ -39,9 +39,11 @@ pub enum Probe {
 pub struct HistoryFacts {
     /// Each session's base commit and each landed commit, of the project.
     pub known: Vec<str> = []
-    /// Whether any session of the project ever had a workspace, so cloned the old repository: with
-    /// none known, its base is not said yet (a session says it when its first turn ends).
-    pub cloned: bool = false
+    /// Whether a base commit may still come: a session of the project that is not deleted, with
+    /// none said, has a turn that went out and has not settled. A node says a session's base as
+    /// soon as its workspace is open with a turn to run, so once every such turn has settled with
+    /// none said, nothing was cloned from the old address.
+    pub pending: bool = false
     pub tips: Tips = .NotAsked
     pub probe: Probe = .NotRun
 }
@@ -49,8 +51,8 @@ pub struct HistoryFacts {
 /// The decision, with the words of a refusal.
 @derive(Eq, Show)
 pub enum History {
-    /// Nothing depends on the old address: no session of the project ever had a workspace, so
-    /// nothing was cloned from it, and nothing landed.
+    /// Nothing depends on the old address: no session said a base commit and none may still, and
+    /// nothing landed.
     Unneeded
     /// A known commit is at the new address.
     Shares
@@ -69,8 +71,9 @@ pub fn HistoryFacts.wants_probe(f: HistoryFacts) -> bool {
 
 /// The decision for `f`, the new address being `url` (as the person reads it).
 pub fn history_of(f: HistoryFacts, url: str) -> History {
-    // No known commit is not no dependence: a session that cloned it has not said its base yet.
-    if f.known.is_empty() { return if f.cloned { not_yet() } else { .Unneeded } }
+    // No known commit is no dependence only once no base may still come: a turn that went out and
+    // has not settled may be cloning it now.
+    if f.known.is_empty() { return if f.pending { not_yet() } else { .Unneeded } }
     match f.tips {
         .NotAsked => return .Refused { code: "unchecked", words: "the history of $url was not looked at: nothing was changed" },
         .NotReadable => return .Refused { code: "not_readable", words: "$url cannot be read with your Git login for its host, or with none if you have none: connect one that reads it, or check the address. Nothing was changed" },
@@ -86,10 +89,10 @@ pub fn history_of(f: HistoryFacts, url: str) -> History {
     }
 }
 
-/// A session of the project cloned its repository and has not said yet which commit it started
-/// from, so there is nothing to compare with.
+/// A turn of a session of the project went out and has not settled, with no base said: it may be
+/// cloning the old address now.
 priv fn not_yet() -> History {
-    .Refused { code: "unchecked", words: "the histories cannot be compared yet: a session of this project cloned its repository, and says which commit it started from when its first turn ends, with a store or without. Nothing was changed; ask again once that turn has ended" }
+    .Refused { code: "unchecked", words: "the histories cannot be compared yet: a turn of this project is starting, and its session has not said which commit it cloned. Nothing was changed; ask again once the turn has ended, or stop it first" }
 }
 
 priv fn no_history(url: str) -> History {

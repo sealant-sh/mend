@@ -193,6 +193,8 @@ priv struct Slot {
     net_wait_ms: u64 = 0
     /// When the Git logins were last given to an idle workspace's proxy.
     git_tried_ms: u64 = 0
+    /// The base commit this slot said, once its workspace was open with a turn to run.
+    base_said: str = ""
     /// The version of the last withdrawn login this slot opened the workspace for, to take the
     /// login out of it: once for each.
     withdraw_tried: u64 = 0
@@ -838,6 +840,19 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
                     std.Log.log(.Info, "node.slot", "session ${s.st.session}: ${b.why}", [.Str(telemetry.SESSION_ID, s.st.session)])
                     fail_waiting(mut s, up, b.why)?
                     continue
+                }
+                // The commit the code started from, said as soon as the workspace is open with a
+                // turn to run, not only when the agent ends it: a turn that then fails, that the
+                // agent refuses, or whose agent goes away, has said it too, so the server knows
+                // something was cloned from the repository's address (docs/blood-projects.md).
+                let first = open_turn_of(s)
+                if !rec.base.is_empty() && !first.is_empty() && s.base_said != rec.base {
+                    let said = try log_entry(mut s, up, first, .Base { commit: rec.base.clone() }, NO_SRC)
+                    if said is .Err(b) {
+                        hang_up(conn)
+                        fail b
+                    }
+                    s.base_said = rec.base.clone()
                 }
                 // A final save stopped every process: a new turn is the person working on.
                 if s.delivered > 0 || !waits_on_ask(s) { thaw_if_frozen(s.cfg.ctx, s.st.workspace, mut conn) }
