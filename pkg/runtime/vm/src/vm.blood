@@ -276,9 +276,7 @@ priv fn await_guest(cfg: Config, id: str, h: vmm.Handle, m: vmm.Machine, listene
             fail failed("the guest of $id did not come up within $ms ms. Its console ends:\n${console_tail(cfg, id)}")
         }
         let exit = vmm.Vmm.poll(h, m) catch { e => fail vmm_error(e) }
-        if exit != vmm.Exit.Running {
-            fail failed("the monitor of $id ended (${std.text.show(exit)}) before its guest came up. Its console ends:\n${console_tail(cfg, id)}")
-        }
+        if exit != vmm.Exit.Running { fail failed(ended_early(id, std.text.show(exit), console_tail(cfg, id))) }
         if t >= tried_at + 500 {
             tried_at = t
             if answers(cfg, id) { return }
@@ -287,6 +285,13 @@ priv fn await_guest(cfg: Config, id: str, h: vmm.Handle, m: vmm.Machine, listene
         if c < 0 { continue }
         let served = try give_settings(cfg, id, c, deadline)
         let _ = linux.Sys.close(c)
+        // The channel closed, or gave no report, before the guest said it was up: a monitor that
+        // ended meanwhile says so as any early end does, with its console. The host refusing the
+        // guest's CPU once it has reached the channel is one such end (`boot_again`).
+        if served.is_err() {
+            let ended = monitor_end(h, m, ENDED_WAIT_MS)
+            if ended != vmm.Exit.Running { fail failed(ended_early(id, std.text.show(ended), console_tail(cfg, id))) }
+        }
         match served? {
             .Up => return,
             .Failed { why } => fail failed("the guest of $id cannot boot: ${clean(why)}"),
@@ -311,6 +316,26 @@ pub fn clean(text: str) -> str {
         if c >= 0x20 && c < 0x7f { out.push_byte(c) }
     }
     out
+}
+
+/// How long a boot that lost its channel waits to see whether the monitor ended too.
+pub const ENDED_WAIT_MS: u64 = 2_000
+
+/// The words of a boot whose monitor ended before its guest came up, with its console since: the
+/// ones `boot_again` reads. However the end was seen (the monitor's exit, or the boot channel
+/// closing under a monitor that then ended), they are the same.
+pub fn ended_early(id: str, exit: str, console: str) -> str {
+    "the monitor of $id ended ($exit) before its guest came up. Its console ends:\n$console"
+}
+
+/// How the monitor `h` ended within `ms`, or `Running` when it still runs then.
+priv fn monitor_end(h: vmm.Handle, m: vmm.Machine, ms: u64) -> vmm.Exit needs { vmm.Vmm, std.sys.Clock } {
+    let deadline = now_ms() + ms
+    loop {
+        let exit = (try vmm.Vmm.poll(h, m)).ok() ?? vmm.Exit.Running
+        if exit != vmm.Exit.Running || now_ms() >= deadline { return exit }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
 }
 
 /// Gives the guest its settings on the boot channel `c`, then reads its first report.
