@@ -128,6 +128,7 @@ test "measured: a forge's first start with keeping costs what it costs without, 
             return
         }
         check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        check(mut failures, wait_said(node_log, "MEND_NODE_TEST_CLONE_TRACE is set", 1, 60_000), "the node says at start that its test hook is set")
         let ran: Option<()> = try {
             let base = "https://forge.test:${f.https}/smart"
             connect_test_login(port, r.key, "codex")?

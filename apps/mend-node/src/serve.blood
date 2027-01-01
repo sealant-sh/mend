@@ -990,6 +990,9 @@ pub fn cmd_serve(given: Serve, server: str, token_file: str, q: telemetry.export
         std.sys.Fs.close_quiet(move lock_fd)
         fail broke("another mend-node serve runs on ${cfg.ctx.root}")
     }
+    // Test hooks in a program people run: each said at start, as the server says its own.
+    if !cfg.test_bridge_tokens.is_empty() { std.Log.log(.Warn, "node", "MEND_NODE_TEST_BRIDGE_TOKENS is set: every bridge token this node makes is written to ${cfg.test_bridge_tokens}, for a test to search for. Never set it on a node people use") }
+    if !cfg.test_clone_trace.is_empty() { std.Log.log(.Warn, "node", "MEND_NODE_TEST_CLONE_TRACE is set: each start's own git clone writes its timings to ${cfg.test_clone_trace} in the workspace, for a test that measures it. Never set it on a node people use") }
     // What a start of a node that died left on this machine (a pack of a project's code), before
     // anything is served.
     if clear_scratch(cfg.ctx.root) { std.Log.log(.Info, "node", "removed what earlier starts left in ${scratch_dir(cfg.ctx.root)}") }

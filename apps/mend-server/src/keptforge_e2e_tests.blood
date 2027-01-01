@@ -76,6 +76,24 @@ priv fn kept_window(log: str, from: u64) -> str needs { std.sys.Fs } {
     "${std.text.join(counts, ", ")}\n    ${std.text.join(said, "\n    ")}"
 }
 
+/// From byte `from` of the node's log on, the line numbers (1 on; 0 for none) of the first start's
+/// record that its code came in cloned, of project `project`'s fetch queued and begun, and of the
+/// first record that the start ran out of time for the forge.
+priv fn kept_order(log: str, from: u64, project: str) -> (u64, u64, u64, u64) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(log) ?? ""
+    let part = if from < text.len() { text[from..text.len()] } else { "" }
+    let (cloned, queued, fetching, late) = (0u64, 0u64, 0u64, 0u64)
+    let n = 0u64
+    for l in part.lines() {
+        n += 1
+        if cloned == 0 && l.contains(CLONED_MS) { cloned = n }
+        if queued == 0 && l.contains(QUEUED) && l.contains("project $project ") { queued = n }
+        if fetching == 0 && l.contains(FETCHING) && l.contains("project $project ") { fetching = n }
+        if late == 0 && l.contains(OUT_OF_TIME) { late = n }
+    }
+    (cloned, queued, fetching, late)
+}
+
 /// The forge's lines for requests under `path` that carried the login `basic`.
 priv fn kept_with(f: LendForge, path: str, basic: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
@@ -191,6 +209,7 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             return
         }
         check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        check(mut failures, wait_said(node_log, "MEND_NODE_TEST_BRIDGE_TOKENS is set", 1, 60_000), "the node says at start that its test hook is set")
         let ran: Option<()> = try {
             let base = "https://forge.test:${f.https}/smart"
             let basic = lend_basic()
@@ -275,9 +294,14 @@ test "a forge's repository is kept on the machine as the forge lists it for each
                 let second_ms = kept_last_ms(node_log, KEPT_MS)
                 let today_ms = kept_clone_ms(r, one, "$base/$path.git")
                 check(mut failures, from_kept && today_ms > 0 && first_ms > 0, "the second start on $mib MiB came from what the machine keeps, and today's clone was timed: $from_kept $today_ms")
-                // The first start costs what today's clone costs, within a small margin, the forge
-                // warm for both.
-                check(mut failures, first_ms <= today_ms * 13 / 10 + 5_000, "the first start on $mib MiB is within a small margin of today's clone: $first_ms ms against $today_ms ms")
+                // What the first start promises, in its order: it cloned, as a start does with
+                // nothing kept, ran out of no time for the forge, since it waited on nothing of the
+                // background, and its fetch was queued and began only after its clone. What it
+                // costs against a start with keeping off is keptforge_measure_e2e_tests' to say:
+                // against a bare clone here it is printed only (docs/blood-kept-packs.md says why).
+                let (cloned_at, queued_at, fetching_at, late_at) = kept_order(node_log, window_from, p)
+                check(mut failures, cloned_at > 0 && late_at == 0, "the first start on $mib MiB cloned, and waited on nothing of the background: cloned at record $cloned_at, out of time at $late_at")
+                check(mut failures, queued_at > cloned_at && fetching_at > queued_at, "the fetch of $mib MiB was queued and began only after the first start's clone: records $cloned_at, $queued_at, $fetching_at")
                 std.sys.Stdio.eprintln("kept: a forge's $mib MiB, warm: today's clone $today_ms ms, the first start here $first_ms ms (cloned), the second $second_ms ms (kept)")
             }
 

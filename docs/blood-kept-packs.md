@@ -50,7 +50,8 @@ fast:**
   forge (`keptforge_e2e_tests`, its `kept:` lines): before this change the first start at 80 MiB
   came in 13,541 ms against today's clone's 13,316, and the second in 1,484. At 300 MiB the old
   way gave the fetch up after 30 s of the forge's silence and then cloned: about 80 s against 49 s.
-  The first start no longer fetches at all.
+  The first start no longer fetches at all: what it costs now is measured below ("A first start
+  costs what it cost before").
 - **The background's fetch** runs on the keeper's task (`keep_images_loop`, every 2 s), one at a
   time on the machine, each the node's own child: the bridge and git, at the lowest CPU priority
   and the idle disk class (`nice -n 19`, `ionice -c 3`), within 30 minutes in all
@@ -147,6 +148,33 @@ fast:**
   and their start clones as it did before, failing in the forge's own words.
 - A microVM's proxy has no socket for the node yet (`Runtime.proxy_at` is empty there): its
   listener is the next small change, and until then its starts clone as before.
+
+### A first start costs what it cost before: measured 1 January 2027
+
+The evidence for "never more than today" is a first start with keeping on against the same start
+with the node restarted `--no-keep`, on the same runner, the forge warm, each pair run in both
+orders (`keptforge_measure_e2e_tests`, tagged `db` and `measure`, which no CI job runs: it ran
+once on a cut-down workflow of its own, a draft never merged). Its check is the margin, 1.3 times
+plus 5 s; the largest gap it found was 730 ms, 2.4%.
+
+| Repository | Keeping, then `--no-keep` | `--no-keep`, then keeping |
+|---|---|---|
+| 80 MiB | 6,058 ms, 6,007 ms | 6,036 ms, 5,993 ms |
+| 300 MiB, first round | 30,937 ms, 30,068 ms | 30,888 ms, 30,867 ms |
+| 300 MiB, second round | 30,627 ms, 29,897 ms | 29,661 ms, 30,417 ms |
+
+At 300 MiB a bare `git clone` into `/workspace` just after each start took 29.1 to 30.0 s, and
+the start's own clone 29.7 to 30.9 s. Git's own phases (`GIT_TRACE2_PERF`, through the node's test
+hook `MEND_NODE_TEST_CLONE_TRACE`, which it says at start) came to about 0.2 s: the rest is the
+transfer from the stand-in forge.
+
+**Not explained.** In `keptforge_e2e_tests` the first start at 300 MiB took longer than a bare clone
+in the same workspace in every run whose times are recorded: 56.6, 65.1 and 70.8 s against 34.7,
+52.7 and 48.3 s (CI, 1 January 2027, the clone timed just after each start); on a runner by itself,
+above, the two are the same. Something in that test's surroundings slows its start, and we do not
+know what. So that test holds the first start to its order only (it cloned, waited on nothing of
+the background, and its fetch was queued and began after its clone), and prints both times without
+a check on them.
 
 ## What is kept, and where
 

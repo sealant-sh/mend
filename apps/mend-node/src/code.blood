@@ -650,9 +650,6 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
         let clone_env: Vec<str> = ["GIT_LFS_SKIP_SMUDGE=1"]
         if !keep.clone_trace.is_empty() { clone_env.push("GIT_TRACE2_PERF=${keep.clone_trace}") }
         need(exec(mut c, user, ["git", "clone", "--quiet", "--", repo.clone(), REPO], "/", clone_env)?, "git clone $repo")?
-        // Its own clone done, the background fetches it into what this machine keeps, so the two
-        // never share the line.
-        if later { kept_enqueue(keep.root, KeptJob { project: keep.project.clone(), repo: repo.clone(), workspace: keep.workspace.clone() }) }
     } else {
         let path = std.sys.Fs.resolve(repo) catch { _ => fail broke("no repository at $repo") }
         // A shallow clone's bundle names commits it does not hold, and git's clone of it says
@@ -670,6 +667,9 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
     let code_ms = (std.sys.Clock.now() - t0) / 1_000_000
     let way = if forged is .Ok(true) { "from what this machine keeps" } else if is_url(repo) { "cloned" } else { "packed on this machine" }
     std.Log.log(.Info, "node.start", "the repository's code came in, $way, in $code_ms ms", [.Str(telemetry.STATE, "start.code"), .Uint(telemetry.DURATION_MS, code_ms)])
+    // Its own clone done and said, the background fetches it into what this machine keeps, so the
+    // two never share the line, and the records say them in the order they ran.
+    if later && way == "cloned" { kept_enqueue(keep.root, KeptJob { project: keep.project.clone(), repo: repo.clone(), workspace: keep.workspace.clone() }) }
     // The workspace's git never repacks on its own: a repack writes every object again in new
     // packs, and the next save would upload the whole repository again (docs/blood-capture.md).
     // The setting is in the repository's own config, so it travels with its saves.
