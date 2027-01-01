@@ -46,16 +46,18 @@ pub enum Cmd {
     ProjectStore { project: str, json: bool }
     /// `mend env [--project P] [--json]`: a project's variables and secrets.
     Env { project: str, json: bool }
-    /// `mend env set [--project P] NAME=VALUE [--variable]`, or `NAME --secret`, whose value is read
-    /// apart, never from the command line.
-    EnvSet { project: str, name: str, value: str, secret: bool, variable: bool = false }
+    /// `mend env set [--project P] NAME=VALUE [--variable]`, or `NAME --secret [--move]`, whose
+    /// value is read apart, never from the command line. `moves`: over a variable of that name, in
+    /// one change.
+    EnvSet { project: str, name: str, value: str, secret: bool, variable: bool = false, moves: bool = false }
     /// What `EnvSet` of a secret came to once its value was read, which goes beside it, redacted.
-    EnvSecretReady { project: str, name: str }
+    EnvSecretReady { project: str, name: str, moves: bool = false }
     /// `mend env rm [--project P] NAME`.
     EnvRemove { project: str, name: str }
-    /// `mend env load [--project P] [FILE] [--secrets A,B] [--all-secret] [--skip A,B]
-    /// [--rename OLD=NEW,..] [--skip-unread] [--yes]`. `rename` holds each `OLD=NEW`.
-    EnvLoad { project: str, file: str, secrets: Vec<str>, all_secret: bool, yes: bool, skip: Vec<str> = [], rename: Vec<str> = [], skip_unread: bool = false }
+    /// `mend env load [--project P] [FILE] [--secrets A,B] [--variables A,B] [--all-secret]
+    /// [--skip A,B] [--rename OLD=NEW,..] [--move A,B] [--skip-unread] [--yes]`. `rename` holds each
+    /// `OLD=NEW`; `moves` the names that move from the variables to the secrets.
+    EnvLoad { project: str, file: str, secrets: Vec<str>, all_secret: bool, yes: bool, skip: Vec<str> = [], rename: Vec<str> = [], skip_unread: bool = false, moves: Vec<str> = [], variables: Vec<str> = [] }
     /// `mend project git allow|without <project> [--repository URL]`.
     ProjectGit { project: str, answer: str, repository: str = "" }
     /// `mend diff <session> [--turn N]`.
@@ -151,7 +153,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" {
+        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" || (flag == "--move" && topic == "env set") {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -419,12 +421,14 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             let sub = args.get_cloned(1) ?? ""
             if sub == "set" {
                 let topic = "env set"
-                let w = words(args, 2, topic, ["--project", "--secret", "--variable"])?
+                let w = words(args, 2, topic, ["--project", "--secret", "--variable", "--move"])?
                 if w.help { return .Help { topic } }
                 let given = one(w, topic, "NAME=VALUE, or NAME with --secret")?
                 let secret = w.switches.contains("--secret")
                 let variable = w.switches.contains("--variable")
                 if secret && variable { fail usage("a name is a variable or a secret, not both.", topic) }
+                let moves = w.switches.contains("--move")
+                if moves && !secret { fail usage("--move moves a variable to the secrets: give it with NAME --secret.", topic) }
                 let project = w.project ?? ""
                 let at: Option<u64> = match try given.find("=") { .Ok(at) => .Some(at), .Err(_) => .None }
                 return match at {
@@ -436,7 +440,7 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
                     },
                     .None => {
                         if !secret { fail usage("env set takes NAME=VALUE for a variable, or NAME --secret for a secret.", topic) }
-                        .EnvSet { project, name: given, value: "", secret: true }
+                        .EnvSet { project, name: given, value: "", secret: true, moves }
                     },
                 }
             }
@@ -450,13 +454,21 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             }
             if sub == "load" {
                 let topic = "env load"
-                let w = words(args, 2, topic, ["--project", "--secrets", "--all-secret", "--skip", "--rename", "--skip-unread", "--yes"])?
+                let w = words(args, 2, topic, ["--project", "--secrets", "--variables", "--all-secret", "--skip", "--rename", "--move", "--skip-unread", "--yes"])?
                 if w.help { return .Help { topic } }
                 if w.operands.len() > 1 { fail usage("env load takes one file.", topic) }
                 let secrets: Vec<str> = []
                 for n in std.text.split(w.values.lookup("--secrets") ?? "", ",") { if !n.trim().is_empty() { secrets.push(n.trim()) } }
                 let skip: Vec<str> = []
                 for n in std.text.split(w.values.lookup("--skip") ?? "", ",") { if !n.trim().is_empty() { skip.push(n.trim()) } }
+                let moves: Vec<str> = []
+                for n in std.text.split(w.values.lookup("--move") ?? "", ",") { if !n.trim().is_empty() { moves.push(n.trim()) } }
+                let variables: Vec<str> = []
+                for n in std.text.split(w.values.lookup("--variables") ?? "", ",") {
+                    if n.trim().is_empty() { continue }
+                    if secrets.contains(n.trim()) { fail usage("${n.trim()} is in both --secrets and --variables: a name is a variable or a secret, not both.", topic) }
+                    variables.push(n.trim())
+                }
                 let rename: Vec<str> = []
                 for pair in std.text.split(w.values.lookup("--rename") ?? "", ",") {
                     if pair.trim().is_empty() { continue }
@@ -465,7 +477,7 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
                     if i == 0 || i + 1 >= pair.trim().len() { fail usage("--rename takes OLD=NEW, such as OPENAI_API_KEY=MYAPP_OPENAI_API_KEY.", topic) }
                     rename.push(pair.trim())
                 }
-                return .EnvLoad { project: w.project ?? "", file: w.operands.get_cloned(0) ?? ".env", secrets, all_secret: w.switches.contains("--all-secret"), yes: w.switches.contains("--yes"), skip, rename, skip_unread: w.switches.contains("--skip-unread") }
+                return .EnvLoad { project: w.project ?? "", file: w.operands.get_cloned(0) ?? ".env", secrets, all_secret: w.switches.contains("--all-secret"), yes: w.switches.contains("--yes"), skip, rename, skip_unread: w.switches.contains("--skip-unread"), moves, variables }
             }
             if !sub.is_empty() && !sub.starts_with("-") { fail usage("env has no command called $sub.", topic) }
             let w = words(args, 1, topic, ["--project", "--json"])?
@@ -813,10 +825,11 @@ pub fn help_for(topic: str) -> Option<str> {
         "env" => """
             Usage: mend env [--project <name or id>] [--json]
                    mend env set [--project <p>] NAME=VALUE [--variable]
-                   mend env set [--project <p>] NAME --secret
+                   mend env set [--project <p>] NAME --secret [--move]
                    mend env rm [--project <p>] NAME
-                   mend env load [--project <p>] [<file>] [--secrets A,B] [--all-secret]
-                                 [--skip A,B] [--rename OLD=NEW,..] [--skip-unread] [--yes]
+                   mend env load [--project <p>] [<file>] [--secrets A,B] [--variables A,B]
+                                 [--all-secret] [--skip A,B] [--rename OLD=NEW,..] [--move A,B]
+                                 [--skip-unread] [--yes]
 
             A project's variables and secrets, which every session's agent in it starts with,
             and everything it runs. Everyone who sees the project reads the names and the
@@ -827,7 +840,7 @@ pub fn help_for(topic: str) -> Option<str> {
             """,
         "env set" => """
             Usage: mend env set [--project <p>] NAME=VALUE [--variable]
-                   mend env set [--project <p>] NAME --secret
+                   mend env set [--project <p>] NAME --secret [--move]
 
             Sets a variable, or a secret, whose value is read from standard input, or typed
             without being shown. A secret's value is never given on the command line, where the
@@ -835,6 +848,10 @@ pub fn help_for(topic: str) -> Option<str> {
             environment, so the agent can read it, and what it writes is saved. A name that looks
             like a secret's (TOKEN, SECRET, PASSWORD, a _KEY ending), or a value with a URL whose
             password is in it, is set as a variable only with --variable. A shared project's secrets reach every member's sessions in it.
+
+            A name that is a variable now becomes a secret only with --move, in one change: its
+            value until then could be read by anyone who could see the project, so change it where
+            it was issued if that matters. A secret never becomes a variable.
 
             The agents' own names (ANTHROPIC_*, CLAUDE_*, OPENAI_*, CODEX_*) are refused: the
             agent would use them in place of its login. Save your app's key under another name,
@@ -849,8 +866,9 @@ pub fn help_for(topic: str) -> Option<str> {
 
             """,
         "env load" => """
-            Usage: mend env load [--project <p>] [<file>] [--secrets A,B] [--all-secret]
-                                 [--skip A,B] [--rename OLD=NEW,..] [--skip-unread] [--yes]
+            Usage: mend env load [--project <p>] [<file>] [--secrets A,B] [--variables A,B]
+                                 [--all-secret] [--skip A,B] [--rename OLD=NEW,..] [--move A,B]
+                                 [--skip-unread] [--yes]
 
             Reads a .env file (.env by default) and says, before anything is stored, where each
             name goes: a variable, or a secret, given direct, when its name looks like one
@@ -861,8 +879,10 @@ pub fn help_for(topic: str) -> Option<str> {
             name it refuses, stores nothing, and each is said, with the command that stores the
             rest. --skip leaves names out, --rename stores one under another name (an agent's own
             OPENAI_API_KEY as MYAPP_OPENAI_API_KEY), and --skip-unread leaves out the lines it
-            cannot read, except after a quote that never closes. What is left out is listed. It
-            stores on --yes, or when you type yes.
+            cannot read, except after a quote that never closes. What is left out is listed.
+            --variables keeps names variables whatever they look like. A name that is a variable
+            now goes to the secrets only when --move names it, in the same change; a secret never
+            goes back to the variables. It stores on --yes, or when you type yes.
 
             """,
         "logins" => """

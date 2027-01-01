@@ -51,21 +51,29 @@ priv fn pause_ms(ms: u64) {
     let _ = flag.wait_timeout(ms * 1_000_000)
 }
 
-/// One running mend-server.
+/// One running mend-server. Its standard error goes to the file `log`, never a pipe: a pipe
+/// nobody reads fills at 64 KiB, and the server then stops in the middle of writing a record
+/// and answers nothing more (it did, in "cli rows S").
 priv struct Srv {
     child: std.sys.IoChild
     port: u16
-    log: std.bytes.Bytes
+    log: str
+}
+
+/// The server's log at `path` so far.
+priv fn srv_log(path: str) -> str needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read(path)).ok() ?? []
+    std.text.from_utf8_lossy(bytes.view_of())
 }
 
 /// Starts the server on `port`, or a free one when it is 0, and waits until it listens. A port
 /// a killed server just held can take a moment to free, so a bind failure is tried again.
-priv fn start_server(bin: str, url: str, port: u16, extra: Vec<str>) -> Srv needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn start_server(bin: str, url: str, port: u16, extra: Vec<str>) -> Srv needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     start_server_env(bin, url, port, extra, [])?
 }
 
 /// `start_server`, with the whole environment `env` (`NAME=value`) when it is not empty.
-priv fn start_server_env(bin: str, url: str, port: u16, extra: Vec<str>, env: Vec<str>) -> Srv needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn start_server_env(bin: str, url: str, port: u16, extra: Vec<str>, env: Vec<str>) -> Srv needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let deadline = now_ns() + 60_000_000_000
     loop {
         let cmd = std.sys.command(bin)
@@ -81,13 +89,14 @@ priv fn start_server_env(bin: str, url: str, port: u16, extra: Vec<str>, env: Ve
         }
         cmd.args = args
         if !env.is_empty() { cmd.env = .Some(env.clone()) }
-        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true })?
-        let log = std.bytes.Bytes.new()
+        let tmp = std.sys.Env.var("TMPDIR") ?? ""
+        let log_path = std.path.join(if tmp.is_empty() { "/tmp" } else { tmp }, "mend-e2e-server-${now_ns()}.log")
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: log_path.clone() }, own_group: false, reset_sigpipe: true })?
         let marker = "listening on http://127.0.0.1:"
         let found: u64 = 0
         let ended = false
         let waited = try { loop {
-            let text = std.bytes.to_str(log.view_of()) ?? ""
+            let text = srv_log(log_path)
             if (try text.find(marker)) is .Ok(at) {
                 let i = at + marker.len()
                 let p: u64 = 0
@@ -105,16 +114,17 @@ priv fn start_server_env(bin: str, url: str, port: u16, extra: Vec<str>, env: Ve
                 break
             }
             if now_ns() > deadline { break }
-            let _ = child.read_stderr_within(mut log, 100_000_000) catch {
-                std.sys.IoError { kind, path } => if kind is .TimedOut { 0u64 } else { fail std.sys.IoError { kind, path } }
-            }
+            pause_ms(100)
         } }
-        if waited.is_ok() && found > 0 { return Srv { child, port: found.to_u16(), log } }
-        let out = child.close()?
-        let text = std.bytes.to_str(log.view_of()) ?? ""
-        let bind_failed = "$text${out.stderr}".contains("cannot listen")
+        if waited.is_ok() && found > 0 { return Srv { child, port: found.to_u16(), log: log_path } }
+        let closed = try child.close()
+        let text = srv_log(log_path)
+        // A log that is not there is gone already.
+        let _ = try std.sys.Fs.remove(log_path)
+        let _ = closed?
+        let bind_failed = text.contains("cannot listen")
         if !(ended && bind_failed && now_ns() < deadline) {
-            std.sys.Stdio.eprintln("mend-server did not start: $text${out.stderr}")
+            std.sys.Stdio.eprintln("mend-server did not start: $text")
             fail std.sys.IoError { kind: .TimedOut, path: "mend-server start" }
         }
         pause_ms(200)
@@ -122,12 +132,15 @@ priv fn start_server_env(bin: str, url: str, port: u16, extra: Vec<str>, env: Ve
 }
 
 /// Sends `signal` to the server, waits for it to end, and returns its log.
-priv fn end_server(move s: Srv, signal: i32) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn end_server(move s: Srv, signal: i32) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let Srv { child, port: _, log } = move s
     let _ = try std.sys.Process.kill(child.pid().to_u64(), signal)
-    let out = child.close()?
-    let text = std.bytes.to_str(log.view_of()) ?? ""
-    "$text${out.stderr}"
+    let closed = try child.close()
+    let text = srv_log(log)
+    // A log that is not there is gone already.
+    let _ = try std.sys.Fs.remove(log)
+    let _ = closed?
+    text
 }
 
 priv fn create_person_key(bin: str, url: str, name: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
@@ -332,7 +345,7 @@ priv fn log_in(cli: str, env: Vec<str>, port: u16, key: str, repo: str, mut fail
     check(mut failures, connected.code == 0 && connected.err.contains("connected your Codex API key ····0000"), "connect worked: $connected")
 }
 
-priv fn kill_quiet(move s: Srv) needs { std.sys.Process } { let _ = try end_server(move s, 9) }
+priv fn kill_quiet(move s: Srv) needs { std.sys.Process, std.sys.Fs } { let _ = try end_server(move s, 9) }
 
 priv fn abort_cli(move c: Cli) needs { std.sys.Process } {
     let Cli { child, .. } = move c

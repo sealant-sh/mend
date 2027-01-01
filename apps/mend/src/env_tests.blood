@@ -113,3 +113,64 @@ test "a load leaves out the names --skip gives and stores --rename's under their
     let refused = match try parse_args(["env", "load", "--rename", "JUSTONE"]) { .Ok(_) => "", .Err(u) => u.message.clone() }
     assert refused == "--rename takes OLD=NEW, such as OPENAI_API_KEY=MYAPP_OPENAI_API_KEY."
 }
+
+test "a name that is a variable now goes to the secrets only when --move names it, and when only the guess sent it there the refusal names --variables too" {
+    let held = EnvHeldNames { variables: ["DATABASE_URL", "PUBLIC_KEY", "PORT"], secrets: ["STRIPE_KEY"] }
+    let file = projectenv.parse_dotenv("DATABASE_URL=postgres://app:madeup-pw@db/app\nPUBLIC_KEY=ssh-ed25519-madeup\nPORT=8080\n")
+    // As it is: each name our guess sends to the secrets is refused, with both ways out.
+    let plan = env_plan(file.entries, LoadChoices {}, held.clone())
+    std.test.assert_eq("DATABASE_URL", plan[0].refused, "it is a variable now, and its value is a URL with a password in it; --move DATABASE_URL makes it a secret in this change, or --variables DATABASE_URL keeps it a variable")
+    std.test.assert_eq("PUBLIC_KEY", plan[1].refused, "it is a variable now, and its name looks like a secret's; --move PUBLIC_KEY makes it a secret in this change, or --variables PUBLIC_KEY keeps it a variable")
+    assert plan[2].refused.is_empty() && plan[2].lane == "variable"
+    // The command that stores the rest picks the safer way, the move; stored so, nothing is refused.
+    let fix = env_load_fix(".env", "id:0b1e2f3a", LoadChoices {}, plan, file.unread)
+    std.test.assert_eq("the fix", fix, "mend env load .env --project id:0b1e2f3a --move DATABASE_URL,PUBLIC_KEY")
+    let argv = std.text.split(fix, " ")
+    let .Ok(.EnvLoad { moves, .. }) = try parse_args(argv.view_of()[1..argv.len()].to_vec()) else { assert false; return }
+    let moved = env_plan(file.entries, LoadChoices { moves }, held.clone())
+    assert (moved.find { p => !p.refused.is_empty() }) is .None
+    assert moved[0].moves && moved[0].lane == "secret" && moved[1].moves && !moved[2].moves
+    let text = env_plan_text(".env", "web", moved, [])
+    assert text.contains("  DATABASE_URL  a secret, given direct: its value is a URL with a password in it; moved from the variables (--move)\n") && !text.contains("madeup-pw")
+    // Kept variables instead: stored as they are, the chosen one said, and a password in a URL said too.
+    let kept = env_plan(file.entries, LoadChoices { variables: ["DATABASE_URL", "PUBLIC_KEY"] }, held.clone())
+    assert (kept.find { p => !p.refused.is_empty() || p.lane != "variable" || p.moves }) is .None
+    let kept_text = env_plan_text(".env", "web", kept, [])
+    assert kept_text.contains("  PUBLIC_KEY  a variable (named in --variables)\n")
+    assert kept_text.contains("  DATABASE_URL  a variable (named in --variables); though its value is a URL with a password in it: everyone who sees the project can read it\n")
+    // Given as secrets by the person: the refusal names only the move.
+    let asked = env_plan(file.entries, LoadChoices { secrets: ["PORT"] }, held.clone())
+    std.test.assert_eq("PORT", asked[2].refused, "it is a variable now, whose value everyone who sees the project reads; --move PORT moves it to the secrets in this change")
+    // With --all-secret, --variables is the exception.
+    let all = env_plan(file.entries, LoadChoices { all_secret: true, variables: ["PORT"], moves: ["DATABASE_URL", "PUBLIC_KEY"] }, held.clone())
+    assert all[2].lane == "variable" && all[2].refused.is_empty() && all[0].lane == "secret" && all[0].moves
+    // A move of a name that is no variable now is a plain set.
+    let fresh = env_plan(file.entries, LoadChoices { moves: ["DATABASE_URL"] }, EnvHeldNames {})
+    assert fresh[0].lane == "secret" && !fresh[0].moves && fresh[0].refused.is_empty()
+}
+
+test "a secret never moves to the variables: one the guess would send there stays a secret, one --variables names is refused and its command keeps it, and mend env set says so" {
+    let held = EnvHeldNames { secrets: ["STRIPE_KEY", "APP_MODE"] }
+    let file = projectenv.parse_dotenv("STRIPE_KEY=sk_madeup\nAPP_MODE=fast\n")
+    let plan = env_plan(file.entries, LoadChoices { variables: ["STRIPE_KEY"] }, held.clone())
+    std.test.assert_eq("STRIPE_KEY", plan[0].refused, "it is a secret now, and a secret never moves to the variables, which would show what was hidden; --secrets STRIPE_KEY keeps it a secret")
+    // APP_MODE looks like no secret, but is one now: it stays one, and nothing is asked.
+    assert plan[1].refused.is_empty() && plan[1].lane == "secret" && plan[1].why == "as it is now" && !plan[1].moves
+    assert env_plan_text(".env", "web", plan, []).contains("  APP_MODE  a secret, as it is now\n")
+    let fix = env_load_fix(".env", "id:0b1e2f3a", LoadChoices { variables: ["STRIPE_KEY"] }, plan, file.unread)
+    std.test.assert_eq("the fix", fix, "mend env load .env --project id:0b1e2f3a --secrets STRIPE_KEY")
+    let argv = std.text.split(fix, " ")
+    let .Ok(.EnvLoad { secrets, variables, .. }) = try parse_args(argv.view_of()[1..argv.len()].to_vec()) else { assert false; return }
+    assert (env_plan(file.entries, LoadChoices { secrets, variables }, held).find { p => !p.refused.is_empty() }) is .None
+    std.test.assert_eq("set over a secret", secret_stays_words("STRIPE_KEY", "web"), "STRIPE_KEY is a secret of project web, and a secret never moves to the variables, which would show what was hidden. Nothing was set.")
+    std.test.assert_eq("a secret over a variable", variable_now_words("DATABASE_URL", "web", "id:0b1e2f3a"), "DATABASE_URL is a variable of project web now, whose value everyone who sees the project reads. Nothing was set. To make it a secret in one change, give --move: mend env set DATABASE_URL --secret --move --project id:0b1e2f3a")
+}
+
+test "--move and --variables read as they are written, and a name is not in --secrets and --variables both" {
+    assert parse_args(["env", "set", "DATABASE_URL", "--secret", "--move"])? == Cmd.EnvSet { project: "", name: "DATABASE_URL", value: "", secret: true, moves: true }
+    let bare = match try parse_args(["env", "set", "DATABASE_URL=x", "--move"]) { .Ok(_) => "", .Err(u) => u.message.clone() }
+    assert bare.contains("--move moves a variable to the secrets: give it with NAME --secret.")
+    assert parse_args(["env", "load", "--move", "A, B", "--variables", "C"])? == Cmd.EnvLoad { project: "", file: ".env", secrets: [], all_secret: false, yes: false, moves: ["A", "B"], variables: ["C"] }
+    let both = match try parse_args(["env", "load", "--secrets", "A,B", "--variables", "B"]) { .Ok(_) => "", .Err(u) => u.message.clone() }
+    assert both.contains("B is in both --secrets and --variables")
+}

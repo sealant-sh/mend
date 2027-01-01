@@ -129,7 +129,7 @@ priv fn change_env(g: access.Grant, changes: Vec<EnvChange>, expected: i64, op: 
             let lane_now = held.find { h => h.name == c.name }
             match lane_now {
                 .None => if c.remove { faults.push(EnvFault { name: c.name.clone(), code: "absent", why: "the project has no variable or secret named ${c.name}" }) },
-                .Some(h) => if !c.remove && h.lane != c.lane && !(c.moves && h.lane == "variable" && c.lane == "secret") { faults.push(EnvFault { name: c.name.clone(), code: "other_lane", why: "${c.name} is one of the project's ${h.lane}s: remove it first to make it a ${c.lane}" }) },
+                .Some(h) => if !c.remove && h.lane != c.lane && !(c.moves && h.lane == "variable" && c.lane == "secret") { faults.push(EnvFault { name: c.name.clone(), code: "other_lane", why: other_lane_words(c.name, h.lane) }) },
             }
         }
         if !faults.is_empty() { return EnvMade { set: EnvSet.Refused { faults } } }
@@ -172,6 +172,13 @@ priv fn change_env(g: access.Grant, changes: Vec<EnvChange>, expected: i64, op: 
         keep_op(tx, by, op, "", sql"jsonb_build_object('revision', $next::bigint)")?
         EnvMade { set: EnvSet.Done { revision: next }, count: n, name: one_name, change: one_change }
     })?
+}
+
+/// Why `name`, held in `lane_now`, is refused in the other lane: a variable moves to the secrets
+/// with `move` in the same change; a secret never moves to the variables.
+pub fn other_lane_words(name: str, lane_now: str) -> str {
+    if lane_now == "variable" { return "$name is one of the project's variables: give move with the change to move it to the secrets in one change" }
+    "$name is one of the project's secrets, and a secret never moves to the variables: that would show what was hidden"
 }
 
 /// What change `c` makes of a name held in `lane_now`: `added`, `changed`, `moved` (a variable's

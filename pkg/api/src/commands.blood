@@ -24,15 +24,20 @@ pub fn git_answer_command(answer: str, project: str, repository: str = "") -> st
 /// choices given: `secrets` and `all_secret` as the person gave them, `skip` names left out,
 /// `rename` pairs (`OLD=NEW`) stored under another name, and `skip_unread` to leave out the lines
 /// that are not read. The refusal of a load prints it, filled in.
-pub fn env_load_command(file: str, project: str, secrets: Vec<str>, all_secret: bool, skip: Vec<str>, rename: Vec<str>, skip_unread: bool) -> str {
+pub fn env_load_command(file: str, project: str, secrets: Vec<str>, all_secret: bool, skip: Vec<str>, rename: Vec<str>, skip_unread: bool, moves: Vec<str> = [], variables: Vec<str> = []) -> str {
     let out = "mend env load ${shell_word(file)} --project ${shell_word(project)}"
     if !secrets.is_empty() { out.push(" --secrets ${shell_word(std.text.join(secrets, ","))}") }
+    if !variables.is_empty() { out.push(" --variables ${shell_word(std.text.join(variables, ","))}") }
     if all_secret { out.push(" --all-secret") }
     if !skip.is_empty() { out.push(" --skip ${shell_word(std.text.join(skip, ","))}") }
     if !rename.is_empty() { out.push(" --rename ${shell_word(std.text.join(rename, ","))}") }
+    if !moves.is_empty() { out.push(" --move ${shell_word(std.text.join(moves, ","))}") }
     if skip_unread { out.push(" --skip-unread") }
     out
 }
+
+/// The command that sets secret `name` of `project` over the variable of that name, in one change.
+pub fn env_secret_move_command(name: str, project: str) -> str { "mend env set ${shell_word(name)} --secret --move --project ${shell_word(project)}" }
 
 /// The command that connects a login for `agent` (`codex` or `claude`).
 pub fn agent_connect_command(agent: str) -> str { "mend connect ${shell_word(agent)}" }
