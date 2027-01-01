@@ -48,6 +48,19 @@ test "a call's post carries the session's tools token as the server decodes it, 
     assert !std.text.show(t).contains(secret)
 }
 
+test "a call waits only for one of its own turn under way, never for a call of a turn that has ended or that was given up" {
+    let ended = ToolOpRec { op: "op-old", tool: "land", arguments: "{}", state: "taken", turn: "turn-3" }
+    // The call of the interrupted turn, whose answer the node is still bringing, holds up nothing.
+    assert !holds_up([ended.clone()], "turn-4")
+    // One of the running turn does.
+    assert holds_up([ended.clone()], "turn-3")
+    // Given up, it holds up nothing, in any turn.
+    assert !holds_up([ToolOpRec { op: "op-gone", tool: "land", arguments: "{}", state: "gone", turn: "turn-4" }], "turn-4")
+    // A record from before the node kept a call's turn counts as the running turn's.
+    assert holds_up([ToolOpRec { op: "op-unknown", tool: "land", arguments: "{}", state: "taken" }], "turn-4")
+    assert !holds_up([], "turn-4")
+}
+
 test "Claude Code is given Mend's MCP server by the guest's link, and allowed to call it" {
     let words = claude_tools()
     assert words.len() == 4 && words[0] == "--mcp-config" && words[2] == "--allowedTools" && words[3] == "mcp__mend"

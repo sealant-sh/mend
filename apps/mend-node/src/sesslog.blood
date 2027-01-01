@@ -190,6 +190,9 @@ pub struct ToolOpRec {
     pub tries: u64 = 0
     /// A post of it was heard: the server may have acted on it since.
     pub heard: bool = false
+    /// The turn that was running when the node took it: a call of a turn that has ended holds up
+    /// no call of the next one. Empty in a record from before it was kept.
+    @std.Json(omit_empty) pub turn: str = ""
 }
 
 /// The most requests a session keeps once they are done, so a repeated answer is known.

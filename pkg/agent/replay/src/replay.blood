@@ -101,8 +101,10 @@ stream() {
           # The answer is kept from inside the pipeline: an interrupted turn ends this function, not
           # the call, whose answer still comes.
           # `/workspace/repo/codex-die` ends the whole agent while it waits, as an agent that dies
-          # in a call would (kill: the agent's own script ends itself; $$ is its own pid).
-          while ! grep -q '"id":2' "$$out" 2>/dev/null; do [ -f /workspace/repo/codex-die ] && kill -KILL $$; sleep 0.1; done
+          # in a call would: the script, and this writer of its MCP server's input with it, so the
+          # server reads the end of its input as it does when a real agent dies (kill: the agent's
+          # own script ends itself; $$ is its own pid, and this subshell exits on its own).
+          while ! grep -q '"id":2' "$$out" 2>/dev/null; do [ -f /workspace/repo/codex-die ] && { kill -KILL $$; exit 1; }; sleep 0.1; done
           grep '"id":2' "$$out" >> "$$HOME/land-results/$$name"; } | "$$cmd" tools > "$$out" 2>> "$$HOME/land-results/mcp.err" ;;
     esac
   done

@@ -96,6 +96,24 @@ priv fn post_tool(s: Saving, node: str, op: str, token: str, gone: bool, tool: s
     call(s.port, "POST", "/node/tools", node, body)?
 }
 
+/// `text` as printf's octal escapes, so a script can hold it without its words being on any
+/// process's command line: printf, a shell builtin, gives it back.
+priv fn printf_octal(text: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(text).view_of() {
+        let v = b.to_u64()
+        out.push("\\${(v >> 6) & 7}${(v >> 3) & 7}${v & 7}")
+    }
+    out
+}
+
+/// A look for `needle` in every file of the workspace and in every process's environment and
+/// command line. The needle is given to grep on its standard input, never as a word of any
+/// command, so the look never finds itself; a process it finds is said by its pid and program.
+priv fn look_for(needle: str) -> str {
+    "n=\"$$(printf '${printf_octal(needle)}')\"; printf '%s\\n' \"$$n\" | grep -rlaF -f - / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev 2>/dev/null; for p in /proc/[0-9]*; do printf '%s\\n' \"$$n\" | grep -aqF -f - $$p/environ $$p/cmdline 2>/dev/null && echo \"$$p $$(tr '\\000' '\\n' < $$p/cmdline 2>/dev/null | head -1)\"; done; true"
+}
+
 /// When a test of the tools failed: what failed, and what each side said of the call, so the next
 /// run is never guesswork.
 priv fn tools_said(s: Saving, failures: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, ossl.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
@@ -333,6 +351,27 @@ priv fn land_ends(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns
             check(mut failures, git_ok(project, "cat-file -e refs/heads/mend/fix-held:held.txt"), "mend/fix-held is in the project's repository")
         }
         let _ = read_until_settled(s.port, s.r.key, s.sid, t2, 240_000)?
+        // 2b. A call waits, its turn is interrupted, and a prompt that calls `land` comes at
+        // once, as a person stops the agent and says "now push it": the new call is asked, never
+        // refused for the one whose turn ended and whose answer the node is still bringing.
+        let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'int\\n' > int.txt")?
+        let ti = prompt(s.port, s.r.key, s.sid, "land:fix-int", mut failures)?
+        if ask_for(s, seen, "fix-int", mut failures) is .Some((q, _)) {
+            seen.push(q.id.clone())
+            let int = call(s.port, "POST", "/sessions/${s.sid}/interrupt", s.r.key, "")?
+            check(mut failures, int.status == 200 || int.status == 202, "the turn with the call is interrupted: ${int.status} ${int.body}")
+            let _ = read_until_settled(s.port, s.r.key, s.sid, ti, 240_000)?
+            let tn = prompt(s.port, s.r.key, s.sid, "land:fix-next", mut failures)?
+            if ask_for(s, seen, "fix-next", mut failures) is .Some((q2, a2)) {
+                seen.push(q2.id.clone())
+                check(mut failures, a2.branch == "mend/fix-next", "the new call is asked, for its own branch: ${std.text.show(a2)}")
+                let no = answer_publish(s, q2.id, "decline")?
+                check(mut failures, no.status == 200, "and its ask is answered: ${no.status} ${no.body}")
+            }
+            let told = land_result(s, "fix-next", 1, 120_000)
+            check(mut failures, !told.contains("already under way"), "the new call was not refused for the one of the ended turn: $told")
+            let _ = read_until_settled(s.port, s.r.key, s.sid, tn, 240_000)?
+        }
         // 3. A discard waits for an ask; a stop closes it, and nothing is pushed.
         let _ = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf 'stop\\n' > stop.txt")?
         let t3 = prompt(s.port, s.r.key, s.sid, "land:fix-stop", mut failures)?
@@ -373,10 +412,15 @@ priv fn land_ends(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns
         let cleared = in_workspace(s.r, s.sid, "agent", "rm -f /workspace/repo/codex-die")?
         check(mut failures, cleared.status == (std.sys.Exit.Code { code: 0 }), "the agent's die mark is cleared: ${cleared.stderr}")
         // 5. No token anywhere in the workspace: its files, and every process's words, as root
-        // and as the agent, whose own environment root cannot read.
-        let look = "grep -rlaF -e '$token' / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev 2>/dev/null; for p in /proc/[0-9]*; do grep -aqF -e '$token' $$p/environ $$p/cmdline 2>/dev/null && echo $$p; done; true"
-        let as_root = in_workspace(s.r, s.sid, "root", look)?
-        let as_agent = in_workspace(s.r, s.sid, "agent", look)?
+        // and as the agent, whose own environment root cannot read. First a canary, planted in a
+        // file and in a process's environment, proves the look finds what is there.
+        let canary = "mend-look-canary-5b1d9e7a"
+        let planted = in_workspace(s.r, s.sid, "agent", "c=\"$$(printf '${printf_octal(canary)}')\"; printf '%s\\n' \"$$c\" > /tmp/look-canary; env LOOK_CANARY=\"$$c\" sleep 60 > /dev/null 2>&1 & true")?
+        check(mut failures, planted.status == (std.sys.Exit.Code { code: 0 }), "the canary is planted: ${planted.stderr}")
+        let seen = in_workspace(s.r, s.sid, "agent", look_for(canary))?
+        check(mut failures, seen.stdout.contains("/tmp/look-canary") && seen.stdout.contains(" sleep"), "the look finds the canary in a file and in a process: ${seen.stdout}${seen.stderr}")
+        let as_root = in_workspace(s.r, s.sid, "root", look_for(token))?
+        let as_agent = in_workspace(s.r, s.sid, "agent", look_for(token))?
         // A look the workspace refused prints nothing: it has to have run to say anything.
         check(mut failures, as_root.status == (std.sys.Exit.Code { code: 0 }) && as_agent.status == (std.sys.Exit.Code { code: 0 }), "the workspace was looked in, as root and as the agent: ${as_root.stderr}${as_agent.stderr}")
         check(mut failures, !token.is_empty() && as_root.stdout.trim().is_empty() && as_agent.stdout.trim().is_empty(), "no tools token in the workspace: ${as_root.stdout}${as_agent.stdout}")

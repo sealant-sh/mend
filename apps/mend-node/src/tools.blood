@@ -25,8 +25,20 @@ priv const TOOL_POST_MS: u64 = 5_000
 /// saves the workspace no more often than this, on the slot's own thread.
 pub const TOOL_MARK_GAP_MS: u64 = 10_000
 
-/// What the agent is told of a call while another is taken: the node carries one at a time.
+/// What the agent is told of a call while another of the same turn is taken: the node carries one
+/// at a time.
 pub const ONE_AT_A_TIME: str = "one of Mend's tools is already under way in this session: wait for its answer, then call again"
+/// How long a call waits for one of its own turn under way before it is refused: two looks, so a
+/// call whose answer is on its way is not refused for it.
+pub const TOOL_BUSY_WAIT_MS: u64 = 1_000
+
+/// Whether a call the agent makes now, in turn `turn`, waits for one the node took: one of the
+/// same turn still under way does; one of a turn that has ended, or that the agent gave up, does
+/// not. A call taken before the node kept its turn counts as the running turn's.
+pub fn holds_up(ops: Vec<ToolOpRec>, turn: str) -> bool {
+    for r in ops { if r.state == "taken" && (r.turn.is_empty() || r.turn == turn) { return true } }
+    false
+}
 
 /// What the agent is told when the server will not take a call: whether anything was done is
 /// known only if no post of it was ever heard.
@@ -104,18 +116,28 @@ pub fn tend_tools(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { s
             let _ = try c.tool_done(k.op, refused_call("Mend's tool ${k.tool} is not on for this session: nothing was done")) // discard: a call not answered now is answered at the next look
             continue
         }
-        // One call at a time: another while one is taken is answered at once, with no save.
-        if (s.st.tool_ops.find { r => r.state == "taken" }) is .Some(_) {
-            let _ = try c.tool_done(k.op, refused_call(ONE_AT_A_TIME)) // discard: a call not answered now is answered at the next look
+        // One call at a time in a turn: another while one of the same turn is taken waits a
+        // moment, then is answered, with no save. A call of a turn that has ended, whose answer
+        // the node is still bringing, holds up nothing.
+        let turn = open_turn_of(s)
+        if holds_up(s.st.tool_ops, turn) {
+            let first = s.tools_busy.lookup(k.op) ?? now
+            if !s.tools_busy.contains(k.op) { s.tools_busy.insert(k.op.clone(), now) }
+            if now < first + TOOL_BUSY_WAIT_MS { continue }
+            let gave = try c.tool_done(k.op, refused_call(ONE_AT_A_TIME))
+            if gave is .Err(_) { continue }
+            let _ = s.tools_busy.remove(k.op)
+            std.Log.log(.Info, "node.tools", "session ${s.st.session}: refused a call of ${k.tool}: another of this turn is under way", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.OUTCOME, "refused")])
             continue
         }
+        let _ = s.tools_busy.remove(k.op)
         // And no more than one save for tools in `TOOL_MARK_GAP_MS`: a later call waits for it.
         if now < s.tools_mark_ms + TOOL_MARK_GAP_MS { continue }
         s.tools_mark_ms = now
         // The files as they are now, saved first: what is asked about is the work as the call
         // found it. A save that fails is posted with why, so the server says it and ends the call.
         let (n, why) = if s.st.moved || lease_fenced(s.cfg.ctx.root, s.st.workspace) { (0u64, "another workspace took over") } else { mark_now(mut c) }
-        s.st.tool_ops.push(ToolOpRec { op: k.op.clone(), tool: k.tool.clone(), arguments: k.arguments.clone(), n, why: why.clone(), state: "taken" })
+        s.st.tool_ops.push(ToolOpRec { op: k.op.clone(), tool: k.tool.clone(), arguments: k.arguments.clone(), n, why: why.clone(), state: "taken", turn })
         changed = true
         std.Log.log(.Info, "node.tools", "session ${s.st.session}: took a call of ${k.tool}: capture $n${if why.is_empty() { "" } else { " ($why)" }}", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.OUTCOME, "taken")])
     }

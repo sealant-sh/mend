@@ -5,6 +5,7 @@ node.Claude Code keeps its own traffic to itself under Restricted alone, and a p
 node.Codex's settings name Mend's MCP server only with tools, asked nothing of Codex's own
 node.a Brokered change seconds after another reaches the proxy at once; only a failed try of the same version waits
 node.a Git set put in the proxy is done at its own version, whatever the agent login's is
+node.a call waits only for one of its own turn under way, never for a call of a turn that has ended or that was given up
 node.a call's post carries the session's tools token as the server decodes it, and nothing the node shows has it
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
 node.a child started while SIGTERM and SIGINT are watched blocks no signal, whichever way it starts
