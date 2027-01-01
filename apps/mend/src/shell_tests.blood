@@ -36,3 +36,9 @@ test "a refused terminal is said in words, and an ended frame's status is read" 
     assert notice.len() == 2 && notice[0].contains("~.") && notice[1].contains("can read what you type")
     assert shell_notice("s1", "abc", true)[0].starts_with("attached to")
 }
+
+test "the reset saves the cursor first, so leaving an alternate screen never on leaves it where it is" {
+    assert TERM_RESET.starts_with("\u{1b}7")
+    assert TERM_RESET.contains("\u{1b}[?1049l") && TERM_RESET.contains("\u{1b}[?25h") && TERM_RESET.contains("\u{1b}[?2004l")
+    assert REPLAY_CLEAR.starts_with(TERM_RESET) && REPLAY_CLEAR.ends_with("\u{1b}[H\u{1b}[2J")
+}

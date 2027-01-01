@@ -42,6 +42,8 @@ priv struct ShPlan {
     /// closed unanswered (`u64` max: for good).
     drop_first_on: str = ""
     away_ms: u64 = 0
+    /// While away, a connection is taken and never answered, as a server that went silent.
+    hang: bool = false
     /// The first line is closed with this code just after its prompt.
     close_first: u16 = 0
 }
@@ -113,6 +115,7 @@ priv fn sh_run(cli: str, root: str, args: str, steps: Vec<ShStep>, plan: ShPlan,
     let ended = false
     let away_until: u64 = 0
     let dropped_first = false
+    let hung: Vec<i32> = []
     let deadline = now_ns() + 90_000_000_000
     let polled = try {
         while now_ns() < deadline {
@@ -120,7 +123,10 @@ priv fn sh_run(cli: str, root: str, args: str, steps: Vec<ShStep>, plan: ShPlan,
             let accepted = try std.sys.Net.accept_nonblocking(server)
             match move accepted {
                 .Ok(conn) => {
-                    if now < away_until {
+                    if now < away_until && plan.hang {
+                        // Away and silent: the connection is held, and nothing is said on it.
+                        hung.push(std.os.into_raw(move conn))
+                    } else if now < away_until {
                         // Away: the connection goes unanswered.
                         std.sys.Net.close_quiet(move conn)
                     } else {
@@ -235,6 +241,7 @@ priv fn sh_run(cli: str, root: str, args: str, steps: Vec<ShStep>, plan: ShPlan,
     }
     let _ = polled
     if ws != 0 { std.sys.Net.close_quiet(std.os.from_raw(ws)) }
+    for h in hung { std.sys.Net.close_quiet(std.os.from_raw(h)) }
     std.sys.Net.close_quiet(move server)
     check(mut failures, step == steps.len(), "every step's keys were typed, ${step} of ${steps.len()}: ${std.text.show(out_of(mine))}")
     finish_cli(move mine, 10_000)?
@@ -403,6 +410,17 @@ test "mend shell never spins on a server that takes its line and drops it, and ~
             .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
         }
         check(mut failures, seen2.exit_after_ms < 1_500, "and at once, not after a try's time: ${seen2.exit_after_ms} ms")
+        // The line lost, and the next connection taken and never answered, as a server gone silent
+        // on a laptop that slept: ~. ends the try it is in, at once.
+        let seen3 = ShSeen {}
+        let steps3: Vec<ShStep> = [ShStep { after: "standin$$", keys: "ls\r" }, ShStep { after: "reconnecting", wait_ms: 300, keys: "~." }]
+        let ran3 = try sh_run(cli, "$root-h", "shell 0b9f", steps3, ShPlan { drop_first_on: "ls", away_ms: 18_446_744_073_709_551_615, hang: true }, mut seen3, mut failures)
+        match ran3 {
+            .Ok(r) => check(mut failures, r.code == 0 && r.out.contains("detached from"), "~. in a try that hangs detaches: $r"),
+            .Err(e) => check(mut failures, false, "ran: ${std.text.show(e)}"),
+        }
+        check(mut failures, seen3.exit_after_ms < 1_500, "and at once, not after the try's 5 s: ${seen3.exit_after_ms} ms")
+        std.sys.Fs.remove_tree("$root-h") ?? ()
         std.sys.Fs.remove_tree(root) ?? ()
         std.sys.Fs.remove_tree("$root-m") ?? ()
         assert check_all(failures)

@@ -94,6 +94,7 @@ mend.the discard command mend prints names the machine the person named, and rea
 mend.the escapes work at a line's start only, as ssh's do
 mend.the keeper says how the server or the node ended: a trap, out of memory, a signal or a failure
 mend.the property catches a filter that starts afresh at each event
+mend.the reset saves the cursor first, so leaving an alternate screen never on leaves it where it is
 mend.the server is given the console, and none when there is none
 mend.the text property also catches a filter that starts afresh at each event
 mend.wrong usage is refused with a plain reason

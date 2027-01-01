@@ -26,8 +26,13 @@ pub const SHELL_STEADY_MS: u64 = 5_000
 /// What puts the person's terminal back as it was before a program in the shell changed it: out of
 /// the alternate screen (1049, 1047, 47), the cursor shown, every mouse report (1000, 1002, 1003,
 /// 1006, 1015) and bracketed paste (2004) off, normal cursor keys and keypad, colours off. Raw
-/// mode's end does none of this. Written at every way out, and before a replay.
-pub const TERM_RESET: str = "\u{1b}[?1049l\u{1b}[?1047l\u{1b}[?47l\u{1b}[?25h\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?1015l\u{1b}[?2004l\u{1b}[?1l\u{1b}>\u{1b}[0m"
+/// mode's end does none of this. Written at every way out, and before a replay. It begins by
+/// saving the cursor (`ESC 7`): leaving the alternate screen restores the saved cursor even when
+/// the alternate screen was never on, which in xterm.js (the console's, VS Code's) puts it at the
+/// top left, and the last words and the next prompt would be written over the person's screen.
+/// Saved first, it comes back to where it is; after a full-screen program, the alternate screen
+/// kept its own, and the person's comes back as it was.
+pub const TERM_RESET: str = "\u{1b}7\u{1b}[?1049l\u{1b}[?1047l\u{1b}[?47l\u{1b}[?25h\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?1015l\u{1b}[?2004l\u{1b}[?1l\u{1b}>\u{1b}[0m"
 
 /// Before a replay: the resets, then the cursor home and the screen cleared. Not `ESC c`, which
 /// many terminals take as wiping their scrollback too.
@@ -492,6 +497,8 @@ priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -
                     let rr = r0.clone()
                     match rr.failed(.Lost, now) {
                         .Wait { at: next } => {
+                            // Said again: the replay of the line that came back cleared it away.
+                            raw_say("connection lost, reconnecting… (~. stops)")
                             back = .Some(rr)
                             back_at = next
                         },
