@@ -20,3 +20,9 @@ test "a repository that did not come in is said by its name, and how it came: cl
     assert several_failed_words("web", "https://x.test/acme/web", "git clone said no") == "web couldn't be cloned: git clone said no"
     assert several_failed_words("api", "/src/api", "no repository at /src/api") == "api couldn't be brought in: no repository at /src/api"
 }
+
+test "what the links script found the person's is read back path by path, any byte but NUL in one" {
+    let out = "taken\u{0}/workspace/repo/.claude/skills/api-check\u{0}taken\u{0}/workspace/repo/.agents/skills/a b\u{0}"
+    assert taken_of(std.bytes.of_str(out).view_of()) == ["/workspace/repo/.claude/skills/api-check", "/workspace/repo/.agents/skills/a b"]
+    assert taken_of(std.bytes.of_str("").view_of()).is_empty()
+}

@@ -122,6 +122,7 @@ node.the replay agents' scripts, land: included, are bash that parses
 node.the shells of a save's stop are stopped all at once, their exits heard, and waited for once
 node.two skills that would be linked under one name are neither linked, the clash said for each
 node.what a start queues for the background comes back once, one for each pair, and a record that names no process of ours ends none
+node.what the links script found the person's is read back path by path, any byte but NUL in one
 node.what the server's list no longer names, what is a day unused, and everything on forget-kept goes
 node.with every slot taken a session waits in line with its messages, and a failed one goes back
 node.with no turn to run, a changed login opens only a workspace held here; one not held here gets it in its proxy alone
