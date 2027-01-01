@@ -1,0 +1,33 @@
+- main:
+  - link "Back to Inbox":
+    - /url: /
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - text: Running
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change"
+    - tab "Saves"
+    - tab "Terminal" [selected]
+  - tabpanel "Terminal":
+    - list "Terminals":
+      - listitem:
+        - button "Terminal 1"
+        - button "End Terminal 1"
+    - button "New terminal"
+    - paragraph: "The agent is working in this workspace: what you change goes into its checkpoint."
+    - iframe
+    - group "Keys":
+      - button "Ctrl+C"
+      - button "Esc"
+      - button "Tab"
+      - button "← left"
+      - button "↑ up"
+      - button "↓ down"
+      - button "→ right"
+      - button "/ slash"
+      - button "- dash"
+      - button "| pipe"
+      - button "Ctrl , for the next key"
+    - text: After the terminal
+    - status

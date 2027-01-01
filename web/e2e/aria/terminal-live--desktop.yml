@@ -1,0 +1,45 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "Running 1"
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - text: Running
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change"
+    - tab "Saves"
+    - tab "Terminal" [selected]
+  - tabpanel "Terminal":
+    - list "Terminals":
+      - listitem:
+        - button "Terminal 1"
+        - button "End Terminal 1"
+    - button "New terminal"
+    - paragraph: "The agent is working in this workspace: what you change goes into its checkpoint."
+    - iframe
+    - text: After the terminal
+    - paragraph: "Esc then Tab leaves the terminal · Ctrl+Shift+C copies, Ctrl+Shift+V pastes · Don't type your own passwords or tokens here: the agent can read them."
+    - status

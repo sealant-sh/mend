@@ -37,6 +37,8 @@ interface State {
   readonly serverPage?: boolean;
   /** A server that keeps a store and repositories, so it answers a session's change. */
   readonly keepsChanges?: boolean;
+  /** A server whose terminals the stand-in shell answers (`MEND_SERVER_TEST_TERMINALS`). */
+  readonly terminals?: boolean;
   /** What to do once the page is a phone's, before its pictures: home is the inbox there. */
   readonly onPhone?: (page: Page) => Promise<void>;
 }
@@ -527,6 +529,117 @@ const STATES: ReadonlyArray<State> = [
       await signIn(page, server, ada);
       await page.goto(`${server.url}/s/${sid}`);
       await expect(page.getByRole("button", { name: "Send answer" })).toBeVisible();
+    },
+  },
+  {
+    name: "terminal-intro",
+    says: "A session's terminal before any opens: the three things to know where it opens, and Open a terminal",
+    terminals: true,
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Terminal" }).click();
+      await expect(page.getByRole("button", { name: "Open a terminal" })).toBeVisible();
+    },
+  },
+  {
+    name: "terminal-live",
+    says: "A live terminal while the agent works in the workspace: the terminals' list, the agent-working line, the hint line on a desktop and the key row on a phone",
+    terminals: true,
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Fix the cart total." })).body.id;
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      pg.sql(server.db, `UPDATE turns SET phase = 'running' WHERE id = '${turn}'`);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Terminal" }).click();
+      await page.getByRole("button", { name: "Open a terminal" }).click();
+      const frame = page.locator("iframe[title^=Terminal]:visible").contentFrame();
+      await expect(frame.locator(".xterm-rows")).toContainText("size", { timeout: 15_000 });
+      await frame.locator(".xterm-helper-textarea").focus();
+      await page.keyboard.type("echo the cart total\r");
+      await expect(frame.locator(".xterm-rows")).toContainText("echo the cart total");
+      await expect(page.getByText("The agent is working in this workspace: what you change goes into its checkpoint.")).toBeVisible();
+    },
+  },
+  {
+    name: "terminal-exited",
+    says: "A shell that exited with a status: its last screen kept, read-only, its words, Open a new terminal, and its entry in the list ended",
+    terminals: true,
+    expects: [/Data frame received after close/],
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Terminal" }).click();
+      await page.getByRole("button", { name: "Open a terminal" }).click();
+      const frame = page.locator("iframe[title^=Terminal]:visible").contentFrame();
+      await expect(frame.locator(".xterm-rows")).toContainText("size", { timeout: 15_000 });
+      await frame.locator(".xterm-helper-textarea").focus();
+      await page.keyboard.type(":end exit 3\r");
+      await expect(page.getByText("The shell exited with status 3.", { exact: true })).toBeVisible();
+    },
+  },
+  {
+    name: "terminal-stopped",
+    says: "The workspace stopped: its terminals ended in words, no new terminal offered, only how to start it again",
+    terminals: true,
+    expects: [/Data frame received after close/],
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Terminal" }).click();
+      await page.getByRole("button", { name: "Open a terminal" }).click();
+      const frame = page.locator("iframe[title^=Terminal]:visible").contentFrame();
+      await expect(frame.locator(".xterm-rows")).toContainText("size", { timeout: 15_000 });
+      pg.sql(server.db, `UPDATE sessions SET save_state = 'saved' WHERE id = '${sid}'`);
+      await expect(page.getByRole("button", { name: "New terminal", exact: true })).toBeDisabled();
+      await frame.locator(".xterm-helper-textarea").focus();
+      await page.keyboard.type(":end stopped\r");
+      await expect(page.getByText("The workspace stopped, so its terminals closed.", { exact: true })).toBeVisible();
+    },
+  },
+  {
+    name: "terminal-too-many",
+    says: "A fifth terminal refused by New terminal, in words, with no tab of its own",
+    terminals: true,
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Terminal" }).click();
+      await page.getByRole("button", { name: "Open a terminal" }).click();
+      const frame = page.locator("iframe[title^=Terminal]:visible").contentFrame();
+      await expect(frame.locator(".xterm-rows")).toContainText("size", { timeout: 15_000 });
+      for (let i = 0; i < 3; i++) await op.post(`/sessions/${sid}/terminals`, { rows: 24, cols: 80 });
+      await page.getByRole("button", { name: "New terminal", exact: true }).click();
+      await expect(page.getByText("This session has 4 terminals open, the most it can.")).toBeVisible();
+    },
+  },
+  {
+    name: "terminal-skipped",
+    says: "Output that was skipped, said in the console's own line above the terminal, never in the shell's text",
+    terminals: true,
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Terminal" }).click();
+      await page.getByRole("button", { name: "Open a terminal" }).click();
+      const frame = page.locator("iframe[title^=Terminal]:visible").contentFrame();
+      await expect(frame.locator(".xterm-rows")).toContainText("size", { timeout: 15_000 });
+      await frame.locator(".xterm-helper-textarea").focus();
+      await page.keyboard.type(":skip 4096\r");
+      await expect(page.getByText("Some output was skipped: the terminal shows the latest.")).toBeVisible();
     },
   },
   {
@@ -1854,9 +1967,14 @@ const picture = (state: State) =>
     test.info().annotations.push({ type: "says", description: state.says });
   });
 
-for (const state of STATES.filter((s) => s.keepsChanges !== true)) picture(state);
+for (const state of STATES.filter((s) => s.keepsChanges !== true && s.terminals !== true)) picture(state);
 
 test.describe("states of a server that keeps changes", () => {
   test.use({ keepsChanges: true });
   for (const state of STATES.filter((s) => s.keepsChanges === true)) picture(state);
+});
+
+test.describe("states of a server with terminals", () => {
+  test.use({ terminals: true });
+  for (const state of STATES.filter((s) => s.terminals === true)) picture(state);
 });

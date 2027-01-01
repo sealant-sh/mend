@@ -1,0 +1,23 @@
+- main:
+  - link "Back to Inbox":
+    - /url: /
+  - heading "Fix the cart total" [level=1]
+  - paragraph: checkout · Codex
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change"
+    - tab "Saves"
+    - tab "Terminal" [selected]
+  - tabpanel "Terminal":
+    - list "Terminals":
+      - listitem:
+        - button "Terminal 1 , ended"
+        - button "Close Terminal 1"
+    - button "New terminal" [disabled]
+    - alert:
+      - text: The workspace stopped, so its terminals closed. Files you changed in the repository were saved with it. Sending a message starts it again.
+      - button "Go to the conversation"
+    - iframe
+    - text: After the terminal
+    - status: "Terminal 1: The workspace stopped, so its terminals closed."

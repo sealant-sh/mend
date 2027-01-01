@@ -314,6 +314,58 @@ nothing to the clipboard (OSC 52 off), opens no link without a click that shows 
 and keeps a title a program sets inside its own tab; its renderer writes no HTML and passes
 Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
 
+## The console
+
+**The emulator, in a frame of its own.** The console draws a terminal with xterm.js 6.0.0 in
+`<iframe sandbox="allow-scripts" src="/frame/terminal">`, a page of its own (`web/terminal.html`, a
+second entry of the console's build), with no origin of its own. What a shell prints, the agent's
+or a repository's, then reaches no cookie, no storage and no API even through a hole in the
+emulator. The console keeps the WebSocket and its ticket; the frame never sees either.
+
+- **Its policy** (`FRAME_CSP`, `apps/mend-server/src/console.blood`): `default-src 'none';
+  script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self';
+  connect-src 'none'; frame-ancestors 'self'`, Trusted Types as in the console. Inline styles are
+  the emulator's, and only here: the console's own policy (`CONSOLE_CSP`) stays as it was, with
+  `frame-src 'self'` added.
+- **Its files, by name.** A frame with no origin loads its script and stylesheet as cross-origin
+  requests. The build's `manifest.json` names the frame's files (`frame`: its page, and what Vite's
+  manifest says it loads, followed through its imports), and the server gives those alone
+  `Access-Control-Allow-Origin: *`, never a path or a pattern. They hold nothing of anyone's. A
+  manifest that names a frame file the build lacks is a console not served.
+- **Its messages** (`web/src/terminal/messages.ts`), each side taking only these shapes, only from
+  the other's window (the console checks `e.source` and the opaque origin `"null"`; the frame checks
+  `window.parent` and posts to the console's origin, read from its own address):
+  - to the frame: `out` (bytes, at most 1 MiB), `reset`, `ended`, `theme` (plain colours, the 16
+    ANSI ones among them, and a font size), `focus`;
+  - from the frame: `ready` and `size` (rows 1–500, cols 1–1,000), `themed`, `in` (keys, at most
+    64 KiB), `title` (200), `link` (an address, 2,048), `drawn` (bytes), `copy` (1 MiB), `leave`.
+- **Back-pressure.** A browser can't stop reading a WebSocket, so the server's 1 MiB cut for a slow
+  viewer may never come. The frame says what it drew (xterm's `write` callback); past 8 MiB not yet
+  drawn, the console does as the server does: drops what waits, resets the screen, draws the last
+  256 KiB it kept, and says output was skipped, in a line of its own outside the terminal's text.
+- **Copy, paste, links, titles.** The frame may not write the clipboard: Ctrl+Shift+C (⌘C) sends its
+  selection to the console, which writes it only while `navigator.userActivation.isActive` (a key
+  in the frame activates the page above it for a moment; a compromised frame can't fake one), at
+  most 1 MiB, and says "Copied". Paste is the browser's own, Ctrl+Shift+V (⌘V); Ctrl+V is the
+  shell's ^V. A link the shell prints (OSC 8) is only reported: the console shows its address in a
+  dialog of its own and opens http and https alone, with `noopener`. OSC 52 is off (no clipboard
+  add-on). A title a program sets stays in its terminal's entry.
+- **Keyboard.** Tab is the shell's; Esc then Tab, with nothing typed between, leaves the terminal
+  (Esc then Shift+Tab goes back), so no keyboard is trapped. The × of a live terminal is "End
+  Terminal N": it closes with 1000 and the shell ends. On a phone a row of keys a phone lacks:
+  Ctrl+C, Esc, Tab, the arrows, `/`, `-`, `|`, and a Ctrl that takes the next key and goes off.
+- **Colours.** The terminal follows the console's light or dark theme from its first paint (the
+  frame is shown once it says `themed`). Its 16 ANSI colours are chosen to read at 4.5:1 or more on
+  each background (`web/src/lib/terminal.ts`, measured in its test).
+- **Tests** run against the server's stand-in shell (`MEND_SERVER_TEST_TERMINALS`): the browser
+  suite's `terminal.spec.ts` reads what the console sends off the socket itself, and the states
+  `terminal-*` picture each state in light and dark at 1280 and 390 px.
+
+**Two checks need what the browser suite hasn't:** a real phone, for its keyboard over the terminal
+(the key row staying above it and the prompt in view), and a real screen reader (VoiceOver or
+NVDA), for new output heard as it comes without the whole screen read again. Both are asked of a
+person once it is built.
+
 ## The pieces, in order
 
 1. **Access and the API, with the WebSocket** (one PR, #2440): `OpenTerminal`, the audit
