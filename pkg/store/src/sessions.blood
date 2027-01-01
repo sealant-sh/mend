@@ -39,6 +39,9 @@ pub fn create_session(g: access.Grant, project_id: str, title: str, agent: str =
         if !claim_op(tx, owner, op, "")? { return .None }
         let made = tx.scalar_opt<str>(sql"INSERT INTO sessions (project_id, owner_id, title, agent, approvals) SELECT p.id, $owner::uuid, $title, $agent, $approvals FROM projects p WHERE p.id = $project_id::uuid RETURNING id::text")?
         let .Some(id) = made else { return .None }
+        // A session of several keeps its repositories as they are now, in this transaction
+        // (`run_repositories`); one of one keeps none, and is its project's first.
+        let _ = tx.exec(sql"INSERT INTO session_repositories (session_id, position, repository_id) SELECT $id::uuid, row_number() OVER (ORDER BY r.position), r.id FROM repositories r WHERE r.project_id = $project_id::uuid AND (SELECT count(*) FROM repositories x WHERE x.project_id = $project_id::uuid) >= 2")?
         keep_op(tx, owner, op, id, sql"jsonb_build_object('session', $id::text)")?
         let select = session_select()
         .Some(tx.query_one<SessionRow>(sql"${sql.frag(select)} WHERE s.id = $id::uuid")?)

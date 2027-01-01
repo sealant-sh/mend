@@ -1,0 +1,26 @@
+namespace store
+
+/// A session of several repositories keeps its own list of them, as they were when it was made
+/// (docs/blood-repositories.md, "3. As built"): a row for each, in its order, written in the
+/// transaction that makes the session; none for a session of one, whose repository is its
+/// project's first, as it always was. A turn names them from here (`run_repositories`), so a
+/// session moved to another machine brings in exactly its own, and a repository added to its
+/// project later joins new sessions only. Each repository's address is read where it is now, so a
+/// session follows a repository's new address as it always did.
+///
+/// The sessions of several there are (made only where a test said so) take their project's list,
+/// which is what it was when they were made: nothing adds a repository to a project.
+pub const M0032_SESSION_REPOSITORIES: str = r#"
+CREATE TABLE session_repositories (
+    session_id uuid NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    position integer NOT NULL CHECK (position >= 1),
+    repository_id uuid NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    PRIMARY KEY (session_id, position),
+    UNIQUE (session_id, repository_id)
+);
+
+INSERT INTO session_repositories (session_id, position, repository_id)
+  SELECT s.id, row_number() OVER (PARTITION BY s.id ORDER BY r.position), r.id
+  FROM sessions s JOIN repositories r ON r.project_id = s.project_id
+  WHERE (SELECT count(*) FROM repositories x WHERE x.project_id = s.project_id) >= 2;
+"#

@@ -3,10 +3,23 @@ namespace store
 // Checkpoints, what of a capture they need, the derive cache, and landings. Every writer takes the
 // session's row, then the worktree's, as every other writer does (`removal.blood`).
 
+/// Why a checkpoint of a session of several repositories is refused, until each has its own. It
+/// reaches people and the agent.
+pub const SEVERAL_CHECKPOINT: str = "a session of several repositories has no checkpoints yet"
+/// What a landing of a session of several ends in, refused.
+pub const SEVERAL_LANDING: str = "this session has several repositories, and landing them isn't offered yet"
+
 /// A checkpoint is due for capture `n` of the worktree's `repo` chain: its row, and the need that
 /// keeps the capture from retention until it is derived. Inside a transaction that holds the
 /// worktree's row. A capture registered and gone since is refused at once: nothing can derive it.
 pub fn add_checkpoint(tx: sql.Tx, worktree: str, n: i64) needs { sql.Db } fails { sql.Error } {
+    // A session of several: its checkpoint is refused as it is written, in words, and nothing is
+    // kept for it. Its save holds every repository under one top directory, which no one commit
+    // is (PR 4 makes one for each). A landing of it then ends in those words, never waiting.
+    if tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM worktrees w JOIN session_repositories sr ON sr.session_id = w.session_id WHERE w.id = $worktree::uuid)")? {
+        let _ = tx.exec(sql"INSERT INTO checkpoints (worktree_id, n, state, why) VALUES ($worktree::uuid, $n, 'refused', $SEVERAL_CHECKPOINT) ON CONFLICT DO NOTHING")?
+        return
+    }
     let made = tx.exec(sql"INSERT INTO checkpoints (worktree_id, n) VALUES ($worktree::uuid, $n) ON CONFLICT DO NOTHING")?
     if made == 0 { return }
     let have = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM captures WHERE worktree_id = $worktree::uuid AND chain = 'repo' AND n = $n)")?
