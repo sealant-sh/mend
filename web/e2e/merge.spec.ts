@@ -70,6 +70,8 @@ test("the owner chooses how among the ways allowed, confirms what is merged, and
   await page.getByRole("alertdialog").getByRole("button", { name: "Merge #42" }).click();
   await expect(item).toContainText("Merging …");
   await expect(item.getByRole("button", { name: /Merge #42/ })).toHaveCount(0);
+  // Merge… is gone once it reads as merging: focus is on the landing's section.
+  await expect(page.getByRole("region", { name: "Land this change" })).toBeFocused();
   expect(sent).toHaveLength(1);
   expect(sent[0]?.body).toEqual({ pull, method: "squash", head: HEAD });
   expect(sent[0]?.op).toMatch(/.+/);

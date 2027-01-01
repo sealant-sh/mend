@@ -1,7 +1,6 @@
 import { InlineAlert } from "@mend/ui/components/banner";
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -19,6 +18,7 @@ import { type FormEvent, useRef, useState } from "react";
 import type { Failure } from "#/api/client.ts";
 import type { GitLoginView } from "#/api/generated.ts";
 import { connectGitLogin, removeGitLogin } from "#/api/routes.ts";
+import { useFocusAfterChange } from "#/components/focus-back.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
 import { failureOf, gitLoginsQuery } from "#/lib/queries.ts";
@@ -145,19 +145,23 @@ function GitLoginRow({ login, now, onReplace }: { readonly login: GitLoginView; 
   const queryClient = useQueryClient();
   const [removing, setRemoving] = useState(false);
   const [removeFailed, setRemoveFailed] = useState<Words | null>(null);
+  const [pending, setPending] = useState(false);
+  // A removed login's row goes: focus goes to the Git logins, once they are read again.
+  const after = useFocusAfterChange<HTMLButtonElement>();
   const forge = forgeOf(login.forge);
   const where = forgeAt(forge, login.host);
   const refused = login.state === "refused";
   const remove = async () => {
+    setPending(true);
     const r = await removeGitLogin(login.host);
-    setRemoving(false);
     // A login already gone (404) is what the person asked for: the list says so.
     if (r.ok || (r.failure.kind === "refused" && r.failure.status === 404)) {
       setRemoveFailed(null);
       await queryClient.invalidateQueries({ queryKey: ["git-logins"] });
-      return;
-    }
-    setRemoveFailed(failureWords(r.failure, "Removing the login"));
+      after.made();
+    } else setRemoveFailed(failureWords(r.failure, "Removing the login"));
+    setPending(false);
+    setRemoving(false);
   };
   return (
     <>
@@ -176,7 +180,16 @@ function GitLoginRow({ login, now, onReplace }: { readonly login: GitLoginView; 
         }
         control={
           <>
-            <Button variant="ghost" className="max-lg:h-11" onClick={() => setRemoving(true)} aria-label={`Remove ${where}…`}>
+            <Button
+              ref={after.ref}
+              variant="ghost"
+              className="max-lg:h-11"
+              onClick={() => {
+                after.arm();
+                setRemoving(true);
+              }}
+              aria-label={`Remove ${where}…`}
+            >
               Remove…
             </Button>
             <Button variant="outline" className="max-lg:h-11" onClick={onReplace} aria-label={`${refused ? "Reconnect" : "Replace"} ${where}…`}>
@@ -186,7 +199,7 @@ function GitLoginRow({ login, now, onReplace }: { readonly login: GitLoginView; 
         }
       />
       <AlertDialog open={removing} onOpenChange={setRemoving}>
-        <AlertDialogContent>
+        <AlertDialogContent finalFocus={after.finalFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove your Git login for {login.host}?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -195,9 +208,10 @@ function GitLoginRow({ login, now, onReplace }: { readonly login: GitLoginView; 
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => void remove()}>
-              Remove login
-            </AlertDialogAction>
+            {/* Not the dialog's own action, which closes it at once: it closes once the logins are read again. */}
+            <Button variant="destructive" className="max-lg:h-11" disabled={pending} onClick={() => void remove()}>
+              {pending ? "Removing…" : "Remove login"}
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

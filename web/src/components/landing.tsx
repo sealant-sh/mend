@@ -12,7 +12,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { newOperation } from "#/api/client.ts";
 import type { Landing, PullRequest } from "#/api/generated.ts";
 import { answerGit, askPullRequest, land, listLandings, listPullRequests, mergePullRequest } from "#/api/routes.ts";
-import { useFocusBack } from "#/components/focus-back.ts";
+import { useFocusAfterChange, useFocusBack } from "#/components/focus-back.ts";
 import { noStore, ReadQueue } from "#/lib/change.ts";
 import { bodyNote, draftBody, emptyWords, going, landingState, landRefusal, live, forgeName, forgeOf, mergeRefusal, movedWords, numbered, requestNoun, wayChoice, waysOf, pullable, pullRefusal, pullState, readPreview, type Refusal, shortCommit } from "#/lib/landing.ts";
 import { failureOf, read } from "#/lib/queries.ts";
@@ -430,7 +430,10 @@ function MergeControl({ session, projectId, pull: p, onAsked }: { readonly sessi
   const [refusal, setRefusal] = useState<(Refusal & { readonly reread: boolean }) | null>(null);
   // The pull request as it was when a merge was refused as moved: what changed is said once it is read again.
   const [seen, setSeen] = useState<PullRequest | null>(null);
-  const opener = useRef<HTMLButtonElement>(null);
+  // Merged, this control goes once the list is read again (`state` is no longer open): focus goes
+  // to the landing's section then, not to a button about to go (`useFocusAfterChange`).
+  const after = useFocusAfterChange<HTMLButtonElement>();
+  const opener = after.ref;
   const id = useId();
   // One way allowed needs no choice; none read yet leaves it to the server, which reads them first.
   // A way chosen that a read of the list no longer allows is no choice.
@@ -450,6 +453,7 @@ function MergeControl({ session, projectId, pull: p, onAsked }: { readonly sessi
     setPending(false);
     if (r.ok) {
       setOp(null);
+      after.leave();
       onAsked();
       return;
     }
@@ -484,7 +488,11 @@ function MergeControl({ session, projectId, pull: p, onAsked }: { readonly sessi
         <p className="text-meta text-foreground-2">{forgeName(forge)} hasn't said yet which ways its repository allows. Mend reads them before it merges, and asks you to choose if there are several.</p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" disabled={pending || method === null || head === ""} aria-describedby={method === null ? `${id}-choose` : head === "" ? `${id}-unread` : undefined} onClick={() => method !== null && setShown({ pull: p, head, base: p.base, method })}>
+        <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" disabled={pending || method === null || head === ""} aria-describedby={method === null ? `${id}-choose` : head === "" ? `${id}-unread` : undefined} onClick={() => {
+          if (method === null) return;
+          after.arm();
+          setShown({ pull: p, head, base: p.base, method });
+        }}>
           {pending ? `Asking ${forgeName(forge)}…` : `Merge ${what}…`}
         </Button>
         {method === null ? (

@@ -10,6 +10,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 
 import type { Me, MachineChanged } from "#/api/generated.ts";
 import { changeMachine, listMachines, removeMachine } from "#/api/routes.ts";
+import { useFocusAfterChange } from "#/components/focus-back.ts";
 import { QueryError, QueryPending } from "#/components/route-screens.tsx";
 import { changeRefusal, elsewhereFor, facts, isIn, type Machine, ordered, stateSentence, whoseWords } from "#/lib/machines.ts";
 import { failureOf, read } from "#/lib/queries.ts";
@@ -136,17 +137,20 @@ function MachineItem({ m, me, seen }: { readonly m: Machine; readonly me: Me; re
   const manage = mayManage(m, me);
   const id = useId();
 
-  const done = (r: MachineChanged) => {
+  // Read again before it settles, so focus knows what the change left (`useFocusAfterChange`).
+  const done = async (r: MachineChanged) => {
     setFailure(null);
     setSaid(sentence(r.said));
-    void queryClient.invalidateQueries({ queryKey: ["machines"] });
+    await queryClient.invalidateQueries({ queryKey: ["machines"] });
   };
   const change = async (draft: Parameters<typeof changeMachine>[1]) => {
     const r = await changeMachine(m.id, draft);
-    if (r.ok) done(r.data);
+    if (r.ok) await done(r.data);
     else setFailure(changeRefusal(r.failure));
     return r.ok;
   };
+  // Undrain is one press, and Drain takes its place: focus goes to what is there after.
+  const undrain = useFocusAfterChange<HTMLButtonElement>();
 
   return (
     <li className="grid gap-2 rounded-xl border px-4 py-3" aria-labelledby={`${id}-name`}>
@@ -177,7 +181,17 @@ function MachineItem({ m, me, seen }: { readonly m: Machine; readonly me: Me; re
               Rename…
             </Button>
             {isIn(m, "drained") ? (
-              <Button variant="outline" size="sm" className="max-lg:h-11" aria-describedby={`${id}-undrain`} onClick={() => void change({ action: "undrain" })}>
+              <Button
+                ref={undrain.ref}
+                variant="outline"
+                size="sm"
+                className="max-lg:h-11"
+                aria-describedby={`${id}-undrain`}
+                onClick={() => {
+                  undrain.arm();
+                  void change({ action: "undrain" }).then((ok) => (ok ? undrain.place() : undefined));
+                }}
+              >
                 Undrain
               </Button>
             ) : !isIn(m, "removing") ? (
@@ -257,30 +271,38 @@ function LimitForm({ m, onSave }: { readonly m: Machine; readonly onSave: (sessi
 }
 
 /** Removing a machine: what happens, in a dialog; nothing saved is lost, so no word is typed. */
-function RemoveControl({ m, elsewhere, onDone, onFailure }: { readonly m: Machine; readonly elsewhere: boolean; readonly onDone: (r: MachineChanged) => void; readonly onFailure: (w: Words) => void }) {
+function RemoveControl({ m, elsewhere, onDone, onFailure }: { readonly m: Machine; readonly elsewhere: boolean; readonly onDone: (r: MachineChanged) => Promise<void>; readonly onFailure: (w: Words) => void }) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
+  // A machine being removed has no Remove…: focus goes to the machine, once it is read again.
+  const after = useFocusAfterChange<HTMLButtonElement>();
   if (isIn(m, "removing")) return null;
-  const close = () => {
-    setOpen(false);
-    requestAnimationFrame(() => opener.current?.focus());
-  };
   const remove = async () => {
     setPending(true);
     const r = await removeMachine(m.id);
+    if (r.ok) {
+      await onDone(r.data);
+      after.made();
+    } else onFailure(changeRefusal(r.failure));
     setPending(false);
-    close();
-    if (r.ok) onDone(r.data);
-    else onFailure(changeRefusal(r.failure));
+    setOpen(false);
   };
   return (
     <>
-      <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setOpen(true)}>
+      <Button
+        ref={after.ref}
+        variant="outline"
+        size="sm"
+        className="max-lg:h-11"
+        onClick={() => {
+          after.arm();
+          setOpen(true);
+        }}
+      >
         Remove…
       </Button>
-      <AlertDialog open={open} onOpenChange={(o) => (o ? setOpen(true) : close())}>
-        <AlertDialogContent>
+      <AlertDialog open={open} onOpenChange={setOpen}>
+        <AlertDialogContent finalFocus={after.finalFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {m.name}?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -303,13 +325,14 @@ function RemoveControl({ m, elsewhere, onDone, onFailure }: { readonly m: Machin
 const FORGET_WORD = "forget";
 
 /** Forgetting a machine that won't come back: what it held is written off, so its word is typed. */
-function ForgetControl({ m, onDone }: { readonly m: Machine; readonly onDone: (r: MachineChanged) => void }) {
+function ForgetControl({ m, onDone }: { readonly m: Machine; readonly onDone: (r: MachineChanged) => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<MachineChanged | null>(null);
   const [failure, setFailure] = useState<Words | null>(null);
   const [typed, setTyped] = useState("");
   const [pending, setPending] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
+  // A machine forgotten is gone: focus goes to the list of machines, once it is read again.
+  const after = useFocusAfterChange<HTMLButtonElement>();
   const reading = useRef(0);
   const id = useId();
   useEffect(() => {
@@ -327,17 +350,20 @@ function ForgetControl({ m, onDone }: { readonly m: Machine; readonly onDone: (r
   const close = () => {
     reading.current += 1;
     setOpen(false);
-    requestAnimationFrame(() => opener.current?.focus());
   };
   const forget = async () => {
     if (preview === null || typed !== FORGET_WORD) return;
     setPending(true);
     const r = await changeMachine(m.id, { action: "forget", confirm: preview.code ?? "" });
-    setPending(false);
     if (r.ok && (r.data.lost ?? []).length === 0 && (r.data.code ?? "") === "") {
+      await onDone(r.data);
+      after.made();
+      setPending(false);
       close();
-      onDone(r.data);
-    } else if (r.ok) {
+      return;
+    }
+    setPending(false);
+    if (r.ok) {
       // Its code no longer stood: what it holds changed. Shown again, to be typed again.
       setPreview(r.data);
       setTyped("");
@@ -347,11 +373,20 @@ function ForgetControl({ m, onDone }: { readonly m: Machine; readonly onDone: (r
   const lost = preview?.lost ?? [];
   return (
     <>
-      <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setOpen(true)}>
+      <Button
+        ref={after.ref}
+        variant="outline"
+        size="sm"
+        className="max-lg:h-11"
+        onClick={() => {
+          after.arm();
+          setOpen(true);
+        }}
+      >
         Forget…
       </Button>
       <AlertDialog open={open} onOpenChange={(o) => (o ? setOpen(true) : close())}>
-        <AlertDialogContent>
+        <AlertDialogContent finalFocus={after.finalFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>Forget {m.name}?</AlertDialogTitle>
             <AlertDialogDescription>For a machine that won't come back. Its access ends, and what it holds that Mend's store doesn't is written off{preview === null ? "." : lost.length === 0 ? ": nothing." : ":"}</AlertDialogDescription>
@@ -394,19 +429,22 @@ function ForgetControl({ m, onDone }: { readonly m: Machine; readonly onDone: (r
  */
 function DrainControl({ m, describedBy, onDrain }: { readonly m: Machine; readonly describedBy: string; readonly onDrain: () => Promise<boolean> }) {
   const [open, setOpen] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
+  const [pending, setPending] = useState(false);
+  // Drained, Undrain takes this button's place: focus goes to the machine, once it is read again.
+  const after = useFocusAfterChange<HTMLButtonElement>();
   const going = m.running ?? 0;
-  const close = () => {
-    setOpen(false);
-    requestAnimationFrame(() => opener.current?.focus());
+  const press = () => {
+    after.arm();
+    if (going > 0) setOpen(true);
+    else void onDrain().then((ok) => (ok ? after.place() : undefined));
   };
   return (
     <>
-      <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" aria-describedby={describedBy} onClick={() => (going > 0 ? setOpen(true) : void onDrain())}>
+      <Button ref={after.ref} variant="outline" size="sm" className="max-lg:h-11" aria-describedby={describedBy} onClick={press}>
         Drain{going > 0 ? "…" : ""}
       </Button>
-      <AlertDialog open={open} onOpenChange={(o) => (o ? setOpen(true) : close())}>
-        <AlertDialogContent>
+      <AlertDialog open={open} onOpenChange={setOpen}>
+        <AlertDialogContent finalFocus={after.finalFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>Drain {m.name}?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -418,12 +456,17 @@ function DrainControl({ m, describedBy, onDrain }: { readonly m: Machine; readon
             <Button
               variant="destructive"
               className="max-lg:h-11"
+              disabled={pending}
               onClick={() => {
-                close();
-                void onDrain();
+                setPending(true);
+                void onDrain().then((ok) => {
+                  if (ok) after.made();
+                  setPending(false);
+                  setOpen(false);
+                });
               }}
             >
-              Drain {m.name}
+              {pending ? "Draining…" : `Drain ${m.name}`}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

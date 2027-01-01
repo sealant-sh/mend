@@ -79,8 +79,11 @@ test("rename, drain, undrain, sessions at once, remove and forget, each on the r
   await expect(studio.getByRole("button", { name: "Drain" })).toHaveAccessibleDescription(/it takes nothing new; each session on it is saved and stopped/);
   await studio.getByRole("button", { name: "Drain" }).click();
   await expect(studio).toContainText("Drained: it takes nothing new.");
+  // Undrain took the button's place: focus is on the machine, never lost at the top of the page.
+  await expect(studio).toBeFocused();
   await studio.getByRole("button", { name: "Undrain" }).click();
   await expect(studio.getByRole("button", { name: "Drain" })).toBeVisible();
+  await expect(studio).toBeFocused();
   await studio.getByRole("button", { name: "Sessions at once…" }).click();
   await studio.getByLabel("Sessions it runs at once").fill("2");
   await studio.getByRole("button", { name: "Save" }).click();
@@ -92,6 +95,7 @@ test("rename, drain, undrain, sessions at once, remove and forget, each on the r
   await expect(remove.getByRole("textbox")).toHaveCount(0);
   await remove.getByRole("button", { name: "Remove studio" }).click();
   await expect(studio).toContainText("Being removed");
+  await expect(studio).toBeFocused();
   // Forget, for a machine that won't come back: what is written off, and its word typed.
   const old = item(page, "old-box");
   await old.getByRole("button", { name: "Forget…" }).click();
@@ -102,6 +106,8 @@ test("rename, drain, undrain, sessions at once, remove and forget, each on the r
   await forget.getByRole("button", { name: "Forget old-box" }).click();
   await expect(forget).toHaveCount(0);
   await expect(item(page, "old-box")).toHaveCount(0);
+  // The machine is gone: focus is on the page it was on.
+  await expect(page.locator("main")).toBeFocused();
 });
 
 const json = (r: Route, body: unknown) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });

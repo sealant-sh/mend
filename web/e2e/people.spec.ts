@@ -128,6 +128,8 @@ test("two people with one name are each said with their login, in the list and i
   await expect(dialog).toContainText("They can be invited again");
   await expectAccessible(page);
   await dialog.getByRole("button", { name: "Remove Ada Lovelace (ada2)" }).click();
+  // Their row is gone: focus is on the members, never lost at the top of the page.
+  await expect(page.getByRole("region", { name: "Members" })).toBeFocused();
   await expect(page.getByText("Ada Lovelace (ada2)", { exact: true })).toHaveCount(0);
 });
 
@@ -169,6 +171,8 @@ test("an owner who makes themselves a member is asked first, since only another 
   await expect(mine).toBeFocused();
   await mine.selectOption("member");
   await dialog.getByRole("button", { name: "Become a member" }).click();
+  // The role control is gone with the owners' controls: focus is on the members.
+  await expect(page.getByRole("region", { name: "Members" })).toBeFocused();
   // A member now: the owners' controls are gone.
   await expect(page.getByRole("button", { name: "Invite someone" })).toHaveCount(0);
   await expect(page.getByText("Ada Lovelace (ada), you")).toBeVisible();

@@ -11,7 +11,7 @@ import type { Key } from "#/api/generated.ts";
 import { createKey, listKeys, revokeKey } from "#/api/routes.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
-import { useFocusBack } from "#/components/focus-back.ts";
+import { useFocusAfterChange, useFocusBack } from "#/components/focus-back.ts";
 import { ShownOnce } from "#/components/shown-once.tsx";
 import { type AccessKey, KEY_DAYS, keyLine, keyRefusal, keysInOrder, madeWords } from "#/lib/keys.ts";
 import { failureOf, read } from "#/lib/queries.ts";
@@ -153,15 +153,18 @@ function KeyRow({ k, org }: { readonly k: AccessKey; readonly org: string | null
   const queryClient = useQueryClient();
   const [asking, setAsking] = useState(false);
   const [failure, setFailure] = useState<Words | null>(null);
-  const opener = useRef<HTMLButtonElement>(null);
+  const [pending, setPending] = useState(false);
+  // A revoked key's row has no Revoke…: focus goes to the list it is in, once it is read again.
+  const after = useFocusAfterChange<HTMLButtonElement>();
   const revoke = async () => {
+    setPending(true);
     const r = await revokeKey(k.id);
+    if (r.ok) {
+      await queryClient.invalidateQueries({ queryKey: ["keys"] });
+      after.made();
+    } else setFailure(keyRefusal(r.failure, "Revoking the key"));
+    setPending(false);
     setAsking(false);
-    if (r.ok) void queryClient.invalidateQueries({ queryKey: ["keys"] });
-    else {
-      setFailure(keyRefusal(r.failure, "Revoking the key"));
-      requestAnimationFrame(() => opener.current?.focus());
-    }
   };
   return (
     <SettingRow
@@ -178,25 +181,29 @@ function KeyRow({ k, org }: { readonly k: AccessKey; readonly org: string | null
       control={
         k.state === "live" ? (
           <>
-            <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setAsking(true)} aria-label={`Revoke ${k.name}…`}>
+            <Button
+              ref={after.ref}
+              variant="outline"
+              size="sm"
+              className="max-lg:h-11"
+              onClick={() => {
+                after.arm();
+                setAsking(true);
+              }}
+              aria-label={`Revoke ${k.name}…`}
+            >
               Revoke…
             </Button>
-            <AlertDialog
-              open={asking}
-              onOpenChange={(o) => {
-                setAsking(o);
-                if (!o) requestAnimationFrame(() => opener.current?.focus());
-              }}
-            >
-              <AlertDialogContent>
+            <AlertDialog open={asking} onOpenChange={setAsking}>
+              <AlertDialogContent finalFocus={after.finalFocus}>
                 <AlertDialogHeader>
                   <AlertDialogTitle>Revoke {k.name}?</AlertDialogTitle>
                   <AlertDialogDescription>Whatever uses it stops at once: its open streams end within a second, and its next request is refused. A revoked key can't be used again; make a new one instead.</AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel>Keep it</AlertDialogCancel>
-                  <Button variant="destructive" className="max-lg:h-11" onClick={() => void revoke()}>
-                    Revoke {k.name}
+                  <Button variant="destructive" className="max-lg:h-11" disabled={pending} onClick={() => void revoke()}>
+                    {pending ? "Revoking…" : `Revoke ${k.name}`}
                   </Button>
                 </AlertDialogFooter>
               </AlertDialogContent>

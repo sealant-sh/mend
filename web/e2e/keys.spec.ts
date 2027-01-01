@@ -54,6 +54,8 @@ test("a key is made with a name, shown once, works, and stops working the moment
   await expect(dialog).toContainText("Whatever uses it stops at once");
   await dialog.getByRole("button", { name: "Revoke Laptop" }).click();
   await expect(row).toContainText("· revoked");
+  // Its Revoke… is gone: focus is on the list it was in, never lost at the top of the page.
+  await expect(page.getByRole("region", { name: "Your keys" })).toBeFocused();
   await expect(row.getByRole("button", { name: /^Revoke/ })).toHaveCount(0);
   expect(await asKey(server, key)).toBe(401);
 });

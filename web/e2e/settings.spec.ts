@@ -98,6 +98,8 @@ test.describe("on a server that keeps logins", () => {
     await expect(page.getByRole("alertdialog", { name: "Remove your Codex login?" })).toBeVisible();
     await page.getByRole("button", { name: "Remove login" }).click();
     await expect(page.getByText("Not connected. Your Codex sessions wait until you connect a login.")).toBeVisible();
+    // Its Remove… is gone: focus is on the agent logins, never lost at the top of the page.
+    await expect(page.getByRole("region", { name: "Agent logins" })).toBeFocused();
   });
 });
 
@@ -143,6 +145,7 @@ test.describe("Git logins, checked with a stand-in forge", () => {
     await expect(page.getByRole("alertdialog", { name: `Remove your Git login for ${forge.github}?` })).toBeVisible();
     await page.getByRole("button", { name: "Remove login" }).click();
     await expect(page.getByText(/^octo-cat on /)).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Git logins" })).toBeFocused();
     await expect(page.getByText(`tanuki on ${forge.gitlab}, a token ending 3c4d, connected just now.`)).toBeVisible();
     const left = await (await signInAs(server, ada)).get<{ logins: Array<{ host: string }> }>("/git-logins");
     expect(left.body.logins.map((l) => l.host)).toEqual([forge.gitlab]);
