@@ -211,6 +211,10 @@ Nothing else changes. A session still needs a project with exactly one repositor
 - **A repository's new address** (`follow_origin`, `repo_was`) is followed only for `REPO`
   itself, so for a session of several it does nothing: PR 3, with each repository's saves and
   restore, follows each by its own `was`.
+- **Two repositories with a skill of one `name:`.** Claude Code keeps them apart, each by its
+  link's name (`api-check`, `web-check`). Codex lists each by its own `name:`, so both show as one
+  name (`check`) with two files (`r1/api-check/SKILL.md`, `r1/web-check/SKILL.md`), and the model
+  must tell them apart by their paths. Not handled yet.
 - Saves and restore of each repository (PR 3), its MCP servers and settings (3b), checkpoints and
   diffs (PR 4), `land`, `pull_request` and the console (PR 5). Sessions of several stay refused
   until all of these are in.
