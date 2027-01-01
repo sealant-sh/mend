@@ -101,7 +101,8 @@ the commands and skills carried up. A new pinned version that changes any of tha
    each repository's commands and skills carried up by link, and a first and a second start
    measured at 1, 2 and 8. **2b**: one guest connection for each repository, side by side, only if
    2a's numbers say the start is the network's and the forge's, not git's on one machine.
-3. Saves and restore.
+3. Saves and restore, and each repository of a session following its new address
+   (`follow_origin`, which looks only at `REPO` itself today).
 3b. A repository's MCP servers, hooks and the rest of its settings, after a half page of its own.
 4. Checkpoints and diffs.
 5. `land` and `pull_request`, and the console. This includes its two reads of the first repository,
@@ -150,7 +151,8 @@ Nothing else changes. A session still needs a project with exactly one repositor
 - **The turn.** `ToNode.Run.repos` (node protocol 27) names every repository of a project of
   several, each its name, address and earlier addresses; `repo` and `repo_was` stay the first's. The
   server reads them for each turn (`store.run_repositories`), and none for a project of one. The
-  node keeps them with the session (`SessionState.repos`), as its first turn said them: a repository
+  node takes them with the session's first turn only, and keeps them (`SessionState.repos`,
+  `session_repos_after`): a session of one stays one whatever a later turn names, and a repository
   added to the project later joins new sessions only.
 - **Who may make one.** `session_repos_refusal`: a project of one, as always; of 2 to 8 only where
   `MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1` says, which the server says at its start, until PR 5;
@@ -164,9 +166,12 @@ Nothing else changes. A session still needs a project with exactly one repositor
     `bring_code`, in the project's order, on the workspace's one connection. #2452's keeping and
     bridge apply to each by its (project, address), and a machine keeps each repository of its
     sessions' projects (`kept_for_node`);
-  - **one 20 s on the forge for the whole start** (`KeepAt.forge_by_ms`, `forge_deadline`): each
-    repository gets the sooner of its own 20 s and what is left, and once it is spent the rest clone
-    as a first start does, fetched in the background after;
+  - **a start loses at most 20 s on its forges in all** (`forge_left_after`, `forge_look_ms`): a
+    look at a repository's forge that did not end with the kept pack in (refused, timed out, failed
+    after) spends what it took; a look that brought it in spends nothing, and neither does a clone.
+    Each look gets at most its own 20 s, and at most what is left; once none is left the rest clone
+    as a first start does, fetched in the background after. A project of one has its own 20 s, as
+    it always had;
   - **the first that fails ends the start by its name**: "docs couldn't be brought in: …", "web
     couldn't be cloned: …". None after it is brought in, nothing half made of it stays, and what the
     ones before it kept on this machine stays kept;
@@ -190,6 +195,15 @@ Nothing else changes. A session still needs a project with exactly one repositor
   in, the note and links, the person's files and links kept, the node started again bringing
   nothing in, a failure by name and the clean next start, a stop between; and the one allowance on
   a forge that stalls 25 s) and `several_docker_tests` (the pinned agents through the links).
+
+### Not built yet
+
+- **A repository's new address** (`follow_origin`, `repo_was`) is followed only for `REPO`
+  itself, so for a session of several it does nothing: PR 3, with each repository's saves and
+  restore, follows each by its own `was`.
+- Saves and restore of each repository (PR 3), its MCP servers and settings (3b), checkpoints and
+  diffs (PR 4), `land`, `pull_request` and the console (PR 5). Sessions of several stay refused
+  until all of these are in.
 
 ### Starts measured
 
@@ -224,7 +238,7 @@ What this says:
 - The rest, the workspace's runtime (0.2 to 1.7 s), grew from round to round as the workspaces of
   the rounds before stayed up and shipped their saves: it is the test's, not the number of
   repositories'.
-- **The one 20 s on the forge** counts from the start's beginning, so the clones of a start's new
-  repositories spend it too: 8 first clones took 16.8 s here. A start whose new repositories take
-  more than 20 s to clone clones the kept ones after them in full, as a first start does, and
-  says so (`kept.spent`).
+- **The 20 s on the forge** counted from the start's beginning when these were measured, so the
+  clones of a start's new repositories spent it too: 8 first clones took 16.8 s here. It now counts
+  only what a look lost (above), so clones of new repositories leave the kept ones after them their
+  time.

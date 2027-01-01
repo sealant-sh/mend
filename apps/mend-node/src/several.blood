@@ -17,14 +17,26 @@ pub fn several_names_problem(repos: Vec<SessRepo>) -> str {
     ""
 }
 
+/// The repositories a session holds after a turn that names `repos`: what its first turn named,
+/// for good. `repo` is the session's repository before this turn, '' before its first. A session of
+/// one stays one whatever a later turn names, and one of several keeps the ones it was made with:
+/// a repository added to the project joins new sessions only. Pure.
+pub fn session_repos_after(repo: str, held: Vec<SessRepo>, repos: Vec<nodeproto.RunRepo>) -> Vec<SessRepo> {
+    if !repo.is_empty() { return held.clone() }
+    let out: Vec<SessRepo> = []
+    for r in repos { out.push(SessRepo { name: r.name.clone(), url: r.url.clone(), was: r.was.clone() }) }
+    out
+}
+
 /// What a start says when repository `name` (at `url`) could not be brought in, with why.
 pub fn several_failed_words(name: str, url: str, why: str) -> str {
     "$name couldn't be ${if is_url(url) { "cloned" } else { "brought in" }}: $why"
 }
 
 /// Brings every repository of `w` into `REPO/<name>`, in the project's order, and returns the first
-/// one's commit, as a project of one returns its own. The start's time on the forge is one
-/// allowance for them all (`forge_deadline`). The first that fails ends the start, by its name:
+/// one's commit, as a project of one returns its own. What the start may lose on its forges is
+/// one allowance for them all (`forge_left_after`): a look that brings the kept pack in, and every
+/// clone, spend none of it. The first that fails ends the start, by its name:
 /// none after it is brought in, and nothing half made of it stays (`bring_code`), while what the
 /// ones before it kept on this machine stays kept for the next start.
 pub fn bring_all(mut c: guesthost.Conn<runtime.Channel>, w: Want, scratch_root: str, keep: KeepAt) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
@@ -33,16 +45,16 @@ pub fn bring_all(mut c: guesthost.Conn<runtime.Channel>, w: Want, scratch_root: 
     // What a start cut short left: the top directory and every repository in it.
     need(exec(mut c, w.user, clear_args(REPO, "/tmp"), "/", [])?, "clear $REPO")?
     need(exec(mut c, w.user, ["mkdir", "-p", "--", REPO], "/", [])?, "mkdir $REPO")?
-    let by = now_ms() + FORGE_START_MS
+    // What the start may lose on its forges, all its repositories together (`forge_left_after`).
+    let left = FORGE_START_MS
     let first = ""
     let i: u64 = 0
     for r in w.repos {
         if i > 0 { end_between_for_test(w, i) }
         let k = keep.clone()
         k.at = "$REPO/${r.name}"
-        k.forge_by_ms = by
         let t0 = now_ms()
-        let got = try bring_code(mut c, w.user, r.url, scratch_root, k)
+        let got = try bring_code_within(mut c, w.user, r.url, scratch_root, k, mut left)
         match move got {
             .Ok(base) => {
                 if i == 0 { first = base.clone() }
