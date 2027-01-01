@@ -226,6 +226,20 @@ class Starts(Tree):
             del gates.START_OWN["apps/a/src/a_tests.blood"]
 
 
+class ServerDatabase(Tree):
+    def test_a_db_test_of_the_servers_that_takes_the_stores_database_straight_fails_and_one_through_its_guard_passes(self):
+        straight = 'test "t" {\n    let .Some(url) = store.test_database_url("t") else {\n        assert store.database_unset()\n        return\n    }\n}\n'
+        self.put("apps/mend-server/src/a_tests.blood", straight)
+        self.fails(gates.starts, says=("apps/mend-server/src/a_tests.blood:2", "apps/mend-server/src/a_tests.blood:3", "server_database_url", "MEND_TEST_MAY_KILL"))
+        # Through the server's guard: passes.
+        self.put("apps/mend-server/src/a_tests.blood", straight.replace("store.test_database_url", "server_database_url").replace("store.database_unset", "server_database_unset"))
+        gates.starts()
+        # The guard itself, and another package's tests, take the store's helpers: they pass.
+        self.put("apps/mend-server/src/harness_tests.blood", straight)
+        self.put("pkg/store/src/a_tests.blood", straight)
+        gates.starts()
+
+
 class Ports(Tree):
     def test_a_fixed_port_in_the_ephemeral_range_fails_and_one_below_or_with_a_reason_passes(self):
         self.put(".github/workflows/blood.yml", "jobs:\n  a:\n    steps:\n      - run: tooling/s3-standin.sh mend-ci-s3 39000 out.env tls\n")

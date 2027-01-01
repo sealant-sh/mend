@@ -6,7 +6,6 @@ namespace mend.server
 /// The variable naming a built mend-server binary, for the tests that run the real program.
 pub const SERVER_BIN_ENV: str = "MEND_SERVER_BIN"
 
-/// The Postgres URL and the server binary, or `None` after saying on stderr that `name` was skipped.
 /// Why a test of the server's may not use the test database in a run whose `MEND_TEST_MAY_KILL` is
 /// `may_kill`, or "" when it may. Its db tests run only in a run CI or `gates.py run SUITE`
 /// started, as its rigs do (`needs_server`): a `blood test --tag db` over the whole workspace on
@@ -33,6 +32,7 @@ priv fn server_database_unset() -> bool needs { std.sys.Env } {
     store.database_unset() || !server_db_refusal(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty()
 }
 
+/// The Postgres URL and the server binary, or `None` after saying on stderr that `name` was skipped.
 priv fn needs_server(name: str) -> Option<(str, str)> needs { std.sys.Env, std.sys.Stdio } {
     let barred = testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "")
     if !barred.is_empty() {
