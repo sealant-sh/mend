@@ -201,7 +201,7 @@ pub fn live_requests(session_id: str) -> Vec<RequestRow> needs { sql.Db } fails 
 /// session runs on now. One of a settled turn is never given (`close_turn_requests` closes it).
 pub fn answers_due() -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
     let deadline = iso("r.deadline")
-    sql"SELECT r.session_id::text AS session_id, r.id, r.turn_id::text AS turn_id, s.node_id, r.ask, r.kind, r.title, r.reason, r.questions::text AS questions, r.state, r.decision, r.answers::text AS answers, r.why, $deadline AS deadline FROM agent_requests r JOIN sessions s ON s.id = r.session_id JOIN turns t ON t.id = r.turn_id WHERE r.state = 'answered' AND r.kind <> 'publish' AND t.phase <> 'settled' ORDER BY r.answered_at LIMIT 256".query_as<RequestRow>()?
+    sql"SELECT r.session_id::text AS session_id, r.id, r.turn_id::text AS turn_id, s.node_id, r.ask, r.kind, r.title, r.reason, r.questions::text AS questions, r.state, r.decision, r.answers::text AS answers, r.why, $deadline AS deadline, r.data, coalesce(r.landing_id::text, '') AS landing_id, r.answered_by IS NOT NULL AS by_person FROM agent_requests r JOIN sessions s ON s.id = r.session_id JOIN turns t ON t.id = r.turn_id WHERE r.state = 'answered' AND r.kind <> 'publish' AND t.phase <> 'settled' ORDER BY r.answered_at LIMIT 256".query_as<RequestRow>()?
 }
 
 /// Requests nobody answered by their deadline: declined by the server, and said so. Returns the
