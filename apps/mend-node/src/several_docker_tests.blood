@@ -64,11 +64,13 @@ test "the pinned Claude Code and Codex, started above two repositories as the no
         check_that(mut failures, read_out(out, "claude-req-4.json").contains("MARK-API-AGENTS"), "api's rules reached the model once it read them")
         // Codex: the note and api's skill through its link, from its first request; its turn done.
         let c1 = read_out(out, "codex/req-1.json")
-        check_that(mut failures, c1.contains("This project has several repositories") && c1.contains("MARK-API-CSKILL"), "Codex read the note and api's skill through its link from its first request")
+        check_that(mut failures, c1.contains("This project has several repositories"), "Codex read the note from its first request")
+        check_that(mut failures, c1.contains("MARK-API-CSKILL"), "Codex listed api's skill, through its link, in its first request")
         check_that(mut failures, read_out(out, "codex/req-2.json").contains("MARK-API-AGENTS"), "Codex read api's rules when the note sent it there")
         check_that(mut failures, read_out(out, "codex/rpc.log").contains("== turn completed"), "Codex finished its turn in a directory that is no git repository")
         if !failures.is_empty() {
             std.sys.Stdio.eprintln("--- links\n${read_out(out, "links.ls")}--- claude\n${read_out(out, "claude.err")}--- codex\n${read_out(out, "codex/drive.err")}---")
+            std.sys.Stdio.eprintln(codex_requests_said(out))
         }
         assert failures.is_empty()
     }
@@ -80,4 +82,32 @@ priv fn check_that(mut failures: Vec<str>, ok: bool, what: str) needs { std.sys.
         std.sys.Stdio.eprintln("check failed: $what")
         failures.push(what.clone())
     }
+}
+
+/// What Codex's requests held, for a failure: how many came, which markers each holds, and the
+/// first one's note and skills, as far as they go.
+priv fn codex_requests_said(out: str) -> str needs { std.sys.Fs } {
+    let lines: Vec<str> = ["--- codex's requests (other paths: ${read_out(out, "codex/req-other.txt").trim().replace("\n", ", ")})"]
+    let n: u64 = 1
+    while n <= 20 {
+        let r = read_out(out, "codex/req-$n.json")
+        if r.is_empty() { break }
+        let has: Vec<str> = []
+        for m in ["This project has several repositories", "MARK-API-CSKILL", "ccheck", "MARK-API-AGENTS", "api-ccheck", "skills"] { if r.contains(m) { has.push(m.clone()) } }
+        lines.push("request $n: ${r.len()} bytes, holds: ${std.text.join(has, "; ")}")
+        n += 1
+    }
+    let first = read_out(out, "codex/req-1.json")
+    for (what, marker) in [("the note", "several repositories"), ("skills", "## Skills"), ("skills", "skills"), ("AGENTS.md", "AGENTS.md")] {
+        match try first.find(marker) {
+            .Ok(at) => {
+                let from = if at > 300 { at - 300 } else { 0 }
+                let to = std.num.min(first.len(), at + 1500)
+                lines.push("--- the first request, around $what (\"$marker\"):\n${first[first.floor_char_boundary(from)..first.floor_char_boundary(to)]}")
+            },
+            .Err(_) => lines.push("--- the first request has no \"$marker\""),
+        }
+    }
+    lines.push("--- codex's tools: ${read_out(out, "codex/req-tools.txt").trim().replace("\n", ", ")}")
+    std.text.join(lines, "\n")
 }
