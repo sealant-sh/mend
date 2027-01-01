@@ -165,11 +165,13 @@ priv fn ensure_git(mut e: Engine, i: u64, session_id: str) -> (bool, str, Option
     if held != now.key {
         // Only now is a login opened: when something will be sent.
         let lends = open_lends(k, session_id, now)
+        let repos: u64 = 0
+        for b in lends { repos += b.repos.len() }
         let version = store.next_login_version()?
         let n = lends.len()
         tell(mut e, i, .Git { session: session_id.clone(), version, git: lends })
         e.links[i].git.insert(session_id.clone(), now.key.clone())
-        std.Log.log(.Info, "server.gitlend", if n == 0 { "the session's workspace holds no Git login" } else { "the session's workspace is lent $n Git login(s)" }, [.Str(telemetry.SESSION_ID, session_id), .Int(telemetry.REVISION, version.to_i64())])
+        std.Log.log(.Info, "server.gitlend", if n == 0 { "the session's workspace holds no Git binding" } else { "the session's workspace is given $n Git binding(s) for $repos repositories, at version $version" }, [.Str(telemetry.SESSION_ID, session_id), .Int(telemetry.REVISION, version.to_i64()), .Uint(telemetry.COUNT, repos)])
     }
     if now.reason is .Some(w) { (false, now.words.clone(), .Some(w)) } else { (true, "", .None) }
 }

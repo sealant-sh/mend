@@ -149,6 +149,8 @@ test "a project's repository takes a new address only when it shares its history
             let (_, o3) = turn_text(read_until_settled(port, r.key, saved_sid, t3, 300_000)?.view_of(), t3)
             check(mut failures, o3 == "completed", "it starts again and its turn completes: $o3")
             check(mut failures, origin_of(r, saved_sid) == moved, "its origin, from before the change, follows the new address: ${origin_of(r, saved_sid)}")
+            let saved_fetch = try in_workspace(r, saved_sid, "agent", "GIT_TERMINAL_PROMPT=0 git -C /workspace/repo fetch --quiet origin 2>&1; echo status=$$?")
+            check(mut failures, saved_fetch is .Ok(o) && o.stdout.contains("status=0"), "and it fetches from it, Restricted: ${std.text.show(saved_fetch)}")
             // No log holds either address.
             let slog = std.sys.Fs.read_text(server_log) ?? ""
             check(mut failures, !slog.contains("open/pub.git") && !slog.contains("open/other"), "the server's log holds no address")
@@ -156,12 +158,28 @@ test "a project's repository takes a new address only when it shares its history
         check(mut failures, ran is .Some(_), "ran without I/O errors")
         kill_bg(node)
         kill_bg(srv)
-        if !failures.is_empty() { std.sys.Stdio.eprintln("the forge saw:\n${std.text.join(forge_lines(f, "/"), "\n")}") }
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("the forge saw:\n${std.text.join(forge_lines(f, "/"), "\n")}")
+            std.sys.Stdio.eprintln("the bindings, as the server and the node said them:\n${binding_lines(r)}")
+        }
         end_lend_forge(f)
         let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
         end_rig(r)
         assert report(failures)
     }
+}
+
+/// What the server and the node said of the Git bindings and the proxy, for a failure's report:
+/// their records of the set, by count and version, and no address.
+priv fn binding_lines(r: Rig) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for (who, file) in [("server", "server.log"), ("node", "node.log")] {
+        let text = std.sys.Fs.read_text(rig_path(r, file)) ?? ""
+        for l in text.split("\n") {
+            if l.contains("Git binding") || l.contains("gitlend") || l.contains("proxy") || l.contains("origin") { out.push("$who: $l") }
+        }
+    }
+    std.text.join(out, "\n")
 }
 
 /// The events of `kind` in session `sid`'s record, once there is one, within `ms`.
@@ -252,12 +270,15 @@ test "a project made with a wrong address is corrected by mend, and the session 
             let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
             check(mut failures, o2 == "completed", "the same session's next turn completes from the new address: $o2")
             check(mut failures, origin_of(r, sid) == right, "its workspace's origin is the new address: ${origin_of(r, sid)}")
+            let got = try in_workspace(r, sid, "agent", "GIT_TERMINAL_PROMPT=0 git -C /workspace/repo fetch --quiet origin 2>&1; echo status=$$?")
+            check(mut failures, got is .Ok(o) && o.stdout.contains("status=0"), "and it fetches from it, Restricted: ${std.text.show(got)}")
         }
         check(mut failures, ran is .Some(_), "ran without I/O errors")
         kill_bg(node)
         kill_bg(srv)
         if !failures.is_empty() {
             std.sys.Stdio.eprintln("the forge saw:\n${std.text.join(forge_lines(f, "/"), "\n")}")
+            std.sys.Stdio.eprintln("the bindings, as the server and the node said them:\n${binding_lines(r)}")
             let nlog = std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""
             for l in nlog.split("\n") { if l.contains("node.slot") || l.contains("clone") { std.sys.Stdio.eprintln("node: $l") } }
         }
