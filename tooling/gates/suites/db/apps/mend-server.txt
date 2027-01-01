@@ -54,6 +54,7 @@ mend.server.a workspace that ends each time it starts fails the turn with how th
 mend.server.a workspace that ends while it starts is started again, and the first turn completes
 mend.server.a workspace that ends while it starts, in a Restricted project, is made again Restricted, and its proxy is given nothing again
 mend.server.an agent's pull_request asks once with its text as written, opens it byte for byte, answers the open one again, is half done when the forge refuses, and never goes out holding a secret
+mend.server.an entry the server would refuse goes in its place as a notice the person reads, the turn and the machine's other session go on, and a node started again says it once
 mend.server.an image of the node's own that no workspace names any more is forgotten after its grace, and one a workspace names, or not the node's own, is kept
 mend.server.an upgrade to a new image: a session whose workspace is here goes on at once, and a new session waits for the new image
 mend.server.another person's key gets 404 on every session route, the same as a missing session
