@@ -226,7 +226,7 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
         let clone_ms = (std.sys.Clock.now() - t1) / 1_000_000
         std.Log.log(.Info, "node.start", "the bundle, ${mib(bytes)}, came in in $in_ms ms", [.Str(telemetry.STATE, "start.clone.bundle"), .Uint(telemetry.BYTES, bytes), .Uint(telemetry.DURATION_MS, in_ms)])
         // Where it went: git, or the guest, and of the guest's part its waits for room.
-        std.Log.log(.Info, "node.start", "of it, ${times.git_ns / 1_000_000} ms waiting on git, ${times.put_ns / 1_000_000} ms putting its ${times.pieces} pieces in the guest in ${times.waits.calls} calls, of which the guest's input was full ${times.waits.full} times, ${times.waits.full_ns / 1_000_000} ms waiting for room", [.Str(telemetry.STATE, "start.clone.pieces"), .Uint(telemetry.DURATION_MS, times.put_ns / 1_000_000)])
+        std.Log.log(.Info, "node.start", "of it, ${times.git_ns / 1_000_000} ms waiting on git, ${times.put_ns / 1_000_000} ms putting its ${times.pieces} pieces in the guest in ${times.waits.calls} calls (${times.waits.send_ns / 1_000_000} ms sending them, ${times.waits.reply_ns / 1_000_000} ms waiting for the replies after), of which the guest's input was full ${times.waits.full} times, ${times.waits.full_ns / 1_000_000} ms waiting for room", [.Str(telemetry.STATE, "start.clone.pieces"), .Uint(telemetry.DURATION_MS, times.put_ns / 1_000_000)])
         std.Log.log(.Info, "node.start", "git cloned the bundle in $clone_ms ms", [.Str(telemetry.STATE, "start.clone.git"), .Uint(telemetry.DURATION_MS, clone_ms)])
     }
     // The workspace's git never repacks on its own: a repack writes every object again in new

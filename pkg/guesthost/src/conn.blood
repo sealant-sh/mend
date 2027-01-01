@@ -180,6 +180,11 @@ pub fn Conn.next<S: ?Discard + Stream>(mut c: Conn<S>, ms: u64) -> Option<guestp
 /// Sends `req` and waits up to `ms` for its reply.
 pub fn Conn.call_within<S: ?Discard + Stream>(mut c: Conn<S>, req: guestproto.Request, ms: u64) -> guestproto.Reply needs { std.sys.Clock } fails { Error } {
     let id = c.send(req)?
+    c.reply_within(id, ms)?
+}
+
+/// The reply to call `id`, sent already, within `ms`. Events meanwhile are kept.
+pub fn Conn.reply_within<S: ?Discard + Stream>(mut c: Conn<S>, id: u64, ms: u64) -> guestproto.Reply needs { std.sys.Clock } fails { Error } {
     let deadline = ms_now() + ms
     loop {
         let t = ms_now()
@@ -268,6 +273,10 @@ pub struct InputWaits {
     pub calls: u64 = 0
     pub full: u64 = 0
     pub full_ns: u64 = 0
+    /// Of the calls' time, how long sending each took (until the channel took its bytes), and
+    /// how long the reply took after.
+    pub send_ns: u64 = 0
+    pub reply_ns: u64 = 0
 }
 
 /// Input for a running process, waiting while earlier input is still unwritten.
@@ -285,7 +294,13 @@ pub fn Conn.write_input_counted<S: ?Discard + Stream>(mut c: Conn<S>, name: str,
         let piece = std.bytes.Bytes.with_capacity(end - at)
         piece.push_bytes(data[at..end])
         waits.calls += 1
-        match c.call(.Write { name: name.clone(), data: piece.into_vec() })? {
+        let s0 = std.sys.Clock.now()
+        let id = c.send(.Write { name: name.clone(), data: piece.into_vec() })?
+        let s1 = std.sys.Clock.now()
+        let reply = c.reply_within(id, CALL_MS)?
+        waits.send_ns += s1 - s0
+        waits.reply_ns += std.sys.Clock.now() - s1
+        match reply {
             .Done => {
                 at = end
                 full_since = .None
