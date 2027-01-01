@@ -150,6 +150,8 @@ pub fn vm_config(root: str, node: str, guest: str) -> (Monitor, runtime.vm.Confi
         disk_gib: number_var("MEND_NODE_VM_DISK_GIB", 20, 65_536)?
         kvm: std.sys.Env.var("MEND_NODE_TEST_KVM") ?? "/dev/kvm"
         runner: beside("MEND_NODE_RUNNER", "mend-runner")?
+        // `off`: every guest is reached through its relay process, as before the direct connect.
+        direct: (std.sys.Env.var("MEND_NODE_GUEST_SOCKET") ?? "") != "off"
         egress: egress_config()?
         no_ufo: (std.sys.Env.var("MEND_NODE_VM_NO_UFO") ?? "") == "1"
     }

@@ -3,6 +3,8 @@
 runtime.a binding with no login goes only under Restricted, for the repositories no rule of the policy covers; one with a login always
 runtime.a caller's own limit holds while the socket's threads are stuck
 runtime.a channel over a socket carries both ways, in order and whole, and its close ends the stream
+runtime.a channel to a socket with no relay carries both ways once started, and its close ends the stream
+runtime.a channel with no relay that was never started fails its first call, and its socket is closed with it
 runtime.a close ends a channel whose threads wait on the socket either way, and leaves no thread or descriptor
 runtime.a dial's word is its own, whole, and an empty one is never right
 runtime.a guest that sends faster than the node reads is held back by the socket, and the node then reads it all

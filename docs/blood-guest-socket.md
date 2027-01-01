@@ -120,7 +120,18 @@ connection. Before, the guest refused it with `InputFull`, and the host read for
 again. A fifth held `Write` is still refused with `InputFull`, as an older guest refuses every one,
 so a host goes on reading and asking again with either.
 
-## Not yet
+## A microVM's guest
 
-A microVM's guest is reached over vsock as before: no dial. The node connecting straight to the
-monitor's vsock socket is its own change.
+A microVM's guest has no dial: its node reaches it through its monitor's vsock socket, where Cloud
+Hypervisor and Marrow take `CONNECT <port>` and answer `OK <port>` once the guest accepted. Until
+now a relay process of this machine, `mend-guest connect --vsock`, did that and joined its pipes
+to the node's. Now the node opens the monitor's socket itself (`runtime.vm.hybrid_open`, within a
+quarter of the connect's limit and at most `DIRECT_MS`, 2 s), and the channel's threads move its
+bytes as they do a dialled socket's (`Channel.direct`, started by `start_socket`), with no relay.
+
+A monitor that does not answer in time, or a guest not listening yet (just after its boot), is
+reached through the relay as before, said at Debug (`reason` `no_direct`); `direct` at Debug says
+it went the direct way. Nothing needs to be let in: only the node's own user can open the
+monitor's socket, in its own directory. `MEND_NODE_GUEST_SOCKET=off` keeps every microVM on its
+relay too. What it saves is measured by the `vm` suite's `measured: a short connection to vm`,
+beside the Docker one.

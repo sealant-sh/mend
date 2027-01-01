@@ -433,3 +433,42 @@ test "a socket let in and never started is closed with its channel, and the far 
         assert std.sys.Fs.list("/proc/self/fd")?.len() == fds
     }
 }
+
+test "a channel to a socket with no relay carries both ways once started, and its close ends the stream" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.Log.Null } {
+        let (ours, theirs) = std.sys.Unix.pair()?
+        let c = Channel.start_socket(Channel.direct(move ours, "w1"))
+        assert c.is_socket()
+        let sent = try guesthost.Stream.send(mut c, std.bytes.of_str("to the guest").view_of())
+        assert sent.is_ok()
+        assert (read_all(theirs, 12, 10_000).to_str() ?? "") == "to the guest"
+        let told = try std.sys.Net.send(theirs, std.bytes.of_str("back").view_of())
+        assert told.is_ok()
+        let (got, ended) = node_read(mut c, 4, 10_000)
+        assert got == 4 && !ended
+        Channel.close(move c)
+        let rest = std.bytes.Bytes.new()
+        let n = try std.sys.Net.recv_upto(theirs, mut rest, 16)
+        assert n is .Ok(0)
+        std.sys.Net.close_quiet(move theirs)
+    }
+}
+
+test "a channel with no relay that was never started fails its first call, and its socket is closed with it" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let fds = std.sys.Fs.list("/proc/self/fd")?.len()
+        let (ours, theirs) = std.sys.Unix.pair()?
+        let c = Channel.direct(move ours, "w1")
+        let sent = try guesthost.Stream.send(mut c, std.bytes.of_str("x").view_of())
+        assert sent.is_err()
+        let into = std.bytes.Bytes.new()
+        let got = try guesthost.Stream.recv(mut c, mut into, 10)
+        assert got.is_err()
+        Channel.close(move c)
+        let rest = std.bytes.Bytes.new()
+        let n = try std.sys.Net.recv_upto(theirs, mut rest, 16)
+        assert n is .Ok(0)
+        std.sys.Net.close_quiet(move theirs)
+        assert std.sys.Fs.list("/proc/self/fd")?.len() == fds
+    }
+}

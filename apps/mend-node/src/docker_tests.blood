@@ -274,6 +274,10 @@ priv fn diff_keeps_bytes(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.F
         let off = k.vm_env.contains("MEND_NODE_GUEST_SOCKET=off")
         want(!ran.stderr.contains("stays on docker exec") && !ran.stderr.contains("that were not its guest's"), "no fallback to docker exec, and no connection refused: ${ran.stderr}")?
         want(ran.stderr.contains("its guest's bytes go over its socket") != off, if off { "with the socket off, nothing went over it: ${ran.stderr}" } else { "the guest's bytes went over its socket: ${ran.stderr}" })?
+    } else {
+        // A microVM's guest reached through its monitor's socket with no relay: its code went in
+        // that way, once the guest listened.
+        want(ran.stderr.contains("its guest is reached through its monitor's socket, with no relay"), "the microVM's guest was reached through its monitor's socket: ${ran.stderr}")?
     }
     let shown = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, ["diff", id.clone()]), std.sys.SpawnOptions.piped())?
     shown.close_stdin()
@@ -443,7 +447,8 @@ priv fn short_connections(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.
         if r.status != (std.sys.Exit.Code { code: 0 }) && bad.is_empty() { bad = "exec $round: ${r.stderr}" }
         if round % 2 == 0 { on_ms.push(took) } else { off_ms.push(took) }
     }
-    std.sys.Stdio.eprintln("measured: a short connection (mend-node exec of true: a connect, one call, a close), median of 10 each: over the socket ${median(on_ms)} ms, on docker exec alone ${median(off_ms)} ms; all over the socket ${std.text.show(on_ms)}, alone ${std.text.show(off_ms)}")
+    let (way, other) = if k.runtime == "vm" { ("through the monitor's socket", "through the relay") } else { ("over the socket", "on docker exec alone") }
+    std.sys.Stdio.eprintln("measured: a short connection to ${k.runtime} (mend-node exec of true: a connect, one call, a close), median of 10 each: $way ${median(on_ms)} ms, $other ${median(off_ms)} ms; all $way ${std.text.show(on_ms)}, $other ${std.text.show(off_ms)}")
     want(bad.is_empty(), "each exec ends well: $bad")?
     // Over the socket, and off: a person's command says nothing but its own output.
     for (which, kc) in [("over the socket", k.clone()), ("with the socket off", off.clone())] {
@@ -458,6 +463,18 @@ test "measured: what a short connection costs with the guest's socket and withou
     provide { std.sys.Host } {
         let .Some(k) = kit("docker") else {
             std.test.skip(SKIP)
+            return
+        }
+        short_connections(k)?
+    }
+}
+
+@tag("vm")
+@timeout(ms: 600_000)
+test "measured: what a short connection to a microVM costs through its monitor's socket and through its relay" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("vm") else {
+            std.test.skip(SKIP_VM)
             return
         }
         short_connections(k)?

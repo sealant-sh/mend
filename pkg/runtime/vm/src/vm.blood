@@ -35,7 +35,14 @@ pub struct Config {
     pub runner: str = ""
     /// Turn UDP fragmentation offload off on the guest's virtio-net device.
     pub no_ufo: bool = false
+    /// Whether `connect` reaches the guest through its monitor's vsock socket itself, its bytes
+    /// moved by the channel's threads: else through `guest connect`, a relay process of this
+    /// machine, as before. Either way the monitor's `CONNECT` is the same.
+    pub direct: bool = true
 }
+
+/// The most a direct connect waits for the monitor's answer (`connect`).
+pub const DIRECT_MS: u64 = 2_000
 
 /// What this runtime keeps of a workspace, in `workspace.json`. It is the node's own writing:
 /// nothing in it comes from the guest.
@@ -917,6 +924,21 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         // Each reach of the guest also brings back a network whose runner or proxy is gone. One
         // that cannot come back keeps the guest without a network; the guest is still reached.
         if !network_up(config, id) { let _ = try keep_network(config, rec) }
+        // The monitor's socket itself, its CONNECT answered within a quarter of the connect's
+        // limit: no relay process, and its bytes moved by the channel's threads, which the caller
+        // starts (`Channel.start_socket`: a layer's method cannot start a thread that reaches the
+        // services it was given). A guest not listening yet, or a monitor that does not answer,
+        // is reached through the relay as before.
+        if config.direct {
+            let opened = try hybrid_open(vsock_path(config, id), guestproto.CONTROL_PORT, std.num.min(DIRECT_MS, ms / 4))
+            match opened {
+                .Ok(fd) => {
+                    std.Log.log(.Debug, "node.dial", "workspace $id: its guest is reached through its monitor's socket, with no relay", [.Str("workspace_id", id), .Str("reason", "direct")])
+                    return runtime.Channel.direct(std.os.from_raw(fd), id)
+                },
+                .Err(e) => std.Log.log(.Debug, "node.dial", "workspace $id: its monitor's socket took no direct connection, so its relay is used: ${std.text.show(e)}", [.Str("workspace_id", id), .Str("reason", "no_direct")]),
+            }
+        }
         // The relay speaks Cloud Hypervisor's CONNECT and then joins its pipes to the guest.
         let cmd = std.sys.command(config.guest)
         cmd.args = ["connect", "--vsock", vsock_path(config, id), "--port", "${guestproto.CONTROL_PORT}"]
