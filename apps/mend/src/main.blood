@@ -469,7 +469,6 @@ priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, ag
     send_and_follow(mut io, at, session, short, prompt, json)?
 }
 
-/// `mend send`.
 /// `mend rename <session> <title>`: its owner gives it a title.
 priv fn rename(mut io: Io, at: Endpoint, wanted: str, title: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
@@ -480,6 +479,7 @@ priv fn rename(mut io: Io, at: Endpoint, wanted: str, title: str) -> u8 needs { 
     0
 }
 
+/// `mend send`.
 priv fn send(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     io.hold = true

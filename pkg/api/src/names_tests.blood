@@ -35,3 +35,89 @@ test "a long first line is cut at a word, with an ellipsis, in characters" {
     for _ in g.chars() { gc += 1 }
     assert gc <= NAME_CHARS && g.ends_with("…") && g.starts_with("καλημέρα")
 }
+
+test "marks and emphasis go only where they are marks and emphasis: a word's own keep" {
+    assert name_from_prompt("Fix user_id in snake_case_name.py") == "Fix user_id in snake_case_name.py"
+    assert name_from_prompt("3.5 upgrade breaks login") == "3.5 upgrade breaks login"
+    assert name_from_prompt("#123 is broken") == "#123 is broken"
+    assert name_from_prompt("--no-save is ignored") == "--no-save is ignored"
+    assert name_from_prompt("-1 is returned") == "-1 is returned"
+    assert name_from_prompt("`__init__` runs twice") == "__init__ runs twice"
+    assert name_from_prompt("__init__.py is empty") == "__init__.py is empty"
+    assert name_from_prompt("a*b is not a*c") == "a*b is not a*c"
+    assert name_from_prompt("2 * 3 is 6") == "2 * 3 is 6"
+    assert name_from_prompt("**bold** words") == "bold words"
+    assert name_from_prompt("_why_ this, and **that**.") == "why this, and that."
+    assert name_from_prompt("*not closed") == "*not closed"
+    assert name_from_prompt("`a_b` and `**x**`") == "a_b and **x**"
+    // A mark with a blank after it is one; `>` alone too.
+    assert name_from_prompt("1) first") == "first"
+    assert name_from_prompt(">>no space") == "no space"
+    assert name_from_prompt("####### seven") == "####### seven"
+    assert name_from_prompt("---\nunder a rule") == "under a rule"
+}
+
+test "a name is cut by characters and bytes both, and shows no mark that turns or hides text" {
+    let emoji = "😀".repeat(60)
+    let e = name_from_prompt(emoji)
+    assert e.len() <= MAX_NAME_BYTES && e.ends_with("…") && e.starts_with("😀😀")
+    assert (RenameDraft { name: e.clone() }).problem() == ""
+    let e59 = "😀".repeat(50)
+    assert name_from_prompt(e59).len() <= MAX_NAME_BYTES
+    assert name_from_prompt("\u{202e}gnp.exe fix\u{200f}") == "gnp.exe fix"
+    assert name_from_prompt("left\u{2066}in\u{2069}side \u{61c}x\u{feff}") == "leftinside x"
+    assert name_from_prompt("a\u{7}b\u{85}c") == "abc"
+    // A joiner in an emoji is kept.
+    assert name_from_prompt("👩\u{200d}💻 at work") == "👩\u{200d}💻 at work"
+}
+
+/// Pieces a prompt is drawn from: marks, emphasis, code, blanks, long words, wide characters, and
+/// the characters a title never shows.
+priv fn pieces() -> Vec<str> {
+    ["# ", "#", "> ", ">", "- ", "-", "* ", "*", "**", "_", "__", "`", "```", "~~~", "1. ", "3.5", "\n", "\r\n", " ", "\t", "word", "snake_case", "😀", "καλη", "\u{202e}", "\u{200f}", "\u{7}", "\u{85}", "\u{feff}", "https://x.y/z", "a".repeat(70), "😀".repeat(30), ".", ",", "("]
+}
+
+/// For any prompt, its name is none, or one a person could give: no wider than a list's line,
+/// trimmed, with nothing in it a title never shows.
+priv fn names_pass(name_of: fn(str) -> str, seed: u64) -> verify.Proof<()> {
+    let all = pieces()
+    verify.check(seed: seed, trials: 4000) { mut t =>
+        let prompt = ""
+        let len = t.pick(24)
+        for _ in 0u64..len { prompt = "$prompt${all[t.pick(all.len())]}" }
+        let name = name_of(prompt)
+        let chars: u64 = 0
+        let shows = true
+        for c in name.chars() {
+            chars += 1
+            if c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x202e || c == 0x200f || c == 0xfeff { shows = false }
+        }
+        let held = name.is_empty() || ((RenameDraft { name: name.clone() }).problem() == "" && name.trim() == name && chars <= NAME_CHARS && shows)
+        if !held {
+            t.show("prompt", prompt)
+            t.show("name", name)
+        }
+        held
+    }
+}
+
+/// A planted bug: the prompt's words as they are, up to a line's end, cut at 60 characters and not
+/// by bytes.
+priv fn name_uncut(prompt: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in prompt.chars() {
+        if n == NAME_CHARS || c == '\n' { break }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
+
+test "for any prompt, its name is none or one a person could give" {
+    names_pass(name_from_prompt, 1792).assert_ok()
+}
+
+test "the property catches a name cut by characters alone" {
+    verify.breaks("uncut", names_pass(name_uncut, 1792), .{}).assert_caught()
+}
