@@ -65,3 +65,4 @@
     - text: In 1 organization · this server's operator
     - paragraph: Bea Example (bea)
     - text: In 1 organization · disabled
+    - button "Enable Bea Example (bea)…": Enable…

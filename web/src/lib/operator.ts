@@ -62,6 +62,8 @@ export const operatorRefusal = (f: Failure, what: string): Words => {
     switch (f.code) {
       case "operator":
         return { title: "The operator's own account can't be disabled.", detail: "No one could then run the server." };
+      case "not_disabled":
+        return { title: "That account isn't disabled.", detail: "Someone may have enabled it already; the list is read again." };
       case "forbidden":
         return { title: "Only this server's operator does that, signed in with their password.", detail: sentence(f.message) };
       case "invalid":

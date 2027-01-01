@@ -68,6 +68,7 @@
     - button "Disable Dana Nakamura (dana.contractor-2027)…": Disable…
     - paragraph: Emeka Fernández-Castillo (emeka)
     - text: In 1 organization · disabled
+    - button "Enable Emeka Fernández-Castillo (emeka)…": Enable…
     - paragraph: Farah Ólafsdóttir (farah)
     - text: In 3 organizations
     - button "Reset link for Farah Ólafsdóttir (farah)": Reset link
@@ -102,6 +103,7 @@
     - button "Disable Mateo Okafor (mateo.contractor-2027)…": Disable…
     - paragraph: Nadia Nakamura (nadia)
     - text: In 1 organization · disabled
+    - button "Enable Nadia Nakamura (nadia)…": Enable…
     - paragraph: Oluwaseun Fernández-Castillo (oluwaseun)
     - text: In no organization
     - button "Reset link for Oluwaseun Fernández-Castillo (oluwaseun)": Reset link
@@ -136,6 +138,7 @@
     - button "Disable Valentina Example (valentina.contractor-2027)…": Disable…
     - paragraph: Wei Okafor (wei)
     - text: In 1 organization · disabled
+    - button "Enable Wei Okafor (wei)…": Enable…
     - paragraph: Ximena Nakamura (ximena)
     - text: In 1 organization
     - button "Reset link for Ximena Nakamura (ximena)": Reset link

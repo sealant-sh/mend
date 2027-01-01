@@ -67,7 +67,7 @@ test("the operator makes an organization with its first owner's invitation, invi
   await expect(orgRow(page, "Acme")).toContainText("of at most 5");
 });
 
-test("the operator gives an account a reset link, and disables one, saying first what happens", async ({ page, server, ada, context }) => {
+test("the operator gives an account a reset link, disables it, and enables it again, saying first what each does", async ({ page, server, ada, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const op = await signInAs(server, ada);
   const bea = await accept(server, (await invite(op)).link, "Bea Example", "bea");
@@ -86,13 +86,38 @@ test("the operator gives an account a reset link, and disables one, saying first
   await row.getByRole("button", { name: "Disable Bea Example (bea)…" }).click();
   const dialog = page.getByRole("alertdialog", { name: "Disable Bea Example (bea)?" });
   await expect(dialog).toContainText("Their sessions are saved and stopped, never discarded");
+  await expect(dialog).toContainText("You can enable the account again; their old keys and reset links stay revoked.");
   await expectAccessible(page);
   await dialog.getByRole("button", { name: "Disable Bea Example (bea)" }).click();
   await expect(row).toContainText("disabled");
-  await expect(row.getByRole("button")).toHaveCount(0);
+  await expect(row.getByRole("button", { name: "Reset link for Bea Example (bea)" })).toHaveCount(0);
+  // Focus goes to what took the button's place.
+  await expect(row.getByRole("button", { name: "Enable Bea Example (bea)…" })).toBeFocused();
   // Bea can't sign in any more.
-  const r = await fetch(`${server.url}/auth/sign-in`, { method: "POST", headers: { "Content-Type": "application/json", Origin: server.url }, body: JSON.stringify(bea) });
-  expect(r.status).not.toBe(200);
+  const beaSignsIn = () => fetch(`${server.url}/auth/sign-in`, { method: "POST", headers: { "Content-Type": "application/json", Origin: server.url }, body: JSON.stringify(bea) });
+  expect((await beaSignsIn()).status).not.toBe(200);
+  // Enabled again: her login and password open it; what she had stays, her old keys don't.
+  await row.getByRole("button", { name: "Enable Bea Example (bea)…" }).click();
+  const enable = page.getByRole("alertdialog", { name: "Enable Bea Example (bea) again?" });
+  await expect(enable).toContainText("Their old access keys and reset links stay revoked");
+  await expectAccessible(page);
+  await enable.getByRole("button", { name: "Enable Bea Example (bea)" }).click();
+  await expect(row).not.toContainText("disabled");
+  await expect(row.getByRole("button", { name: "Disable Bea Example (bea)…" })).toBeFocused();
+  expect((await beaSignsIn()).status).toBe(200);
+});
+
+test("the days an organization's first invitation works are sent as they are said: whole, and at most 30", async ({ page, server, ada }) => {
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/settings/server`);
+  await page.getByRole("button", { name: "Make an organization" }).click();
+  const form = page.getByRole("form", { name: "Make an organization" });
+  await form.getByLabel("Name").fill("Initech");
+  await form.getByLabel("Its invitation works for").fill("45");
+  const sent = page.waitForRequest((r) => new URL(r.url()).pathname === "/operator/organizations" && r.method() === "POST");
+  await form.getByRole("button", { name: "Make it, with its first owner's invitation" }).click();
+  expect((await sent).postDataJSON()).toEqual({ name: "Initech", days: 30 });
+  await expect(page.getByRole("group", { name: "A link shown once" })).toContainText("the first owner of Initech, for 30 days.");
 });
 
 test("a long list of accounts can be searched by name or login", async ({ page, server, ada }) => {
