@@ -93,6 +93,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `project add` | `--json` `--name` `--shared` | | S | object | cli rows S |
 | `project git allow\|without` | `--repository` | | S | | cli rows S |
 | `project ls` | `--json` | | S | lines | cli rows S |
+| `project address` | `--repository` | | F | | a project's repository takes a new address only when it shares its history |
 | `project network` | `--json` | | S | indented | cli rows S |
 | `project network allow\|remove` | | | S | indented | cli rows S |
 | `project network set standard\|restricted` | | | S | indented | cli rows S |

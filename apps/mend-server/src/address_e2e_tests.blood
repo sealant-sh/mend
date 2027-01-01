@@ -120,7 +120,7 @@ test "a project's repository takes a new address only when it shares its history
             check(mut failures, still.body.contains("smart/open/pub.git"), "and the address is as it was: ${still.body}")
             // History that moved on: the base commit is no tip, and on no default branch. The
             // commits-only look at every branch finds it, and the address is taken.
-            let on = sh_run("$at project address $ref '$base/smart/open/moved-on.git' --login ada --password-file '$pw' 2>&1")?
+            let on = sh_run("$at project address $ref '$base/smart/open/moved-on.git' --repository 1 --login ada --password-file '$pw' 2>&1")?
             check(mut failures, on.status == (std.sys.Exit.Code { code: 0 }) && on.stdout.contains("at its new address"), "a repository whose history holds the base commit off its tips is taken: ${on.stdout}")
             // The same repository at another address: changed, by its advertised tips alone.
             let moved = "$base/open/pub.git"
