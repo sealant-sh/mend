@@ -144,7 +144,7 @@ test "the relay's one thread: viewers that never read, the smallest frames and p
                     let (raw, _, _) = open_term(p, sids[s], key, [])?
                     if raw == 0 { failures.push("a slow viewer of session $s did not open"); continue }
                     slow.push(raw)
-                    let _ = try raw_send(raw, ws_input(":emit 50000000\r")) // discard: a send that fails leaves that viewer idle, which the count below shows
+                    let _ = try raw_send(raw, ws_input(":emit 50000000\r"))
                 }
             }
             check(mut failures, slow.len() == 32, "32 viewers that never read: ${slow.len()}")
@@ -220,7 +220,7 @@ test "the relay's one thread: viewers that never read, the smallest frames and p
             let r = send(p, "POST", "/sessions/${sids[4]}/terminals", key, "", "", r#"{"rows":24,"cols":80}"#)?
             let (gt, _) = ticket_of(r)
             let gfd = connect(p)?
-            let _ = try std.sys.Net.send(gfd, std.bytes.of_str(ws_request(sids[4], gt, key_auth(key))).view_of()) // discard: the connection goes at once either way
+            let _ = try std.sys.Net.send(gfd, std.bytes.of_str(ws_request(sids[4], gt, key_auth(key))).view_of())
             std.sys.Net.close_quiet(move gfd)
             for _ in 0u64..3 { let _ = send(p, "POST", "/sessions/${sids[4]}/terminals", key, "", "", r#"{"rows":24,"cols":80}"#)? }
             let freed_at = now_ns()

@@ -387,7 +387,7 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
             if !vs[i].done && !(stop_at != 0 && now >= stop_at) { continue }
             std.sys.Net.close_quiet(std.os.from_raw(vs[i].raw))
             if !vs[i].replaced { Hub.terminal_closed(vs[i].id, now, vs[i].bytes_in, vs[i].bytes_out, if vs[i].why.is_empty() { "closed" } else { vs[i].why }) }
-            let _gone: Option<Viewer> = try vs.remove(i) // discard: `i` indexes a viewer just read, so the remove cannot fail
+            let _gone: Option<Viewer> = try vs.remove(i)
         }
         if stop_at != 0 && vs.is_empty() { return }
         if !busy { sleep_ms(if vs.is_empty() { 50 } else { 5 }) }

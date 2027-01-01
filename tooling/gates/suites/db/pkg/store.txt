@@ -116,6 +116,7 @@ store.the migrations make every table, apply once and stay recorded
 store.the store's abandon of a workspace that never held its worktree, and its placement, take the model's every step
 store.the store's ledger writers take the model's every step, from every state of the small space
 store.the store's ledger writers take the model's steps along seeded walks at the full bounds
+store.the terminals a server that died left open are closed as lost at the next start, once
 store.two asks of one branch moments apart, into the default branch and into it by name, are one pull request, and a row that would be a second is settled as the one there
 store.what metrics read of the database: the queue and its oldest, and only sessions whose save failed as work at risk, aged from the first failure
 store.while a long transaction runs, a change is sent once, not at every look
