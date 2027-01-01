@@ -50,13 +50,20 @@ pub fn forge_listed(said: str) -> Result<Listed, str> {
 /// `ls-remote` of `url`'s HEAD, branches and tags, HEAD's branch with it.
 pub fn forge_list_args(url: str) -> Vec<str> { ["ls-remote", "--symref", "--", url.clone(), "HEAD", "refs/heads/*", "refs/tags/*"] }
 
-/// The fetch into the kept repository `bare` of exactly the objects `ids` reach, from `url`:
-/// wanted by id (protocol v2 takes any the forge lets this person reach), no ref written from the
-/// forge's, no tag followed, nothing of a submodule.
-pub fn forge_fetch_args(bare: str, url: str, ids: Vec<str>) -> Vec<str> {
-    let args: Vec<str> = ["-C", bare.clone(), "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", url.clone()]
-    for i in ids { args.push(i.clone()) }
-    args
+/// The fetch into the kept repository `bare` of exactly the objects the ids on its standard input
+/// reach (`forge_fetch_input`), from `url`: wanted by id (protocol v2 takes any the forge lets this
+/// person reach), no ref written from the forge's, no tag followed, nothing of a submodule. The ids
+/// go on standard input, never the command line: a repository of tens of thousands of refs would
+/// pass the system's limit on its length.
+pub fn forge_fetch_args(bare: str, url: str) -> Vec<str> {
+    ["-C", bare.clone(), "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--stdin", "--", url.clone()]
+}
+
+/// What `forge_fetch_args`' git reads: each id, one a line. Pure.
+pub fn forge_fetch_input(ids: Vec<str>) -> str {
+    let out = ""
+    for i in ids { out.push("$i\n") }
+    out
 }
 
 /// The node's git for a forge, as its whole environment: nothing inherited, so no `NO_PROXY`,
@@ -85,6 +92,13 @@ pub fn forge_env(proxy: std.Redacted<str>, ca: str, home: str, path: str) -> Vec
         ("protocol.allow", "never"),
         ("protocol.https.allow", "always"),
         ("transfer.bundleURI", "false"),
+        // A fetch that is not getting anywhere ends: under 1 KiB a second for 30 s.
+        ("http.lowSpeedLimit", "1024"),
+        ("http.lowSpeedTime", "30"),
+        // What comes in is kept as the pack it came as, however small: the first fetch's pack is
+        // the one the start sends (`forge_fresh`).
+        ("fetch.unpackLimit", "1"),
+        ("transfer.unpackLimit", "1"),
         ("gc.auto", "0"),
         ("maintenance.auto", "false"),
         ("filter.lfs.process", ""),
@@ -143,4 +157,39 @@ pub fn forge_scrub(said: str, token: std.Redacted<str>) -> str {
     let t = token.expose()
     if t.is_empty() { return said.clone() }
     said.replace(t, "<redacted>")
+}
+
+/// Whether git's words for a fetch by id that failed say an id is no longer one the forge serves:
+/// a ref moved after the listing, and listing again may help. Nothing else is tried again. Pure.
+pub fn forge_ref_moved(said: str) -> bool {
+    let s = said.lower()
+    s.contains("not our ref") || s.contains("unadvertised object") || s.contains("no such remote ref")
+}
+
+/// What a pair whose fetch passed what one pack may be leaves beside its lock
+/// (`<key>.big`): how far it came, in bytes, and when, in ms of the wall's clock.
+@derive(Eq, Show)
+pub struct KeptBig {
+    pub bytes: u64
+    pub at_ms: u64
+}
+
+pub fn kept_big_text(b: KeptBig) -> str { "${b.bytes} ${b.at_ms}\n" }
+
+pub fn kept_big_of(text: str) -> Option<KeptBig> {
+    let parts = text.trim().split(" ")
+    if parts.len() != 2 { return .None }
+    let bytes: Option<u64> = try std.num.parse_u64(parts[0])
+    let at: Option<u64> = try std.num.parse_u64(parts[1])
+    match (bytes, at) {
+        (.Some(b), .Some(a)) => .Some(KeptBig { bytes: b, at_ms: a }),
+        _ => .None,
+    }
+}
+
+/// Whether a pair found too big is not fetched now, at `now_ms` with this machine's `limit`:
+/// within a day of it, and while the limit has not grown past what it reached. Whatever its refs:
+/// a repository too big stays too big. Pure.
+pub fn kept_big_holds(b: KeptBig, now_ms: u64, limit: u64, grace_ms: u64 = KEPT_GRACE_MS) -> bool {
+    now_ms < b.at_ms + grace_ms && limit <= b.bytes
 }

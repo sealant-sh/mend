@@ -11,8 +11,10 @@ node.a changed network policy waits a few seconds for the logins its proxy holds
 node.a child started while SIGTERM and SIGINT are watched blocks no signal, whichever way it starts
 node.a failed preparation tries again further and further apart, at most ten minutes
 node.a fetch git refused object by object is told apart from one that failed otherwise, and git's words never keep a token
+node.a first fetch into an empty kept repository keeps one pack, holding exactly what the listed ids reach
 node.a first start on a fresh machine takes the pair's lock and keeps its pack, and a second start meanwhile goes unkept
 node.a forge's kept repository takes the kept pack as its own, linked, counted once, and goes on with a newer pack
+node.a forge's repository too big is not fetched again for a day or until the limit grows, and the sweep and forget-kept clear what says so
 node.a guest that no longer has the process, or has it stopped already, counts as stopped
 node.a hello waits a quarter of a second for each proxy's word, three seconds for all, well inside the server's ten
 node.a host the session's own agent calls by itself is marked as that, only when refused as not listed
@@ -68,6 +70,7 @@ node.every code the node's sources send is one of its words
 node.lingering is said as it is, and not knowing is not a no
 node.of what a forge lists only HEAD, its branch, branches and tags count: a pull request's head is never kept
 node.one that may still run, or whose runtime cannot say, is never made again
+node.only a ref that moved is fetched again, and a pair too big waits a day or a bigger limit
 node.only a workspace this start made, not running, with no base or no record, is made again
 node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else

@@ -60,13 +60,37 @@ machine keeps, as the sections below say (`apps/mend-node/src/forge_fetch.blood`
 - **The kept repository** is `repo.git` in the pair's directory. A pack kept for a newer set takes
   the pair's place with it, so a fetch brings only what is new. Once a pack of it is kept, its own
   packs become that pack's files, linked, and the loose objects it holds go (`kept_link_repo`).
-  Its refs are set to the listed ones alone, so the next fetch tells the forge what it has.
+  Its refs are set to the listed ones alone, so the next fetch tells the forge what it has. The
+  kept pack is in place under its own name before any other pack goes, so a node killed between
+  the two leaves every object there.
 - **What a repository takes.** A repository whose pack is 100 MiB takes about 100 MiB here, not
   200: the kept pack and the kept repository's pack are the same file. What later fetches bring
   comes beside it until the next set's pack is kept. `kept_room` counts the pair's directory,
   each file once, in the limit and in the sweep.
+- **The first fetch's pack is the start's pack.** A fetch by id into an empty kept repository
+  brings the objects those ids reach and nothing else, and git keeps them as one pack, indexed as
+  it came (`fetch.unpackLimit=1`). The start sends that pack as it is (`forge_fresh_pack`: its
+  SHA-1 read as a stream, checked both sides as a kept pack's is), and keeps it; it is not packed
+  again. A plain test fetches by id into an empty repository and compares the pack's objects with
+  `rev-list --objects` of the ids: the same, and nothing of an unlisted branch. A later fetch, into
+  a repository that holds more, is packed from the listed ids as before.
 - **Its limit.** The bridge counts the bytes back from the proxy and ends every connection past
-  what one pack may be (`kept_max`). The node then drops the pair: too big to keep.
+  what one pack may be (`kept_max`). The node then drops the pair: too big to keep. It is
+  remembered (`<key>.big` beside the pair's lock, whatever its refs, with how far it came): no
+  start fetches it again for a day, or until what this machine may keep grows past that. A pack
+  fetched whole but too big to keep is remembered the same way. Its starts clone as before, and
+  pay for one transfer, not two.
+- **How long it may take.** A listing has 60 s; a fetch 5 minutes in all, and ends sooner when it
+  gets nowhere (under 1 KiB a second for 30 s: `http.lowSpeedLimit`, `http.lowSpeedTime`). Only a
+  ref that moved between the listing and the fetch (the forge's "not our ref") is listed and
+  fetched again, once; any other failure goes straight on to the clone. The ids go to git on its
+  standard input (`fetch --stdin`): a repository of tens of thousands of refs never passes the
+  system's limit on a command line. What the bridge said of a fetch that came to nothing (a
+  refusal, a proxy that did not answer) is a record, scrubbed.
+- **What a person sees meanwhile.** The session says `starting`, as it does through today's
+  clone: the listing and the fetch are part of the start, and the first start of a repository on
+  a machine is where they take the longest. Its steps are the node's records (`kept.fetched`,
+  `start.code`, with how long each took and which way the code came).
 - **A refusal git makes** of an object (`transfer.fsckObjects`) is remembered with its set of refs
   (`refused` in the pair's directory), said once, and that set is never fetched again. A new set
   is tried.
