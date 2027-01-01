@@ -437,6 +437,7 @@ port has no `/metrics`, and no kind of key opens it (`apps/mend-server/src/metri
   | `db_connections_in_use`, `_idle`, `_max` | the database pool |
   | `lease_held` | 1 when this server holds the engine lease and has recovered its turns |
   | `event_streams` | event streams open |
+  | `terminals`, `terminal_viewers` | terminals open, a ticket not yet used counted (at most 64), and those a viewer is connected to now (docs/blood-terminals.md) |
   | `api_workers_busy`, `api_workers_max` | API requests a worker is answering now, and the workers (`API_WORKERS`): at the most, a request waits |
   | `slots_held{kind}`, `slots_max{kind}` | slots of slow work held, and how many there are: `verify_bulk`, `verify_small`, `derive`, `diff`, `hash`, `forge`, `push`, `store` (the store's slow calls on API workers) and `recover` (those of them that are recovers' walks). At the most, more of that work waits or is refused. A new kind is a row in `Hub.slots_held` and one in `slot_bounds()` |
   | `nodes_connected` | machines whose channel is open and said hello |

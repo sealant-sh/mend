@@ -52,7 +52,7 @@ priv fn table() -> Vec<(Action, Who, Else, bool)> {
         (.ReadNetwork, .Member, .Refused, true), (.ChangeNetwork, .OwnerWhoSees, .Refused, false),
         (.ReadEnv, .Member, .Refused, true), (.ChangeEnv, .CreatorOrOwnerWhoSees, .Refused, true),
         (.ReadSession, .Member, .Refused, true), (.Steer, .SessionOwner, .Refused, true), (.StopSession, .SessionOwnerOrOwner, .Refused, true), (.Land, .SessionOwner, .Refused, true), (.UseTool, .SessionOwner, .Refused, true), (.MergePullRequest, .SessionOwner, .Refused, true),
-        (.Export, .SessionOwner, .Refused, true), (.Discard, .SessionOwner, .Refused, true), (.DeleteSession, .SessionOwner, .Refused, true), (.Recover, .SessionOwner, .Refused, true),
+        (.Export, .SessionOwner, .Refused, true), (.Discard, .SessionOwner, .Refused, true), (.DeleteSession, .SessionOwner, .Refused, true), (.Recover, .SessionOwner, .Refused, true), (.OpenTerminal, .SessionOwner, .Refused, true),
         (.ChangeRole, .Owner, .Hidden, false), (.RemoveMember, .OwnerOfOther, .OwnersRefused, true), (.Leave, .Themselves, .OwnersRefused, true), (.ResetLink, .OwnerOfPlainMember, .OwnersRefused, false),
         (.ListKeys, .Oneself, .Hidden, false), (.CreateKey, .Oneself, .Hidden, false), (.RevokeKey, .Oneself, .Hidden, false), (.ChangePassword, .Oneself, .Hidden, false), (.SignOut, .Oneself, .Hidden, false),
         (.SwitchOrg, .Oneself, .Hidden, false), (.ApproveMachine, .Oneself, .Hidden, false),
@@ -232,6 +232,9 @@ test "an owner stops a session they cannot read, and reads nothing of it" {
     let shared = Target.Session { org: "o1", creator: "ann", shared: true, owner: "ann" }
     assert decide(owner, Action.Steer, shared) == Verdict.Refused
     assert decide(owner, Action.Land, shared) == Verdict.Refused
+    // Nobody opens a shell in another person's workspace, an organization's owner included.
+    assert decide(owner, Action.OpenTerminal, private) == Verdict.Hidden
+    assert decide(owner, Action.OpenTerminal, shared) == Verdict.Refused
 }
 
 test "a grant is for the action, the person and the organization it was checked for" {

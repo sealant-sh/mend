@@ -1,0 +1,195 @@
+namespace mend.server
+
+// Terminals, the HTTP side (docs/blood-terminals.md, "The bytes' way"). `POST
+// /sessions/{id}/terminals` runs on a worker and checks everything, with refusals a browser can
+// read; it answers a ticket. `GET /sessions/{id}/terminal` is the WebSocket, answered on the
+// reactor from memory alone: the ticket, spent once, by the credential it was asked with, from an
+// `Origin` the server is reached at when that is a cookie. The connection then goes to the relay
+// thread (relay.blood), and the feeder decides access again (`recheck_terminals`).
+
+/// The router's id for the terminal's WebSocket.
+pub const TERMINAL_ROUTE: u32 = 124
+
+/// The hash of the credential a request carries, the one `caller_of` reads (an access key before
+/// a sign-in cookie), and whether it is the cookie. Reads nothing but the request.
+pub fn credential_of(req: http.Request, w: Web) -> Option<(Vec<u8>, bool)> {
+    if req.header("Authorization") is .Some(h) {
+        let .Some(key) = api.bearer_key(h) else { return .None }
+        return .Some((key_hash(key), false))
+    }
+    let .Some(t) = cookie(req, session_cookie_name(w.secure)) else { return .None }
+    if !is_secret(t) { return .None }
+    .Some((token_hash(t), true))
+}
+
+priv fn random_hex(n: u64) -> str needs { std.sys.Random } {
+    let b: Vec<u8> = (try std.sys.Random.bytes(n)).ok() ?? []
+    if b.len() != n { return "" }
+    std.enc.hex_str(b.view_of())
+}
+
+/// Where session `id`'s terminal runs, the node and the workspace's incarnation, or the refusal.
+/// The stand-in is a test hook: it never answers a server a node reaches.
+pub fn terminal_where(g: access.Grant, id: str) -> Result<(str, i64), http.Outcome> needs { sql.Db, Hub } fails { sql.Error } {
+    if Hub.stand_in() {
+        if !Hub.links().is_empty() { return .Err(error_reply(503, "stand_in", "this server was started with MEND_SERVER_TEST_TERMINALS, a test hook, and a node has connected to it: the hook answers no terminal")) }
+        if !store.terminal_stand_in(g, id)? { return .Err(error_reply(409, "not_running", "the session's workspace is not running: send a message to start it")) }
+        return .Ok(("", 1))
+    }
+    let .Some(p) = store.terminal_place(g, id)? else { return .Err(error_reply(409, "not_running", "the session's workspace is not running: send a message to start it")) }
+    if !Hub.links().contains(p.node) { return .Err(error_reply(409, "not_running", "the machine the session's workspace runs on is not connected now")) }
+    .Err(error_reply(501, "not_built", "this server cannot reach a workspace's terminal yet: mend-node does not run terminals in this version"))
+}
+
+/// `POST` and `GET /sessions/{id}/terminals`: a ticket for a terminal, or the open ones.
+pub fn answer_terminals(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
+    let actor = match caller_of(req, route.method())? {
+        .Person(a) => a,
+        .Nobody => return unauthorized(),
+        .CrossSite => return error_reply(403, "origin", "a request from another site with this server's sign-in is refused"),
+    }
+    let id = req.param(0) ?? ""
+    if !api.is_uuid(id) { return not_found() }
+    // Someone who reads the session is told it is not theirs; anyone else, that it is missing.
+    let g = match store.ask(actor, access.Action.OpenTerminal, id)? {
+        .Ok(g) => g,
+        .Err(access.Verdict.Refused) => return error_reply(403, "not_owner", "only the session's owner opens a terminal in it"),
+        .Err(_) => return not_found(),
+    }
+    if route == .ListTerminals { return json_reply(200, api.TerminalList { terminals: Hub.terminals_of(id) }) }
+    let draft = match move read_body<api.TerminalDraft>(req) {
+        .Ok(d) => d,
+        .Err(refusal) => return refusal,
+    }
+    let problem = api.size_problem(draft.rows, draft.cols)
+    if !problem.is_empty() { return error_reply(400, "size", problem) }
+    let (node, inc) = match terminal_where(g, id)? {
+        .Ok(w) => w,
+        .Err(refusal) => return refusal,
+    }
+    let .Some((cred, browser)) = credential_of(req, Hub.web()) else { return unauthorized() }
+    let ticket = random_hex(32)
+    if ticket.is_empty() { return error_reply(503, "unavailable", "the server could not make a ticket; try again") }
+    let until = now_ms() + api.TICKET_SECONDS * 1_000
+    if !draft.attach.is_empty() {
+        if !api.is_terminal_id(draft.attach) || !Hub.terminal_attachable(id, draft.attach, inc) || !Hub.rearm_terminal(draft.attach, actor, cred, browser, key_hash(ticket), until) {
+            return error_reply(404, "no_terminal", "the session has no such terminal open")
+        }
+        std.Log.log(.Info, "server.terminal", "a viewer asked to attach to a terminal again", [.Str(telemetry.SESSION_ID, id), .Str(telemetry.TERMINAL_ID, draft.attach)])
+        return json_reply(201, api.TerminalTicket { terminal: draft.attach.clone(), ticket, expires_in: api.TICKET_SECONDS })
+    }
+    let terminal = random_hex(8)
+    if terminal.is_empty() { return error_reply(503, "unavailable", "the server could not make a terminal; try again") }
+    let e = TermEntry { id: terminal.clone(), session: id.clone(), who: actor.clone(), cred, browser, node, inc, opened_ms: now_ms(), opened_at: wall_text(), ticket: key_hash(ticket), ticket_until_ms: until }
+    match Hub.mint_terminal(e) {
+        .Ok(()) => (),
+        .Err(.Session) => return error_reply(409, "too_many", "the session has ${api.TERMINALS_PER_SESSION} terminals open already: close one first"),
+        .Err(.Server) => return error_reply(409, "too_many", "this server has ${TERMINALS_ON_SERVER} terminals open, its most: try again once one has closed"),
+    }
+    // Recorded before the ticket is given, under the grant decided again; nothing is kept that
+    // was not recorded.
+    let wrote = try store.terminal_opened(g, id, terminal, draft.rows, draft.cols)
+    match wrote {
+        .Ok(true) => (),
+        .Ok(false) => {
+            Hub.unmint_terminal(terminal)
+            return not_found()
+        },
+        .Err(e) => {
+            Hub.unmint_terminal(terminal)
+            fail e
+        },
+    }
+    std.Log.log(.Info, "server.terminal", "terminal asked for", [.Str(telemetry.SESSION_ID, id), .Str(telemetry.TERMINAL_ID, terminal)])
+    json_reply(201, api.TerminalTicket { terminal, ticket, expires_in: api.TICKET_SECONDS })
+}
+
+/// The one answer a refused upgrade gets, whatever was wrong: nothing said of which.
+priv fn ticket_refused() -> http.Outcome { error_reply(403, "ticket", "this terminal's ticket does not open it: ask for another") }
+
+/// The terminal's WebSocket, on the reactor: from memory alone, and never a word of the ticket in
+/// an answer, a record or a span.
+pub fn terminal_upgrade(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { Hub, std.sys.Clock } {
+    let wanted = req.header("Upgrade") ?? ""
+    if !wanted.trim().eq_ignore_ascii_case("websocket") { return error_reply(426, "upgrade_required", "open it as a WebSocket") }
+    if (req.header("Sec-WebSocket-Version") ?? "").trim() != "13" { return error_reply(426, "upgrade_required", "open it as a WebSocket of version 13") }
+    let key = (req.header("Sec-WebSocket-Key") ?? "").trim()
+    if key.len() != 24 { return error_reply(400, "invalid", "a WebSocket key is 16 bytes in base64") }
+    let session = req.param(0) ?? ""
+    if !api.is_uuid(session) { return ticket_refused() }
+    let .Some(ticket) = api.ticket_offered(req.header("Sec-WebSocket-Protocol") ?? "") else { return ticket_refused() }
+    let w = Hub.web()
+    let allowed = origin_allowed(req, w)
+    // A cookie always needs an `Origin` this server is reached at, as a write does: a page of
+    // another site can open a WebSocket with the person's cookie, and ADR 0004 lets any GET by.
+    let has_cookie = cookie(req, session_cookie_name(w.secure)) is .Some(_)
+    if has_cookie && !allowed {
+        // Spent all the same: a ticket that reached a stranger's page opens nothing later.
+        let _ = Hub.spend_ticket(session, key_hash(ticket), [], false, now_ms())
+        return ticket_refused()
+    }
+    let cred: Vec<u8> = match credential_of(req, w) { .Some((c, _)) => c, .None => [] }
+    let .Some(terminal) = Hub.spend_ticket(session, key_hash(ticket), cred, allowed, now_ms()) else { return ticket_refused() }
+    let made = try {
+        let h = http.ResponseHead.new(101).with_header("Connection", "Upgrade")?
+        let h2 = h.with_header("Upgrade", "websocket")?
+        let h3 = h2.with_header("Sec-WebSocket-Accept", http.websocket_accept_key(key))?
+        h3.with_header("Sec-WebSocket-Protocol", api.TERMINAL_PROTOCOL)?
+    }
+    match move made {
+        .Ok(head) => {
+            Hub.note_terminal_upgrade(meta.conn_id.raw(), meta.request_id, terminal)
+            .Upgrade { head, flight: http.FlightId.new(1) }
+        },
+        .Err(_) => {
+            Hub.terminal_closed(terminal, now_ms(), 0, 0, "failed")
+            error_reply(500, "internal", "the server could not answer")
+        },
+    }
+}
+
+/// Decides again, for each connected terminal, that its viewer may still have it: one read for
+/// each credential and each session however many terminals share them, as `recheck_streams` reads
+/// the streams', on the feeder. Returns how many it ended.
+pub fn recheck_terminals() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
+    let vs = Hub.terminal_viewers()
+    if vs.is_empty() { return 0 }
+    let actors: Map<str, Option<access.Actor>> = Map.new()
+    let targets: Map<str, access.Target> = Map.new()
+    let ended: u64 = 0
+    for (id, session, who) in vs {
+        let key = if who.credential.is_empty() { "person:${who.person}:${who.org}" } else { who.credential.clone() }
+        if !actors.contains(key) { actors.insert(key.clone(), store.actor_for_credential(who)?) }
+        let now = actors.lookup(key) ?? .None
+        let .Some(a) = now else {
+            Hub.terminal_decided(id, false)
+            ended += 1
+            continue
+        }
+        let tk = "${a.person}:${a.org}:$session"
+        if !targets.contains(tk) { targets.insert(tk.clone(), store.target_of(a, access.Action.OpenTerminal, session)?) }
+        let t = targets.lookup(tk) ?? access.Target.Server
+        let allowed = access.decide(a, access.Action.OpenTerminal, t) == access.Verdict.Allow
+        Hub.terminal_decided(id, allowed)
+        if !allowed { ended += 1 }
+    }
+    ended
+}
+
+/// Writes `terminal.closed` for every terminal that ended, and for every ticket that expired
+/// unused, on the feeder. Records a write failed to make are given back, for the next pass.
+pub fn record_terminal_ends(now: u64) needs { std.Log, sql.Db, Hub } fails { sql.Error } {
+    let ends = Hub.terminal_ends(now)
+    if ends.is_empty() { return }
+    let rows: Vec<store.TermEnd> = []
+    for c in ends {
+        rows.push(store.TermEnd { terminal: c.terminal.clone(), session: c.session.clone(), person: c.person.clone(), org: c.org.clone(), secs: c.secs, bytes_in: c.bytes_in, bytes_out: c.bytes_out, why: c.why.clone() })
+        std.Log.log(.Info, "server.terminal", "terminal ended", [.Str(telemetry.SESSION_ID, c.session), .Str(telemetry.TERMINAL_ID, c.terminal), .Str(telemetry.REASON, c.why), .Uint(telemetry.UP_BYTES, c.bytes_in), .Uint(telemetry.DOWN_BYTES, c.bytes_out)])
+    }
+    let wrote = try store.terminals_closed(rows)
+    if wrote is .Err(e) {
+        Hub.terminal_ends_back(ends)
+        fail e
+    }
+}

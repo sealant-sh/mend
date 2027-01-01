@@ -350,6 +350,7 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .SessionMachines => .Some(.ReadSession),
         .ListSummaries | .SummaryFeed => .Some(.ListSessions),
         .MarkSession | .Record | .Change => .Some(.ReadSession),
+        .OpenTerminal | .ListTerminals => .Some(.OpenTerminal),
     }
 }
 

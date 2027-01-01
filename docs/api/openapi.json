@@ -10997,6 +10997,290 @@
           }
         ]
       }
+    },
+    "/sessions/{id}/terminals": {
+      "post": {
+        "operationId": "OpenTerminal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TerminalDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerminalTicket"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid, size",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid",
+              "size"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden, not_owner, origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden",
+              "not_owner",
+              "origin"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found, no_terminal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found",
+              "no_terminal"
+            ]
+          },
+          "409": {
+            "description": "Conflict: not_running, too_many",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_running",
+              "too_many"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "501": {
+            "description": "Status 501: not_built",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_built"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable, stand_in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable",
+              "stand_in"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "ListTerminals",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerminalList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden, not_owner, origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden",
+              "not_owner",
+              "origin"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -15442,6 +15726,109 @@
         },
         "description": "`POST /sessions/{id}/mark`: done or not, and snoozed until a time (UTC, RFC 3339) or not."
       },
+      "TerminalDraft": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cols": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "attach": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "rows",
+          "cols"
+        ],
+        "description": "`POST /sessions/{id}/terminals`: a shell of `rows` by `cols` in the session's running\nworkspace, or with `attach` the terminal of that id again (docs/blood-terminals.md)."
+      },
+      "TerminalTicket": {
+        "type": "object",
+        "properties": {
+          "terminal": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "expires_in": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "terminal",
+          "ticket",
+          "expires_in"
+        ],
+        "description": "The terminal asked for, and the ticket that opens its WebSocket once, within `expires_in`\nseconds: offered as `mend.ticket.<ticket>` in `Sec-WebSocket-Protocol`, never in a URL."
+      },
+      "TerminalView": {
+        "type": "object",
+        "properties": {
+          "terminal": {
+            "type": "string"
+          },
+          "attached": {
+            "type": "boolean"
+          },
+          "opened_at": {
+            "type": "string"
+          },
+          "last_key_at": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "terminal",
+          "attached",
+          "opened_at"
+        ],
+        "description": "One open terminal of a session: whether a viewer is attached, when it opened, and when a key\nlast reached it (\"\" for none yet)."
+      },
+      "TerminalList": {
+        "type": "object",
+        "properties": {
+          "terminals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "terminal": {
+                  "type": "string"
+                },
+                "attached": {
+                  "type": "boolean"
+                },
+                "opened_at": {
+                  "type": "string"
+                },
+                "last_key_at": {
+                  "type": "string",
+                  "default": ""
+                }
+              },
+              "required": [
+                "terminal",
+                "attached",
+                "opened_at"
+              ],
+              "description": "One open terminal of a session: whether a viewer is attached, when it opened, and when a key\nlast reached it (\"\" for none yet)."
+            }
+          }
+        },
+        "required": [
+          "terminals"
+        ],
+        "description": "`GET /sessions/{id}/terminals`: the session's open terminals, newest first."
+      },
       "RecordPage": {
         "type": "object",
         "properties": {
@@ -16760,6 +17147,8 @@
     "machine.limited",
     "machine.forgotten",
     "machine.removed",
-    "machine.cut_off"
+    "machine.cut_off",
+    "terminal.opened",
+    "terminal.closed"
   ]
 }

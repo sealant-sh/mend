@@ -1,0 +1,66 @@
+namespace api
+
+priv const T64: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "a ticket is 64 lowercase hex characters, and is found only beside the terminal's protocol" {
+    assert is_ticket(T64)
+    assert !is_ticket(T64[1..])
+    assert !is_ticket(T64.replace("a", "A"))
+    assert !is_ticket("${T64[..63]}=")
+    assert ticket_offered("mend.terminal.v1, mend.ticket.$T64") == .Some(T64)
+    assert ticket_offered("mend.ticket.$T64,mend.terminal.v1") == .Some(T64)
+    // Without the protocol, with two tickets, or with one of another shape: none.
+    assert ticket_offered("mend.ticket.$T64") == .None
+    assert ticket_offered("mend.terminal.v1, mend.ticket.$T64, mend.ticket.$T64") == .None
+    assert ticket_offered("mend.terminal.v1, mend.ticket.${T64[..40]}") == .None
+    assert ticket_offered("") == .None
+}
+
+test "a terminal's id is 16 lowercase hex characters" {
+    assert is_terminal_id("0123456789abcdef")
+    assert !is_terminal_id("0123456789abcde")
+    assert !is_terminal_id("0123456789abcdeF")
+    assert !is_terminal_id("0123456789abcdefa")
+    assert !is_terminal_id("")
+}
+
+test "a size is from 1 to the bounds, and each side says which is wrong" {
+    assert size_problem(24, 80) == ""
+    assert size_problem(TERMINAL_ROWS_MAX, TERMINAL_COLS_MAX) == ""
+    assert size_problem(0, 80).starts_with("rows")
+    assert size_problem(TERMINAL_ROWS_MAX + 1, 80).starts_with("rows")
+    assert size_problem(24, 0).starts_with("cols")
+    assert size_problem(24, TERMINAL_COLS_MAX + 1).starts_with("cols")
+}
+
+test "a resize is the one control a client sends, within the bounds" {
+    assert read_control(resize_frame(30, 120)) == .Ok(.Resize { rows: 30, cols: 120 })
+    assert read_control(r#"{"t":"resize","rows":0,"cols":80}"#) is .Err(_)
+    assert read_control(r#"{"t":"resize","rows":24}"#) is .Err(_)
+    assert read_control(r#"{"t":"ended","why":"exit"}"#) is .Err(_)
+    assert read_control("not json") is .Err(_)
+    assert read_control("") is .Err(_)
+}
+
+test "each ending has its word and its own close code, and reads back from its word" {
+    let codes: Vec<u16> = []
+    for e in Ended.all() {
+        assert Ended.of(e.word()) == .Some(e)
+        assert e.close_code() >= 4000 && e.close_code() < 4100
+        assert !codes.contains(e.close_code())
+        codes.push(e.close_code())
+    }
+    assert Ended.of("nope") == .None
+    assert ended_frame(.Exit, .Some(3)) == r#"{"t":"ended","why":"exit","status":3}"#
+    assert ended_frame(.Access, .None) == r#"{"t":"ended","why":"access"}"#
+    assert skipped_frame(1_048_576) == r#"{"t":"skipped","bytes":1048576}"#
+    assert replay_frame(262_144) == r#"{"t":"replay","bytes":262144}"#
+}
+
+test "the terminal routes share one path, a ticket's POST and the owner's list" {
+    assert Route.OpenTerminal.method() == "POST" && Route.ListTerminals.method() == "GET"
+    assert Route.OpenTerminal.pattern() == "/sessions/{id}/terminals"
+    assert TERMINAL_PATH != Route.OpenTerminal.pattern()
+    assert Route.from_id(Route.OpenTerminal.id()) == .Some(Route.OpenTerminal)
+    assert Route.from_id(Route.ListTerminals.id()) == .Some(Route.ListTerminals)
+}

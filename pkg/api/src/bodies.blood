@@ -970,3 +970,37 @@ pub struct ProjectEnv {
     pub may_change: bool = false
     pub keeps_secrets: bool = false
 }
+
+/// `POST /sessions/{id}/terminals`: a shell of `rows` by `cols` in the session's running
+/// workspace, or with `attach` the terminal of that id again (docs/blood-terminals.md).
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct TerminalDraft {
+    pub rows: u64
+    pub cols: u64
+    @std.Json(omit_empty) pub attach: str = ""
+}
+
+/// The terminal asked for, and the ticket that opens its WebSocket once, within `expires_in`
+/// seconds: offered as `mend.ticket.<ticket>` in `Sec-WebSocket-Protocol`, never in a URL.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct TerminalTicket {
+    pub terminal: str
+    pub ticket: str
+    pub expires_in: u64
+}
+
+/// One open terminal of a session: whether a viewer is attached, when it opened, and when a key
+/// last reached it ("" for none yet).
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct TerminalView {
+    pub terminal: str
+    pub attached: bool
+    pub opened_at: str
+    pub last_key_at: str = ""
+}
+
+/// `GET /sessions/{id}/terminals`: the session's open terminals, newest first.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct TerminalList {
+    pub terminals: Vec<TerminalView>
+}

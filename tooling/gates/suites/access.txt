@@ -3,11 +3,15 @@
 mend.server.a Git login is checked with its forge, sealed, shown as whose it is, replaced and removed, by its own person alone, and its token is in no table, answer or log
 mend.server.a password the server cannot hash for want of memory is answered 503 to try again, never wrong and never counted, for a login that exists or not alike
 mend.server.a person removed while they send prompts and read a stream: their streams end at once, nothing of theirs commits after, and their sessions are saved and stopped
+mend.server.a terminal opens for its session's owner alone, by a ticket spent once by the credential that asked it, and relays bytes, a resize and its end
 mend.server.a token of one kind where another is wanted opens nothing, and a cookie from another site is refused before anything is read
 mend.server.every route, as each of five people by key and by sign-in and as no one: a refusal answers as missing, or 403 for what they see, and changes nothing
 mend.server.links are used once, a key that expires ends its open stream, and a password changed ends every other sign-in and its streams
+mend.server.measured: a feeder pass of access checks over 64 terminals beside 64 event streams
 mend.server.no password, cookie, key or link is in any table, event, audit row, error or log
 mend.server.one invitation accepted eight times at once makes one member, and two owners demoting each other at once leave one owner
 mend.server.something in another organization answers in the time a missing thing does
 mend.server.ten thousand wrong passwords and a hundred sign-ins at once: others' requests stay fast and the server's memory stays bounded
+mend.server.the relay's one thread: viewers that never read, the smallest frames and pings unread hold up no one, a key sent with the upgrade is echoed, and a stopped server records its terminals
 mend.server.the server checks a Git login only with a forge on the public internet or one its operator names, every failure reads the same, and checks run one for each person and two at once at most
+mend.server.the stand-in answers only while no node is connected, and a real server says where a workspace runs

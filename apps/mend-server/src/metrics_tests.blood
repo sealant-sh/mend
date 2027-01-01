@@ -13,7 +13,7 @@ test "the metrics page counts by route code, status class and outcome, never an 
         export: telemetry.export.Counts { queued_logs: 40, dropped_logs: 3, failed_spans: 2 },
     }
     let f = store.MetricFacts { queued: 2, oldest_queued_s: 41, not_saved: 1, oldest_not_saved_s: 600 }
-    let page = metrics_page(Scrape { tallies: t, facts: f, pool_in_use: 2, pool_idle: 3, pool_max: 16, streams: 4, nodes: 1, slots: slot_rows([("diff", 2), ("hash", 0)]), workers: 18, now_ms: 1_090_000 })?
+    let page = metrics_page(Scrape { tallies: t, facts: f, pool_in_use: 2, pool_idle: 3, pool_max: 16, streams: 4, terminals: 3, viewers: 2, nodes: 1, slots: slot_rows([("diff", 2), ("hash", 0)]), workers: 18, now_ms: 1_090_000 })?
     let missing: Vec<str> = []
     for want in [
         "mend_server_requests_total{route=\"send_prompt\",status=\"2xx\"} 2",
@@ -30,6 +30,8 @@ test "the metrics page counts by route code, status class and outcome, never an 
         "mend_server_db_connections_max 16",
         "mend_server_lease_held 1",
         "mend_server_event_streams 4",
+        "mend_server_terminals 3",
+        "mend_server_terminal_viewers 2",
         "mend_server_api_workers_busy 3",
         "mend_server_api_workers_max 18",
         "mend_server_slots_held{kind=\"diff\"} 2",

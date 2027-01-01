@@ -105,6 +105,8 @@ pub fn store_head_verdict(req: http.Request, secret: [u8]) -> Option<http.Respon
 pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Exchange needs { Hub, std.sys.Clock, std.sys.Net, ossl.Sys } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, nodeproto.PATH, NODE_ROUTE_ID, .Discard)?
+        // A terminal's WebSocket: on the reactor, from memory (terminal.blood).
+        b.add_with_plan(.Get, api.TERMINAL_PATH, TERMINAL_ROUTE, .Discard)?
         for (method, path, id, max) in capture_routes() {
             b.add_with_plan(method, path, id, .Worker { max_bytes: .Some(max) })?
         }
@@ -142,6 +144,7 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
         if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
         if meta.route_id == api.Route.Health.id() { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node(), console: console_word(console) }) }
         if meta.route_id == NODE_ROUTE_ID { return node_upgrade(meta, req) }
+        if meta.route_id == TERMINAL_ROUTE { return terminal_upgrade(meta, req) }
         if is_console_page(meta.route_id) { return .Reply(console_page(console, req)) }
         if meta.route_id == CONSOLE_ASSETS_ROUTE { return .Reply(console_asset(console, req)) }
         // Worker routes only land here when no worker lane is wired.
@@ -159,6 +162,17 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
     /// The node channel, after its `101` went out: handed to the engine, which reads and writes it
     /// from then on. A node that sent bytes before the switch is not following the protocol.
     fn on_upgrade(meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
+        // A terminal's WebSocket goes to the relay thread, with any frame its viewer sent early.
+        if Hub.take_terminal_upgrade(meta.conn_id.raw(), meta.request_id) is .Some(terminal) {
+            let early = detached.buffered_view().to_vec()
+            let (fd, _rest) = detached.into_fd()
+            let raw = std.os.into_raw(move fd)
+            if !Hub.offer_terminal(raw, terminal, early) {
+                std.sys.Net.close_quiet(std.os.from_raw(raw))
+                Hub.terminal_closed(terminal, now_ms(), 0, 0, "failed")
+            }
+            return .None
+        }
         let (node, addr) = Hub.take_upgrade(meta.conn_id.raw(), meta.request_id) ?? ("", "")
         if detached.buffered_view().len() > 0 || node.is_empty() { return .Some(detached) }
         let (fd, _rest) = detached.into_fd()
@@ -209,7 +223,7 @@ pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Opti
                 .Some(c) => .Some(std.log.SpanContext { trace_id: c.trace_id, span_id: c.span_id, flags: if sampler.keeps(c.trace_id) { 1 } else { 0 }, is_remote: false }),
                 .None => .None,
             }
-            let answered = if meta.route_id == TOOLS_ROUTE { try answer_tools(req, keep.clone(), logins.clone()) } else if is_machine_node_route(meta.route_id) { try answer_machine_node(meta, req) } else if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if meta.route_id == api.Route.ChangeAddress.id() { try answer_address(req, keep.clone(), logins.clone()) } else if meta.route_id == api.Route.ProjectDeletion.id() || meta.route_id == api.Route.DeleteProject.id() { try answer_deletion(api.Route.from_id(meta.route_id) ?? .ProjectDeletion, req) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else if is_login_route(meta.route_id) { try answer_logins(meta, req, logins.clone()) } else { try answer(meta, req) }
+            let answered = if meta.route_id == TOOLS_ROUTE { try answer_tools(req, keep.clone(), logins.clone()) } else if is_machine_node_route(meta.route_id) { try answer_machine_node(meta, req) } else if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if meta.route_id == api.Route.ChangeAddress.id() { try answer_address(req, keep.clone(), logins.clone()) } else if meta.route_id == api.Route.ProjectDeletion.id() || meta.route_id == api.Route.DeleteProject.id() { try answer_deletion(api.Route.from_id(meta.route_id) ?? .ProjectDeletion, req) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else if is_login_route(meta.route_id) { try answer_logins(meta, req, logins.clone()) } else if meta.route_id == api.Route.OpenTerminal.id() || meta.route_id == api.Route.ListTerminals.id() { try answer_terminals(meta, req) } else { try answer(meta, req) }
             let out = match answered {
                 .Ok(o) => o,
                 .Err(e) => {

@@ -1,0 +1,112 @@
+namespace mend.server
+
+// What one feeder pass of access checks costs with the server full of terminals: 64 terminals,
+// as many as it takes, four to each of 16 sessions of four people, beside 64 event streams of
+// the same people, checked again as `run_feeder` checks them each second. Tagged `db` and
+// `access`, so CI's access job runs it and shows its line (`suites.json`'s `^access`).
+
+@tag("db")
+@tag("access")
+@timeout(ms: 600_000)
+test "measured: a feeder pass of access checks over 64 terminals beside 64 event streams" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("terminals beside streams") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let people: Vec<str> = []
+                for i in 0u64..4 {
+                    let made = store.create_person("P$i", Vec.filled<u8>(32, (0x50 + i).to_u8()), "")?
+                    people.push(made.id.clone())
+                }
+                let sessions: Vec<(str, access.Actor)> = []
+                for who in people {
+                    let p = store.create_project(store.grant_as(who, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
+                    let actor = store.actor_of_person(who)? ?? fail sql.Error.NotFound
+                    for j in 0u64..4 {
+                        let sid = (store.create_session(store.grant_as(who, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "s$j")? ?? fail sql.Error.NotFound).id
+                        sessions.push((sid, actor.clone()))
+                    }
+                }
+                // Four terminals and four streams to each session, each terminal's viewer connected.
+                let n: u64 = 0
+                for (sid, actor) in sessions {
+                    for k in 0u64..4 {
+                        let id = std.enc.hex_str(std.bytes.of_str("t${n}..........").view_of()[0..8])
+                        let ticket: Vec<u8> = [n.to_u8(), k.to_u8(), 1]
+                        let e = TermEntry { id, session: sid.clone(), who: actor.clone(), cred: [7], browser: false, node: "", inc: 1, opened_ms: now_ms(), opened_at: "", ticket: ticket.clone(), ticket_until_ms: now_ms() + 600_000 }
+                        if Hub.mint_terminal(e) is .Err(_) { fail sql.Error.NotFound }
+                        if Hub.spend_ticket(sid, ticket, [7], true, now_ms()) is .None { fail sql.Error.NotFound }
+                        let _ = Hub.open(3_000 + n, 1, sid, 0, now_ms(), actor) ?? 0
+                        n += 1
+                    }
+                }
+                let rounds: u64 = 20
+                let total_us: u64 = 0
+                let worst_us: u64 = 0
+                let ended: u64 = 0
+                for _ in 0u64..rounds {
+                    let t0 = std.sys.Clock.now()
+                    ended += recheck_streams()?
+                    ended += recheck_terminals()?
+                    let us = (std.sys.Clock.now() - t0) / 1_000
+                    total_us += us
+                    if us > worst_us { worst_us = us }
+                }
+                let checked: u64 = 0
+                for o in Hub.terminal_orders() { if o.checked && o.end is .None { checked += 1 } }
+                std.sys.Stdio.eprintln("access: a feeder pass of access checks, 64 terminals and 64 streams of 4 people in 16 sessions: ${total_us / rounds} us on average, $worst_us us at worst; $checked of $n terminals checked and open, $ended ended")
+                (checked, n, ended)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (checked, n, ended) = got?
+        assert n == 64 && checked == 64 && ended == 0
+    }
+}
+
+@tag("db")
+@tag("access")
+test "the stand-in answers only while no node is connected, and a real server says where a workspace runs" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = store.test_database_url("terminal where") else {
+            assert store.database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x61), "")?.id
+                let p = store.create_project(store.grant_as(ada, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
+                let sid = (store.create_session(store.grant_as(ada, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "s")? ?? fail sql.Error.NotFound).id
+                let g = store.grant_as(ada, .OpenTerminal, sid)? ?? fail sql.Error.NotFound
+                let statuses: Vec<u16> = []
+                // Without the hook, a session placed nowhere does not run.
+                match terminal_where(g, sid)? { .Ok(_) => statuses.push(0), .Err(o) => statuses.push(outcome_status(o)) }
+                Hub.set_stand_in(true)
+                match terminal_where(g, sid)? { .Ok((node, inc)) => statuses.push(if node.is_empty() && inc == 1 { 200 } else { 1 }), .Err(o) => statuses.push(outcome_status(o)) }
+                // A node connected: the hook answers no terminal.
+                Hub.set_links(["n1"])
+                match terminal_where(g, sid)? { .Ok(_) => statuses.push(0), .Err(o) => statuses.push(outcome_status(o)) }
+                Hub.set_links([])
+                match terminal_where(g, sid)? { .Ok(_) => statuses.push(200), .Err(o) => statuses.push(outcome_status(o)) }
+                statuses
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        assert got? == [409, 200, 503, 200]
+    }
+}

@@ -18,6 +18,8 @@ pub const CAPTURE_ID: str = "capture_id"
 pub const WORKTREE_ID: str = "worktree_id"
 pub const LANDING_ID: str = "landing_id"
 pub const LOGIN_ID: str = "login_id"
+/// A terminal of a session (docs/blood-terminals.md): 16 hex characters. Never its ticket.
+pub const TERMINAL_ID: str = "terminal_id"
 pub const REQUEST_ID: str = "request_id"
 /// An API route, as a code: `get_session`.
 pub const ROUTE: str = "route"

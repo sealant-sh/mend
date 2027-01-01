@@ -43,6 +43,7 @@ stands for its saves.
 | Invitation and reset links | made once, shown once | `api.Link`, `OrgMade`, `Invitation`: token and link hidden from `Show` | never | hidden | `mend join` and `mend password reset` ask for the link; one given on the command line still works, and is warned of | none | none |
 | The proxy's CA key | `mend-egress ca`, written 0600 in a private directory | `Policy.ca_key`, no `Show`; over the admin socket, 0600 | never | — | its path only | none | the key file, 0600; only `ca.pem` goes into a workspace |
 | OTLP headers, `SENTRY_DSN` | the environment | `Redacted` | never: a failed request is a code | redacted | never | the node's `docker` commands inherit the node's environment: same user only | none |
+| A terminal's ticket (docs/blood-terminals.md) | made by the server for `POST /sessions/{id}/terminals`, shown once in its answer; the server keeps its hash in memory, for 30 s and one use | the answer's `ticket`, and the client's `Sec-WebSocket-Protocol` offer `mend.ticket.<ticket>`, never a URL | never: the upgrade reads the header and logs nothing of it, a refusal is `403 ticket` with no more said, and the 101 answers `mend.terminal.v1` alone. The access suite's terminal test reads the server's whole log for every ticket it was given (`terminal_e2e_tests.blood`) | — | never | none | none |
 | A repository URL with a login in it | — | refused: a project's URL may not hold one (`api.holds_login`); connect a Git login for the host instead | — | — | — | — | — |
 
 ## A secret file from a container's mount

@@ -1,0 +1,148 @@
+namespace api
+
+// A terminal's wire, fixed here so the server, the CLI and the console say the same thing
+// (docs/blood-terminals.md, "The bytes' way"). A terminal is asked for with `POST
+// /sessions/{id}/terminals`, which checks everything and answers a ticket; the ticket then opens
+// a WebSocket at `TERMINAL_PATH`, offered in `Sec-WebSocket-Protocol` beside `TERMINAL_PROTOCOL`.
+// Binary frames carry the terminal's bytes, both ways; text frames carry one JSON object each,
+// `{"t": …}`: `resize` from the client, `ended`, `skipped` and `replay` from the server.
+
+/// The WebSocket's path: answered on the server's reactor, from memory alone.
+pub const TERMINAL_PATH: str = "/sessions/{id}/terminal"
+
+/// The subprotocol both sides speak, which the server's 101 answers alone.
+pub const TERMINAL_PROTOCOL: str = "mend.terminal.v1"
+
+/// The prefix of the offer that carries a ticket: `mend.ticket.<ticket>`.
+pub const TICKET_OFFER: str = "mend.ticket."
+
+/// How long a ticket lasts unused.
+pub const TICKET_SECONDS: u64 = 30
+
+/// How many terminals a session has open at once, a ticket not yet used counted.
+pub const TERMINALS_PER_SESSION: u64 = 4
+
+/// A terminal's size: rows and columns from 1 to these.
+pub const TERMINAL_ROWS_MAX: u64 = 500
+pub const TERMINAL_COLS_MAX: u64 = 1_000
+
+/// The most a client sends in one frame (a larger one closes with `CLOSE_TOO_BIG`), and the most
+/// the server sends in one.
+pub const TERMINAL_INPUT_MAX: u64 = 65_536
+pub const TERMINAL_OUTPUT_MAX: u64 = 32_768
+
+/// A terminal's id: 16 lowercase hex characters, an id's shape in the server's records.
+pub fn is_terminal_id(s: str) -> bool { s.len() == 16 && is_lower_hex(s) }
+
+/// A ticket: 64 lowercase hex characters, token characters all, as a subprotocol must be.
+pub fn is_ticket(s: str) -> bool { s.len() == 64 && is_lower_hex(s) }
+
+priv fn is_lower_hex(s: view str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// What is wrong with a size, or "".
+pub fn size_problem(rows: u64, cols: u64) -> str {
+    if rows == 0 || rows > TERMINAL_ROWS_MAX { return "rows must be from 1 to $TERMINAL_ROWS_MAX" }
+    if cols == 0 || cols > TERMINAL_COLS_MAX { return "cols must be from 1 to $TERMINAL_COLS_MAX" }
+    ""
+}
+
+/// The ticket a `Sec-WebSocket-Protocol` header offers, when it offers `TERMINAL_PROTOCOL` too and
+/// exactly one ticket of the right shape.
+pub fn ticket_offered(header: str) -> Option<str> {
+    let speaks = false
+    let found: Vec<str> = []
+    for part in header.split(",") {
+        let p = part.trim()
+        if p == TERMINAL_PROTOCOL { speaks = true }
+        else if p.starts_with(TICKET_OFFER) { found.push(p[TICKET_OFFER.len()..].clone()) }
+    }
+    if !speaks || found.len() != 1 || !is_ticket(found[0]) { return .None }
+    .Some(found[0].clone())
+}
+
+/// Why a terminal ended, said in its last text frame and in its close code.
+@derive(Copy, Eq, Show)
+pub enum Ended {
+    /// The shell exited: its status follows.
+    Exit
+    /// No key for 12 hours.
+    Idle
+    /// The workspace stopped, or its final save began.
+    Stopped
+    /// The session moved to another machine.
+    Moved
+    /// Its owner may no longer: removed, disabled, the key revoked, the sign-in ended.
+    Access
+    /// A newer viewer attached: one at a time.
+    Replaced
+}
+
+pub fn Ended.all() -> Vec<Ended> { [.Exit, .Idle, .Stopped, .Moved, .Access, .Replaced] }
+
+pub fn Ended.word(e: Ended) -> str {
+    match e { .Exit => "exit", .Idle => "idle", .Stopped => "stopped", .Moved => "moved", .Access => "access", .Replaced => "replaced" }
+}
+
+pub fn Ended.of(word: str) -> Option<Ended> {
+    for e in Ended.all() { if e.word() == word { return .Some(e) } }
+    .None
+}
+
+/// The WebSocket close code each ending closes with.
+pub fn Ended.close_code(e: Ended) -> u16 {
+    match e { .Exit => 4000, .Idle => 4001, .Stopped => 4002, .Moved => 4003, .Access => 4004, .Replaced => 4005 }
+}
+
+/// The server stops: a client attaches again once, as after a connection lost.
+pub const CLOSE_SERVER_STOPPING: u16 = 1001
+/// A frame the protocol does not allow: a size out of bounds, a control frame that is not one.
+pub const CLOSE_PROTOCOL: u16 = 1002
+/// A client's frame larger than `TERMINAL_INPUT_MAX`.
+pub const CLOSE_TOO_BIG: u16 = 1009
+/// The server's own failure.
+pub const CLOSE_FAILED: u16 = 1011
+
+/// `{"t":"ended","why":…}`, with the shell's status when it exited.
+pub fn ended_frame(e: Ended, status: Option<i64>) -> str {
+    match status {
+        .Some(n) => "{\"t\":\"ended\",\"why\":\"${e.word()}\",\"status\":$n}",
+        .None => "{\"t\":\"ended\",\"why\":\"${e.word()}\"}",
+    }
+}
+
+/// `{"t":"skipped","bytes":N}`, placed exactly where output was cut: the client resets its screen.
+pub fn skipped_frame(bytes: u64) -> str { "{\"t\":\"skipped\",\"bytes\":$bytes}" }
+
+/// `{"t":"replay","bytes":N}`, before the journal's tail on an attach: the client resets first.
+pub fn replay_frame(bytes: u64) -> str { "{\"t\":\"replay\",\"bytes\":$bytes}" }
+
+/// `{"t":"resize","rows":R,"cols":C}`, the client's.
+pub fn resize_frame(rows: u64, cols: u64) -> str { "{\"t\":\"resize\",\"rows\":$rows,\"cols\":$cols}" }
+
+@derive(std.Json, Eq, Show)
+priv struct ControlText {
+    t: str
+    rows: u64 = 0
+    cols: u64 = 0
+}
+
+/// What a client's text frame asks.
+@derive(Copy, Eq, Show)
+pub enum Control {
+    Resize { rows: u64, cols: u64 }
+}
+
+/// A client's text frame, or why it is not one the protocol allows.
+pub fn read_control(text: str) -> Result<Control, str> {
+    let c = std.json.decode<ControlText>(text) catch { _ => return .Err("a text frame that is not a JSON control object") }
+    if c.t != "resize" { return .Err("a control frame the terminal does not know: ${std.text.show(c.t)}") }
+    let problem = size_problem(c.rows, c.cols)
+    if !problem.is_empty() { return .Err(problem) }
+    .Ok(.Resize { rows: c.rows, cols: c.cols })
+}

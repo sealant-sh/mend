@@ -269,6 +269,13 @@ priv fn route_contract(r: Route) -> Contract {
             c
         },
         .MarkSession => on_id([ok(200, .SessionSummary)], .Json(.MarkDraft), []),
+        // A ticket, then the WebSocket at `TERMINAL_PATH` (terminal.blood). `not_built` until
+        // nodes run terminals (docs/blood-terminals.md, piece 2).
+        .OpenTerminal => on_id([ok(201, .TerminalTicket)], .Json(.TerminalDraft), [
+            f(400, "size"), f(403, "not_owner"), f(403, "origin"), f(404, "no_terminal"),
+            f(409, "not_running"), f(409, "too_many"), f(501, "not_built"), f(503, "stand_in"),
+        ]),
+        .ListTerminals => on_id([ok(200, .TerminalList)], .None, [f(403, "not_owner"), f(403, "origin")]),
         .Record => {
             let c = on_id([ok(200, .RecordPage)], .None, [f(400, "invalid")])
             c.query.push(Query { name: "after", required: false, kind: "integer", description: "Events after this sequence number; 0 without it." })

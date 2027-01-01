@@ -76,11 +76,15 @@ memory:
 
 1. `POST /sessions/{id}/terminals` with `{ rows, cols, attach? }`, on a worker, with the cookie
    and ADR 0004's rule or a key. Every check is here, refused in JSON that the console and `mend`
-   both read: 401; 403 for someone who is not the session's owner, or a request from another
-   site; 404; 409 `not_running` or `too_many`; 400. It answers 201
-   `{ terminal, ticket, expires_in: 30 }` and writes `terminal.opened`. The ticket is one use and
-   lasts 30 s. The server keeps only its hash, with the session, the terminal and the hash of the
-   credential that asked.
+   both read, each with a code of its own: 401; 403 `not_owner` for someone who reads the session
+   and is not its owner (anyone else gets the 404 of every session route); 403 `origin` for a
+   request from another site; 404 `no_terminal` for an `attach` that names nothing; 409
+   `not_running` or `too_many`; 400 `size` (rows 1–500, cols 1–1000). It answers 201
+   `{ terminal, ticket, expires_in: 30 }`, the terminal 16 hex characters and the ticket 64, and
+   writes `terminal.opened`. The ticket is one use and lasts 30 s. The server keeps only its hash,
+   with the session, the terminal and the hash of the credential that asked.
+   `GET /sessions/{id}/terminals` lists the open ones (`terminal`, `attached`, `opened_at`,
+   `last_key_at`): a page reloaded, or `mend shell --attach`, finds its ids there.
 2. `GET /sessions/{id}/terminal`, a WebSocket whose `Sec-WebSocket-Protocol` offers
    `mend.terminal.v1` and `mend.ticket.<ticket>`, so no token is ever in a URL. It is answered on
    the reactor from memory: the ticket must be unexpired and for this session, and is spent on its
@@ -104,8 +108,11 @@ memory:
   what event streams do: an open one goes on, and a new one sends no byte until its first check
   has answered.
 - The ticket travels in `Sec-WebSocket-Protocol`. No access log, span, error report or refusal
-  holds that header, and it is never echoed back. The server's secrets test checks this with a
-  marker, and `blood-secrets.md` gives the ticket a row.
+  holds that header, and it is never echoed back. The access suite's terminal test reads the
+  server's whole log for every ticket it was given, and `blood-secrets.md` gives the ticket a row.
+- A ticket spent in vain frees its terminal at once, recorded as never connected. One spent
+  whose connection never reaches the relay (it went between the reactor and the relay) is ended
+  by the feeder 5 s later, recorded as `lost`, so no terminal holds a place with nobody in it.
 - `attach` is checked in the `POST`: it must be a terminal of this session in the workspace's
   incarnation (below), and the ticket is bound to it.
 - The server keeps tickets in memory, so a server that starts again has none. `mend shell` reads
@@ -113,6 +120,19 @@ memory:
   can't read a refused handshake, so its rule is about the socket: one that closes before it
   opened gets one new ticket (with `attach` when it had an id). If that one fails too, the
   console shows the words of the second `POST`'s answer.
+
+**Frames.** Binary frames are the terminal's bytes, both ways. Text frames are one JSON object
+each: `{"t":"resize","rows":R,"cols":C}` from the viewer; from the server, `ended` (`why`: `exit`
+with its `status`, `idle`, `stopped`, `moved`, `access`, `replaced`) just before the close,
+`skipped` (`bytes`) exactly where output was cut, and `replay` (`bytes`) before a journal's tail.
+A viewer's frames are masked and whole; anything else closes 1002, and one over 64 KiB 1009. Each
+ending closes with a code of its own, so the console says it in its own words: 4000 exit (the
+reason is its status), 4001 idle, 4002 stopped or saved, 4003 moved, 4004 access, 4005 replaced.
+1001 is the server stopping, which a client treats as a connection lost (1006): it attaches again
+once. 1011 is the server's own failure. **One viewer at a time:** a newer attach takes the
+terminal over, and the one before closes with 4005. The server pings every 25 s and lets go of a
+viewer it has neither heard from nor written to for 60 s. The names are `pkg/api`'s
+`terminal.blood`.
 
 The pinned `http` has the handshake and the frames but no socket: a probe built with the pinned
 toolchain gave `http.websocket_accept_key("dGhlIHNhbXBsZSBub25jZQ==")` as RFC 6455's
@@ -123,8 +143,8 @@ the server takes the socket over as it does `/node/channel`, and frames it with 
 the database on it; a busy terminal there would hold up every turn. The server tells the node on
 its channel (`ToNode.Terminal { id, session, inc, rows, cols, ticket, attach }`, nodeproto 23), and
 the node dials back a connection of its own, `/node/terminal`, with its token and that ticket (one
-use, 30 s). The server pairs it with the WebSocket and copies both ways on the terminal's own
-thread; TCP holds each side back. A node that cannot start it says so
+use, 30 s). The server pairs it with the WebSocket and copies both ways on the relay thread (below);
+TCP holds each side back. A node that cannot start it says so
 (`ToServer.TerminalRefused { id, why }`). **A reattach is checked** by the server and the node
 both: the id must be a terminal of this session, in the workspace's incarnation `inc`; any other
 is refused as missing.
@@ -139,8 +159,19 @@ viewer's emulator (the cut may land inside an escape sequence), sends the last 2
 journal, and jiggles the size by one row so a full-screen program redraws. What was in between is
 said to be skipped. An emulator on our side, keeping the screen to send a true picture, is a pure
 package of some thousands of lines; it waits until this is used. **For the whole:** at most 16
-terminals on a node and 64 on a server (each costs two threads and a connection), refused in words
-past them.
+terminals on a node and 64 on a server (each costs a connection to its viewer and, from piece 2,
+one to its node), refused in words past them.
+
+**One relay thread carries every terminal,** not a thread for each. It never waits: its sockets
+do not block, as the engine's channels do not, and it never asks the database (the feeder decides
+access, above). Each turn of its loop does a bounded amount for each viewer: at most 64 KiB read,
+at most 256 frames acted on, and at most 32 KiB of output queued. A viewer 1 MiB behind is not
+read at all until it catches up, so TCP holds it back, and it owes at most one pong. So one that
+types a flood, sends the smallest frames it can, pings without reading or never reads at all
+holds up nobody else, and the server's memory for it stays bounded. Viewers are changed in place
+and never copied. Measured in the access suite (`terminal_relay_e2e_tests.blood`): beside 32
+viewers that never read, each sent 50 MB, an echo took 6 ms at worst, and the server's memory
+grew 37 MiB. With a terminal open and idle, the server's CPU was the same 0.4 % as with none.
 
 ## What ends it
 
@@ -151,7 +182,9 @@ past them.
 | The session stopped, or a final save | every terminal of the session is stopped before the save freezes the workspace |
 | The session moved | its terminals end with the old workspace's agent |
 | The node started again | the shell keeps running (the guest owns it); the viewer reattaches when the node dials again |
-| The server started again | the WebSocket drops; the page reconnects and reattaches by the terminal's id |
+| The server stopped | each viewer closes with 1001; once the relay and the feeder have both stopped, `terminal.closed` is written for each as `server_stopping`, and for each unused ticket as never connected |
+| The server died | nothing is written as it dies: the next server to hold the engine lease writes `terminal.closed` as `server_lost` for each terminal opened in the last two days that has none |
+| The server started again | the WebSocket drops; the page reconnects and reattaches by the terminal's id (piece 3: until then a terminal ends with its viewer) |
 | The owner removed, disabled, or their key revoked | checked each second, as event streams are (`recheck_streams`): closed, and the shell stopped |
 
 **Activity:** only an attached terminal with a key typed in the last hour touches the session's
@@ -183,13 +216,15 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
 
 ## The pieces, in order
 
-1. **Access and the API, with the WebSocket** (one PR): `OpenTerminal`, the audit actions, the
-   two routes and their contract (the `POST`'s 201, 401, 403, 404, 409 `too_many` and
-   `not_running`; the upgrade's 101 and 403 `ticket`), the tickets, and the server's upgrade with
-   the credential and `Origin` checks, framed with `http`'s helpers, against a stand-in terminal.
+1. **Access and the API, with the WebSocket** (one PR, #2440): `OpenTerminal`, the audit
+   actions, the `POST` with every refusal's code and the list, the tickets, the upgrade with the
+   credential and `Origin` checks, the frames and close codes, and the one relay thread, against
+   the test hook `MEND_SERVER_TEST_TERMINALS`: a stand-in shell with no node, which refuses once
+   a node connects. Where a real workspace runs, the `POST` answers 501 `not_built` until piece 2.
    Tests: the access table and walk, plain frame and ticket tests, the access suite's refusals (a
    cross-site Origin, a reader, an organization's owner, no credential; a spent ticket, another
-   session's, another credential's, a missing Origin).
+   session's, another credential's, a missing Origin), the relay beside viewers that never read,
+   the smallest frames and pings never read, and the records of a stopped and a dead server.
 2. **Node and guest:** nodeproto 23, `/node/terminal`, the node's guest connection, the shell's
    user, environment (puts back `blood-project-env.md`'s terminal sentence) and size, the relay.
    Tests: a Docker workspace running `stty size`, `tty`, input echoed, a resize, a second terminal,

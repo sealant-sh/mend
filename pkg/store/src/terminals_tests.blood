@@ -1,0 +1,116 @@
+namespace store
+
+// Where a terminal runs, and its audit rows. Tagged `db`: they need MEND_TEST_DATABASE_URL.
+
+priv fn audit_details(action: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT detail::text AS t FROM audit_events WHERE action = $action ORDER BY id".query_as<OneText>()?
+    let out: Vec<str> = []
+    for r in rows { out.push(r.t.clone()) }
+    out
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct OneText { t: str }
+
+@tag("db")
+test "a terminal runs only where the session's workspace runs: placed, live, not discarded, and not stopping" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("terminal place") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let g = grant_as(ada, .OpenTerminal, sid)? ?? fail sql.Error.NotFound
+                // Not placed: nowhere, though the stand-in would take it.
+                assert terminal_place(g, sid)? == .None
+                assert terminal_stand_in(g, sid)?
+                // Placed on n1 with its workspace there: n1, in its first incarnation.
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                let _ = open_ask(sid, "n1", "turn", "first")?
+                assert terminal_place(g, sid)? == .Some(TermPlace { node: "n1", inc: 1 })
+                // A grant for another action, or another session, finds nothing.
+                let read = grant_as(ada, .ReadSession, sid)? ?? fail sql.Error.NotFound
+                assert terminal_place(read, sid)? == .None
+                assert !terminal_opened(read, sid, "0123456789abcdef", 24, 80)?
+                // Stopping: nowhere, for the stand-in too.
+                let _ = sql"UPDATE sessions SET save_state = 'stopping' WHERE id = $sid::uuid".exec()?
+                assert terminal_place(g, sid)? == .None
+                assert !terminal_stand_in(g, sid)?
+                let _ = sql"UPDATE sessions SET save_state = 'live' WHERE id = $sid::uuid".exec()?
+                // Its workspace discarded, or being removed: nowhere.
+                let _ = sql"UPDATE workspaces SET discarded = true WHERE session_id = $sid::uuid".exec()?
+                assert terminal_place(g, sid)? == .None
+                let _ = sql"UPDATE workspaces SET discarded = false, removal = 'authorized' WHERE session_id = $sid::uuid".exec()?
+                assert terminal_place(g, sid)? == .None
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a terminal's opening is recorded under its grant, and its end by the server, never a byte of it" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("terminal audit") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let g = grant_as(ada, .OpenTerminal, sid)? ?? fail sql.Error.NotFound
+                assert terminal_opened(g, sid, "0123456789abcdef", 24, 80)?
+                let opened = audit_details("terminal.opened")?
+                assert opened.len() == 1 && opened[0].contains("0123456789abcdef") && opened[0].contains("\"rows\": 24")
+                let org = g.org()
+                terminals_closed([TermEnd { terminal: "0123456789abcdef", session: sid.clone(), person: ada.clone(), org, secs: 12, bytes_in: 3, bytes_out: 40, why: "exit" }])?
+                terminals_closed([])?
+                let closed = audit_details("terminal.closed")?
+                assert closed.len() == 1 && closed[0].contains("\"why\": \"exit\"") && closed[0].contains("\"seconds\": 12") && closed[0].contains("\"bytes_out\": 40")
+                // A deleted session records no opening.
+                let _ = sql"UPDATE sessions SET deleted_at = now() WHERE id = $sid::uuid".exec()?
+                assert !terminal_opened(g, sid, "fedcba9876543210", 24, 80)?
+                assert audit_details("terminal.opened")?.len() == 1
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "the terminals a server that died left open are closed as lost at the next start, once" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("terminals lost") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let g = grant_as(ada, .OpenTerminal, sid)? ?? fail sql.Error.NotFound
+                assert terminal_opened(g, sid, "aaaaaaaaaaaaaaaa", 24, 80)?
+                assert terminal_opened(g, sid, "bbbbbbbbbbbbbbbb", 24, 80)?
+                terminals_closed([TermEnd { terminal: "bbbbbbbbbbbbbbbb", session: sid.clone(), person: ada.clone(), org: g.org(), secs: 1, bytes_in: 0, bytes_out: 0, why: "exit" }])?
+                assert terminals_lost()? == 1
+                assert terminals_lost()? == 0
+                let closed = audit_details("terminal.closed")?
+                assert closed.len() == 2
+                let lost: u64 = 0
+                for c in closed { if c.contains("aaaaaaaaaaaaaaaa") && c.contains("server_lost") { lost += 1 } }
+                assert lost == 1
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

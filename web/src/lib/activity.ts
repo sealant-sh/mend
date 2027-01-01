@@ -109,6 +109,15 @@ const SAYS: Readonly<Record<string, (e: AuditEvent, d: Detail) => string>> = {
   // The destination's kind only: never its host, nor anything of a DSN.
   "server.error_reporting_changed": (_e, d) => (text(d, "to") === "makers" ? "turned this server's error reports on, to the people who make Mend." : text(d, "to") === "own" ? "turned this server's error reports on, to its own Sentry." : "turned this server's error reports off."),
   "machine.cut_off": (e, d) => `cut off ${machine(e)}${text(d, "why") === "" ? "" : `: ${text(d, "why")}`}.`,
+  // That a terminal opened and closed, how long and how much: never what was typed or shown.
+  "terminal.opened": () => "opened a terminal in their session's workspace.",
+  "terminal.closed": (_e, d) => {
+    if (text(d, "why") === "never_connected") return "asked for a terminal that never connected.";
+    const secs = num(d, "seconds") ?? 0;
+    const mins = Math.round(secs / 60);
+    const long = secs < 60 ? count(secs, "second", "seconds") : count(mins, "minute", "minutes");
+    return `closed a terminal after ${long}${text(d, "why") === "access" ? ", their access having ended" : ""}.`;
+  },
 };
 
 /** Whether this console has words for `code`. */

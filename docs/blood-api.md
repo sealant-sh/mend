@@ -246,3 +246,36 @@ How it holds:
 - The change and diffs are made by git on API workers: 4 at once for everyone, and 2 for one
   person, so a page that asks for several files leaves others theirs. Past either it is
   `503 busy`, at once; try again in a moment.
+
+## Terminals
+
+A terminal is asked for, then opened (docs/blood-terminals.md). The wire is `pkg/api`'s
+`terminal.blood`: the server, `mend shell` and the console read the same names.
+
+- `POST /sessions/{id}/terminals` with `{rows, cols, attach?}` (rows 1–500, cols 1–1000) is the
+  owner's alone, by key or signed in. It answers `201 {terminal, ticket, expires_in}`. `terminal`
+  is 16 lowercase hex characters, the ticket 64, and the ticket opens the terminal once within
+  `expires_in` (30) seconds. Its refusals each have a code: `401 unauthorized`, `403 not_owner`
+  (someone who reads the session; anyone else is `404 not_found`, as every session route answers),
+  `403 origin` (a request of another site with the sign-in), `404 no_terminal` (an `attach` that
+  names no open terminal of this session and incarnation), `409 not_running`, `409 too_many` (4 for
+  a session, 64 on the server, unused tickets counted), `400 size`. Until nodes run terminals it is
+  `501 not_built` where a workspace runs. A server started with the test hook
+  `MEND_SERVER_TEST_TERMINALS` answers with a stand-in shell and no node, and refuses with
+  `503 stand_in` once a node connects.
+- `GET /sessions/{id}/terminals` lists the open terminals, newest first: `terminal`, `attached`,
+  `opened_at`, `last_key_at`. A page reloaded finds its ids here.
+- `GET /sessions/{id}/terminal` is the WebSocket (version 13). Its `Sec-WebSocket-Protocol` offers
+  `mend.terminal.v1` and `mend.ticket.<ticket>`, and its credential is the one that asked for the
+  ticket: the same key, or the same cookie from an `Origin` the server is reached at. The 101
+  answers `mend.terminal.v1` alone. Anything else is `403 ticket`, and the ticket is spent whatever
+  was wrong.
+- Binary frames are terminal bytes, both ways: at most 64 KiB from a client (more closes 1009), at
+  most 32 KiB from the server. Text frames are one JSON object each: `{"t":"resize","rows":R,"cols":C}`
+  from the client; `ended` (`why`: `exit` with its `status`, `idle`, `stopped`, `moved`, `access`,
+  `replaced`), `skipped` (`bytes`, where output was cut) and `replay` (`bytes`, before a journal's
+  tail) from the server. A client's frames are masked and whole; anything else closes 1002.
+- Each ending closes with its own code: 4000 `exit` (reason: its status), 4001 `idle`, 4002
+  `stopped`, 4003 `moved`, 4004 `access`, 4005 `replaced` (one viewer at a time: a newer attach
+  takes it over). 1001 is the server stopping, and 1011 its own failure. The server pings every
+  25 s and lets go of a viewer it has not heard from in 60 s.

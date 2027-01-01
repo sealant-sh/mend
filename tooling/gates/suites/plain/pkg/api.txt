@@ -7,6 +7,10 @@ api.a newer server's added field is ignored, and a word a field did not have is 
 api.a project draft reads from JSON with its repositories optional
 api.a repository URL that holds a login is refused, and one that names only a user is not
 api.a repository that needs a Git login, or moved, is said with what to do, and the command on its own
+api.a resize is the one control a client sends, within the bounds
+api.a size is from 1 to the bounds, and each side says which is wrong
+api.a terminal's id is 16 lowercase hex characters
+api.a ticket is 64 lowercase hex characters, and is found only beside the terminal's protocol
 api.a uuid is checked by shape
 api.an SSH address of a repository is refused with the https address to use, and a local path or an https address never is
 api.an agent key's endpoint keeps its port: the one it names, else the scheme's, and a bad one is refused
@@ -14,6 +18,7 @@ api.an event of every kind, as each writer writes it today, reads
 api.an operation id is 8 to 64 bytes of letters, digits, '-' and '_'
 api.check_reply holds an answer to the body its contract names, field by field
 api.drafts are refused with a reason
+api.each ending has its word and its own close code, and reads back from its word
 api.every audit code is its own, a noun and a past tense in lower case, and the document lists each
 api.every audit code reads back as its action, and one this version does not know as none
 api.every route has its own id and comes back from it
@@ -24,4 +29,5 @@ api.pairing codes: as shown, forgiving case and the dash, refusing look-alikes
 api.rows an older server wrote, without the fields added since, read with their defaults
 api.the eleven schemas written by hand name what their structs encode, and require what their decodes require
 api.the matcher sees an overlap that is there
+api.the terminal routes share one path, a ticket's POST and the owner's list
 api.what a refusal says fits what was refused, names a command only where one helps, and never its count
