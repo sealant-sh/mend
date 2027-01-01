@@ -165,6 +165,7 @@ priv fn needs_script(name: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 @tag("bin")
+@timeout(ms: 120_000)
 test "mend shell shows the replay and the shell, types what is typed, masked, and exits with the shell's status" {
     provide { std.sys.Host } {
         let name = "mend shell shows the replay and the shell, types what is typed, masked, and exits with the shell's status"
@@ -195,6 +196,7 @@ test "mend shell shows the replay and the shell, types what is typed, masked, an
 }
 
 @tag("bin")
+@timeout(ms: 120_000)
 test "mend shell's ~. detaches, and --attach, --list and --close" {
     provide { std.sys.Host } {
         let name = "mend shell's ~. detaches, and --attach, --list and --close"

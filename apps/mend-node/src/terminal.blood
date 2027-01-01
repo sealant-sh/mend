@@ -532,7 +532,7 @@ pub const RESIZE_PAUSE_MS: u64 = 100
 /// not queue, so two at once may be seen as one, at a size the program had already; ncurses, and
 /// Node's `resize` (so Ink), draw only on a change. Only once that viewer has the connection
 /// (`TermIn.Taken`), so the redraw reaches it and a viewer that never comes changes nothing.
-priv fn jiggle(mut c: guesthost.Conn<runtime.Channel>, name: str, rows: u64, cols: u64) needs { std.sys.Clock } {
+priv fn jiggle(mut c: guesthost.Conn<runtime.Channel>, name: str, rows: u64, cols: u64) {
     let first = if rows > 1 { rows - 1 } else { rows + 1 }
     let _ = try c.send(.Resize { name: name.clone(), size: guestproto.Size { rows: first.to_u16(), cols: cols.to_u16() } }) // discard: a lost resize only leaves the old screen
     sleep_ms(RESIZE_PAUSE_MS)

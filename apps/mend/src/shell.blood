@@ -105,7 +105,7 @@ pub fn shell(mut io: Io, at: Endpoint, wanted: str, attach: bool, terminal: str,
         }
     }
     for t in open.terminals { if t.terminal == id && t.attached { say("terminal $id has a viewer now: attaching closes it there, as another viewer attached.") } }
-    run_shell(mut io, at, session.id, short, id)?
+    run_shell(mut io, at, session.id, short, id)
 }
 
 /// A terminal's WebSocket, open.
@@ -312,7 +312,7 @@ priv fn raw_say(line: str) needs { std.sys.Stdio } {
 
 /// Runs the shell until it ends, is detached, or its line cannot be come back to. The terminal is
 /// in raw mode for all of it, and put back before anything is said.
-priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Tty, std.sys.Fs } fails { Trouble } {
+priv fn run_shell(mut io: Io, at: Endpoint, session: str, short: str, id: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Tty, std.sys.Fs } {
     let (rows, cols) = window_size()
     let first = open_line(mut io, at, session, short, id, rows, cols)
     let (line0, terminal) = match move first {
