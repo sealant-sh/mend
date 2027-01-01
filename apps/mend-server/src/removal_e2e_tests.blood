@@ -326,12 +326,16 @@ test "a prompt soon after a stop goes on in the same workspace, which stays" {
 }
 
 /// A prompt sent at once after a stop, nothing waited for, while the stop's final save is still
-/// being made and shipped: it goes on in the same workspace, with what it held. With `slow`, an
-/// upload of the save is held 20 s, so the prompt surely comes inside the save.
+/// being made and shipped: it goes on in the same workspace, with what it held, and the workspace
+/// is not frozen once its agent has gone idle. With `slow`, an upload of the save is held 20 s, so
+/// the prompt surely comes inside the save. That holds an upload the node ships after the guest
+/// finished its save: the moment the guest freezes its processes is hit only by the fast run, and
+/// only by luck. If the fast one ever fails at random, look there first.
 priv fn prompt_during_save(name: str, slow: bool) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
     let failures: Vec<str> = []
     let delay = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/put-delay-${now_ns()}"
-    let extra: Vec<str> = if slow { ["MEND_NODE_TEST_PUT_DELAY_MS=20000", "MEND_NODE_TEST_PUT_DELAY_FILE=$delay"] } else { [] }
+    // The agent's idle wait is 3 s here, not 30: what happens once it has gone idle is seen soon.
+    let extra: Vec<str> = if slow { ["MEND_NODE_TEST_IDLE_MS=3000", "MEND_NODE_TEST_PUT_DELAY_MS=20000", "MEND_NODE_TEST_PUT_DELAY_FILE=$delay"] } else { ["MEND_NODE_TEST_IDLE_MS=3000"] }
     let .Some((s, srv, node)) = saving(name, removing_env(600), extra, mut failures) else { return node_unset() }
     let ran = try {
         check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
@@ -350,8 +354,11 @@ priv fn prompt_during_save(name: str, slow: bool) -> bool needs { linux.Sys, std
         }
         let (text, outcome) = settled_text(s, t)
         check(mut failures, outcome == "completed", "a prompt sent during the stop's final save completes: $outcome $text")
-        let (saved, body) = wait_saves(s.port, s.r.key, s.sid, "state", "saved", 300_000)
-        check(mut failures, saved, "and the stop's save is saved: $body")
+        // The newer prompt is what the person wants now: the session is live, the stop overtaken.
+        let live = saves_body(s.port, s.r.key, s.sid)
+        check(mut failures, json_field(live, "state") == "live", "a newer prompt makes the session live again: $live")
+        // Nothing froze the workspace once its agent went idle.
+        check(mut failures, not_frozen(s), "the workspace takes a command once its agent has gone idle")
         // The same workspace, with what it held, its agent never resumed from a save.
         let same = in_workspace(s.r, s.sid, "root", "test -f /workspace/repo/here.txt && grep -c '\"thread/resume\"' /tmp/fake-codex.in || true")?
         check(mut failures, same.status == (std.sys.Exit.Code { code: 0 }) && same.stdout.trim() == "0", "the same workspace, with its files, its Codex never resumed: ${same.stdout}${same.stderr}")
@@ -367,6 +374,77 @@ priv fn prompt_during_save(name: str, slow: bool) -> bool needs { linux.Sys, std
     let _ = try std.sys.Fs.remove(delay) // the test's own mark in its temporary directory, gone already once an upload took it
     end_saving(s, srv, node, failures)
     report(failures)
+}
+
+/// Whether, once the agent has been idle past the node's idle wait (3 s in these tests), the
+/// workspace still runs a command: a final save freezes every process, and a live session's
+/// workspace must not be left so.
+priv fn not_frozen(s: Saving) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    sleep_ms(8_000) // wait: past the node's idle wait of 3 s and a final save that would follow it; a freeze has no event to wait for
+    let o = try in_workspace(s.r, s.sid, "agent", "true")
+    match o {
+        .Ok(r) => {
+            if r.status != (std.sys.Exit.Code { code: 0 }) { std.sys.Stdio.eprintln("the workspace refused a command: ${r.stderr}") }
+            r.status == (std.sys.Exit.Code { code: 0 })
+        },
+        .Err(e) => {
+            std.sys.Stdio.eprintln("the workspace could not be reached: ${std.text.show(e.kind)}")
+            false
+        },
+    }
+}
+
+/// A stop while a turn runs, then a prompt at once, ten times, each a little later after the stop:
+/// so the prompt comes at different points of the stop and its final save. Each prompt's turn
+/// completes in the same workspace, its agent got it, and nothing is left frozen.
+priv fn prompt_after_running_stop(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let .Some((s, srv, node)) = saving(name, removing_env(600), ["MEND_NODE_TEST_IDLE_MS=3000"], mut failures) else { return node_unset() }
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        // Every reply of the stand-in Codex is 100 words, 0.05 s apart: a turn runs about 5 s.
+        let slowed = in_workspace(s.r, s.sid, "agent", "cd /workspace/repo && printf '0.05\\n' > codex-delay")?
+        check(mut failures, slowed.status == (std.sys.Exit.Code { code: 0 }), "the agent's replies are slowed: ${slowed.stderr}")
+        for i in 0u64..10 {
+            let busy = prompt(s.port, s.r.key, s.sid, "busy $i", mut failures)?
+            let running = false
+            let deadline = now_ns() + 120_000_000_000
+            while !running && now_ns() < deadline {
+                let seen: Vec<Seen> = []
+                let _ = try read_stream(s.port, s.r.key, s.sid, .None, mut seen, 3_000, { x => x.any({ e => e.kind == "turn.text" && e.data.contains(busy) }) })
+                running = seen.any({ e => e.kind == "turn.text" && e.data.contains(busy) })
+            }
+            check(mut failures, running, "round $i: the busy turn runs")
+            sleep_ms(i * 90) // wait: a different moment of the running turn each round, under a second
+            let stopped = call(s.port, "POST", "/sessions/${s.sid}/stop", s.r.key, "")?
+            check(mut failures, stopped.status == 200 || stopped.status == 202, "round $i: the session is stopped: ${stopped.status} ${stopped.body}")
+            let words = "right after $i"
+            let t = prompt(s.port, s.r.key, s.sid, words, mut failures)?
+            let (text, outcome) = settled_text(s, t)
+            check(mut failures, outcome == "completed", "round $i: the prompt sent right after the stop completes: $outcome $text")
+            let got = in_workspace(s.r, s.sid, "agent", "grep -c -F '$words' /tmp/fake-codex.in || true")?
+            check(mut failures, (std.num.parse_u64(got.stdout.trim()) ?? 0) > 0, "round $i: the agent got the prompt: ${got.stdout}${got.stderr}")
+            check(mut failures, not_frozen(s), "round $i: the workspace takes a command once its agent has gone idle")
+        }
+        let body = saves_body(s.port, s.r.key, s.sid)
+        check(mut failures, !body.contains("\"inc\":2"), "one workspace all along: $body")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    if !failures.is_empty() {
+        std.sys.Stdio.eprintln("the saves at the end: ${saves_body(s.port, s.r.key, s.sid)}")
+        std.sys.Stdio.eprintln("the node said:\n${said_lines(s.node_log, ["node.slot", "final save", "thaw", "turn", "Frozen", "frozen"])}")
+    }
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("removal")
+@timeout(ms: 2_400_000)
+test "a stop while a turn runs, then a prompt at once, ten times: each prompt runs in the same workspace and nothing stays frozen" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert prompt_after_running_stop("a stop while a turn runs, then a prompt at once, ten times: each prompt runs in the same workspace and nothing stays frozen")
+    }
 }
 
 @tag("db")
