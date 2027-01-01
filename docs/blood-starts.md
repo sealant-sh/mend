@@ -221,7 +221,9 @@ and one that moved comes from its saves, never from the path.
   exited 0. Otherwise the guest's process is stopped, what came in is removed, and the turn says
   git's own words and how much had come in.
 - **A full disk is said as one.** When the bundle or the clone does not fit, the words name the
-  workspace's disk, not git. The bundle is removed as soon as it is cloned.
+  workspace's disk, not git. The bundle is removed as soon as it is cloned, and a start removes
+  any bundle an earlier start cut short left in `/tmp` (a node that died mid-stream), with the
+  clone it clears.
 - **What came in before comes in the same way:**
   - a file in Git LFS stays its pointer;
   - a submodule is its link and its `.gitmodules` entry, with nothing of it cloned;
@@ -237,6 +239,66 @@ and one that moved comes from its saves, never from the path.
 The node says each bundle's size and its time (`start.clone.bundle`), and git's clone of it
 (`start.clone.git`). `clone_measure_tests.blood` (tag `measure`) measures both shapes by hand:
 `tooling/clone-shape.py` makes the common one.
+
+### Measured
+
+On CI's runners, five new sessions of each shape one after another on one node, the old way and
+the new in the same run (a draft never merged, #2374). Each is the median of the five, in ms, from
+the prompt sent to the turn settled with the replay agent, whose own part is a few ms. The
+microVM's first start of each shape also built its root disk, about 11 s, in the old way and the
+new alike; the median leaves it out.
+
+**The common shape:** 3000 commits, 84 MiB packed, an 82 MiB bundle.
+
+| | old | new |
+| :--- | ---: | ---: |
+| Docker: prompt to settled | 7263 | 6846 |
+| of it, the bundle going in | 2703 | 2344 |
+| of it, git's clone in the guest | 2675 | 2649 |
+| microVM: prompt to settled | 6023 | 5735 |
+| of it, the bundle going in | 1093 | 971 |
+| of it, git's clone in the guest | 3179 | 3226 |
+
+**What a person gains:** a repository of the usual kind on their own machine starts its first turn
+0.3 to 0.4 s sooner, about a twentieth of the wait. One with big files git has not packed yet starts in half the
+time, 22 s in place of 44 in Docker, 19 in place of 45 in a microVM.
+
+**The random shape:** 300 MiB of random bytes, loose, in 30 commits, a 300 MiB bundle.
+
+| | old | new |
+| :--- | ---: | ---: |
+| Docker: prompt to settled | 44362 | 22163 |
+| of it, the bundle going in | 37080 | 14986 |
+| of it, git's clone in the guest | 3258 | 3152 |
+| microVM: prompt to settled | 44749 | 18917 |
+| of it, the bundle going in | 36852 | 10958 |
+| of it, git's clone in the guest | 3751 | 3695 |
+
+- **The guest's disk:** the bundle is the size it was, 82 MiB for the common shape and 300 MiB for
+  the random one. The threshold changes how long git looks for deltas, not what it writes.
+- **`pack-objects` straight into `index-pack`, measured and not built:** it spares the clone (0.3
+  to 0.5 s left of git's part). But the pack takes longer to go in, as `index-pack` works while it
+  arrives. For the common shape it came to 6077 ms in Docker (0.8 s less than the new way) and 5989
+  in a microVM (0.25 s more). For the random one, 20834 (1.3 s less) and 19364 (0.4 s more). That is
+  1.3 s at most, and in microVMs it is slower, so it is not built. It would be worth building for a shallow repository, whose history it could carry
+  whole.
+- **The node's memory:** the first run read the node's peak (VmHWM) at 104 to 106 MiB for the
+  common shape and 319 to 323 MiB for the random one in the new way, against 20 to 28 MiB in the
+  old. That was the whole bundle, in a node that should hold one piece of it. It did not happen
+  again:
+  - the same stream through the real guest and its relay, on a machine of ours, went from 5 to 8
+    MiB;
+  - a run with the node's own records every 100 ms of the stream and at each step after read 15 to
+    19 MiB, flat through all 300 MiB;
+  - two more runs of the first run's own order and count (the common shape, then the random one,
+    five starts each, sampled from outside every 200 ms) peaked at 22 to 27 MiB, in Docker and
+    microVMs alike.
+
+  Between the first run and the later ones, this PR was rebased onto #2367, which changed the
+  node's restore, ship and slot code. Whether that is what changed it is not known yet: a run of
+  the first base is the next PR's. The e2e keeps the bound on every run in CI: the node's peak may
+  grow by less than 64 MiB over a clone of 300 MiB. It is seen to fail with a node that holds the
+  whole bundle (313 MiB).
 
 ### A forge's repository: not measured
 
