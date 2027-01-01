@@ -53,6 +53,32 @@ priv fn tl_open(port: u16, key: str, sid: str) -> (i32, str, Vec<u8>) needs { st
     (raw, term, rx)
 }
 
+/// How long, in ms, after `from_ns` until the guest forgot terminal `term`'s shell (its journal's
+/// files gone), within `ms`; `ms` and more when it did not.
+priv fn tl_forgotten_ms(r: Rig, sid: str, term: str, from_ns: u64, ms: u64) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let script = "if ls /var/lib/mend-guest/journal/term-$term.* >/dev/null 2>&1; then echo kept; else echo gone; fi"
+    let deadline = from_ns + ms * 1_000_000
+    while now_ns() < deadline {
+        let said = match try in_workspace(r, sid, "root", script) { .Ok(o) => o.stdout.trim(), .Err(_) => "?" }
+        if said == "gone" { return (now_ns() - from_ns) / 1_000_000 }
+        sleep_ms(100)
+    }
+    ms
+}
+
+/// The `duration_ms` of the last line of `log` that says `msg`, or 0.
+priv fn tl_said_ms(log: str, msg: str) -> u64 needs { std.sys.Fs } {
+    let found: u64 = 0
+    for l in (std.sys.Fs.read_text(log) ?? "").lines() {
+        if !l.contains(msg) { continue }
+        let at = (try l.find("\"duration_ms\":")).ok() ?? 0
+        if at == 0 { continue }
+        let rest = l[at + 14..].clone()
+        found = std.num.parse_u64(rest.split(",")[0].split("}")[0].trim()) ?? 0
+    }
+    found
+}
+
 priv fn tl_drop(raw: i32) needs { std.sys.Net } { if raw != 0 { std.sys.Net.close_quiet(std.os.from_raw(raw)) } }
 
 /// Whether the session's list of terminals holds `term`, attached or not as `attached` says.
@@ -128,9 +154,14 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
             check(mut failures, tl_until(r, sid, tb, "gone", 30_000), "a close of 1000 ends its shell")
             tl_drop(b)
             check(mut failures, tl_listed_until(port, r.key, sid, tb, "absent", 30_000), "and its terminal leaves the list")
-            // The close route ends a detached one.
+            // The close route ends a detached one, and the guest forgets its shell at once: the node
+            // hears its exit, as a connection attached to it.
+            let closed_at = now_ns()
             let c = call(port, "POST", "/sessions/$sid/terminals/$ta/close", r.key, "")?
             check(mut failures, c.status == 200, "the close route takes a detached terminal: ${c.status} ${c.body}")
+            let forgot = tl_forgotten_ms(r, sid, ta, closed_at, 10_000)
+            std.sys.Stdio.eprintln("terminal: a closed detached shell was gone from its guest $forgot ms after the close")
+            check(mut failures, forgot < 4_000, "a closed detached shell is gone from its guest within seconds, not after a stop's whole wait: $forgot ms")
             check(mut failures, tl_until(r, sid, ta, "gone", 30_000), "the close route ends a detached terminal's shell")
             let again = call(port, "POST", "/sessions/$sid/terminals/$ta/close", r.key, "")?
             check(mut failures, again.status == 404 && again.body.contains("\"no_terminal\""), "a terminal closed already is no more: ${again.status}")
@@ -170,8 +201,11 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
             // A stop ends every terminal of the session, attached or detached.
             let (d, td, rest) = tl_open(port, r.key, sid)?
             let (e, te, _) = tl_open(port, r.key, sid)?
+            let (f, tf, _) = tl_open(port, r.key, sid)?
             tl_drop(e)
-            check(mut failures, tl_listed_until(port, r.key, sid, te, "detached", 30_000), "one detaches before the stop")
+            tl_drop(f)
+            check(mut failures, tl_listed_until(port, r.key, sid, te, "detached", 30_000) && tl_listed_until(port, r.key, sid, tf, "detached", 30_000), "two detach before the stop")
+            let stop_at = now_ns()
             let st = call(port, "POST", "/sessions/$sid/stop", r.key, "")?
             check(mut failures, st.status == 202 || st.status == 200, "the session stops: ${st.status} ${st.body}")
             if d != 0 {
@@ -181,8 +215,14 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
                 check(mut failures, tn_until(fd, mut rx, mut sc, "close:4002", 90_000), "the attached terminal closes with 4002 at the stop: ${std.text.show(tn_frames(sc))}")
                 std.sys.Net.close_quiet(move fd)
             }
-            check(mut failures, tl_until(r, sid, te, "gone", 90_000) || tl_alive(r, sid, te) == "?", "the detached one's shell ends at the stop")
-            check(mut failures, tl_listed_until(port, r.key, sid, td, "absent", 30_000) && tl_listed_until(port, r.key, sid, te, "absent", 30_000), "and neither is listed")
+            check(mut failures, tl_until(r, sid, te, "gone", 90_000) || tl_alive(r, sid, te) == "?", "the detached ones' shells end at the stop")
+            check(mut failures, tl_listed_until(port, r.key, sid, td, "absent", 30_000) && tl_listed_until(port, r.key, sid, te, "absent", 30_000) && tl_listed_until(port, r.key, sid, tf, "absent", 30_000), "and none is listed")
+            // How long a stop took to end them: one attached and two detached, each ending at its
+            // hang-up, not after a stop's whole wait (7 s), nor one after another.
+            let took = (now_ns() - stop_at) / 1_000_000
+            let saved = tl_said_ms(rig_path(r, "node2.log"), "a session's terminals were stopped for its final save")
+            std.sys.Stdio.eprintln("terminal: a session's stop ended its three terminals, two of them detached, in $took ms (the final save's own stop of them: $saved ms)")
+            check(mut failures, took < 7_000, "a session's stop ends its terminals as soon as their shells end: $took ms")
         }
         check(mut failures, ran.is_ok() && after_server.is_ok() && node2.is_ok(), "ran without I/O errors: ${std.text.show(ran)} ${std.text.show(after_server)}")
         if node2 is .Ok(n) { kill_bg(n) }
