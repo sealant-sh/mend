@@ -33,3 +33,25 @@ test "Claude Code is given Mend's MCP server by the guest's link, and allowed to
     assert parsed is .Ok(_)
     assert words[1] == "{\"mcpServers\":{\"mend\":{\"command\":\"/run/mend-guest/mend-tools\",\"args\":[\"tools\"]}}}"
 }
+
+test "the replay agents' scripts, land: included, are bash that parses" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let at = dir.path()
+        let parsed = try {
+            let all = true
+            for which in ["codex", "claude"] {
+                let path = std.path.join(at, "$which.sh")
+                std.sys.Fs.write(path, std.bytes.of_str(replay_script(which)))?
+                let c = std.sys.command("bash")
+                c.args = ["-n", path.clone()]
+                let st = std.sys.Process.run_status(c)?
+                if st.status != (std.sys.Exit.Code { code: 0 }) { all = false }
+            }
+            all
+        }
+        dir.close()?
+        assert parsed?
+        assert replay_script("codex").contains("land:*)") && replay_script("codex").contains("mcp_servers.mend")
+    }
+}
