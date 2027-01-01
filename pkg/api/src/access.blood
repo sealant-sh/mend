@@ -226,6 +226,33 @@ pub struct RenameDraft { pub name: str }
 
 /// Why a rename is refused, or "".
 pub fn RenameDraft.problem(d: RenameDraft) -> str { check_name("name", d.name, false) }
+/// `POST /projects/{id}/address`: repository `repository` (from 1) of the project at `url`, an
+/// address that must share its history (docs/blood-projects.md). Refused with 409 and a code when
+/// it cannot be shown to (`no_shared_history`, `not_readable`, `unreached`, `too_large`,
+/// `unchecked`), when the address changed since it was checked (`moved`), or while a landing
+/// pushes (`landing`).
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct AddressDraft {
+    pub url: str
+    pub repository: u64 = 1
+}
+
+/// Why an address change is refused before anything is asked, or "".
+pub fn AddressDraft.problem(d: AddressDraft) -> str {
+    if d.repository < 1 || d.repository > MAX_REPOSITORIES { return "no project has a repository ${d.repository}" }
+    url_problem(d.url)
+}
+
+/// What an address change did: `changed` or `unchanged`, and the rules of the project's network
+/// policy that open the old address's repository or the new one's and nothing wider, with the
+/// command that removes each, offered as a choice: the repository is fetched through its own
+/// binding now. A rule for the whole host is not named.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct AddressAnswer {
+    pub result: str
+    pub rules: Vec<NetworkHost> = []
+    @std.Json(omit_empty) pub commands: Vec<str> = []
+}
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct KeyDraft {

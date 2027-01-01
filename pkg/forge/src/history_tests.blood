@@ -1,0 +1,60 @@
+namespace forge
+
+priv const U: str = "https://github.com/acme/app"
+
+test "an address changes when nothing depends on the old one, or when it shares a known commit, and only then" {
+    // Nothing known: nothing to compare, nothing looked at.
+    assert history_of(HistoryFacts {}, U) == History.Unneeded
+    assert !(HistoryFacts {}).wants_probe()
+    let known: Vec<str> = ["aaa", "bbb"]
+    // An advertised tip is known: it shares history, with no fetch.
+    let tip = HistoryFacts { known: known.clone(), tips: .Seen { ids: ["zzz", "bbb"] } }
+    assert !tip.wants_probe() && history_of(tip, U) == History.Shares
+    // No tip known: the fetch runs, and decides.
+    let none_tip = HistoryFacts { known: known.clone(), tips: .Seen { ids: ["zzz"] } }
+    assert none_tip.wants_probe()
+    assert history_of(HistoryFacts { known: known.clone(), tips: .Seen { ids: ["zzz"] }, probe: .Holds { ids: ["aaa"] } }, U) == History.Shares
+    let refused = history_of(HistoryFacts { known: known.clone(), tips: .Seen { ids: ["zzz"] }, probe: .Holds { ids: [] } }, U)
+    assert refused is .Refused { code, words } && code == "no_shared_history" && words.contains("shares no history") && words.contains("make a new project")
+    // A probe that holds ids, none of them known, is no history either.
+    assert history_of(HistoryFacts { known: known.clone(), tips: .Seen { ids: [] }, probe: .Holds { ids: ["zzz"] } }, U) is .Refused { code: "no_shared_history", .. }
+}
+
+test "what could not be shown is refused, in words that say what, and never called the same repository" {
+    let known: Vec<str> = ["aaa"]
+    let cases: Vec<(HistoryFacts, str)> = [
+        (HistoryFacts { known: known.clone(), tips: .NotReadable }, "not_readable"),
+        (HistoryFacts { known: known.clone(), tips: .Unreached }, "unreached"),
+        (HistoryFacts { known: known.clone(), tips: .NotAsked }, "unchecked"),
+        (HistoryFacts { known: known.clone(), tips: .Seen { ids: [] }, probe: .TooLarge }, "too_large"),
+        (HistoryFacts { known: known.clone(), tips: .Seen { ids: [] }, probe: .Failed }, "unchecked"),
+        (HistoryFacts { known: known.clone(), tips: .Seen { ids: [] }, probe: .NoGit }, "unchecked"),
+        (HistoryFacts { known: known.clone(), tips: .Seen { ids: [] } }, "no_shared_history"),
+    ]
+    for (f, want) in cases {
+        let got = history_of(f, U)
+        std.test.assert_eq(want, got is .Refused { code, .. } && code == want, true)
+        if got is .Refused { words, .. } {
+            assert words.contains("Nothing was changed") || words.contains("nothing was changed")
+            assert !words.contains("same repository")
+        }
+    }
+    // The probe runs only after the tips were seen and hold nothing known, and only once.
+    assert !(HistoryFacts { known: known.clone(), tips: .NotReadable }).wants_probe()
+    assert !(HistoryFacts { known: known.clone(), tips: .Seen { ids: [] }, probe: .TooLarge }).wants_probe()
+}
+
+test "no known commit is no dependence once no base may still come, and the change waits only while one may" {
+    // No base said and none may still come: a project whose sessions never cloned it, or whose
+    // clones all failed and whose turns settled. The address is corrected.
+    assert history_of(HistoryFacts { pending: false }, U) == History.Unneeded
+    // A turn went out and has not settled, with no base said: it may be cloning it now.
+    let early = history_of(HistoryFacts { pending: true }, U)
+    assert early is .Refused { code, words } && code == "unchecked" && words.contains("cannot be compared yet") && words.contains("once the turn has ended") && words.contains("Nothing was changed")
+    assert !(HistoryFacts { pending: true }).wants_probe()
+    // A base known decides it, pending or not.
+    assert history_of(HistoryFacts { known: ["aaa"], pending: true, tips: .Seen { ids: ["aaa"] } }, U) == History.Shares
+    // A server with no git of its own says so, not that the fetch failed.
+    let no_git = history_of(HistoryFacts { known: ["aaa"], tips: .Seen { ids: [] }, probe: .NoGit }, U)
+    assert no_git is .Refused { words, .. } && words.contains("keeps no saves") && !words.contains("could not be fetched")
+}

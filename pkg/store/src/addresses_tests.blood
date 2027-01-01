@@ -1,0 +1,80 @@
+namespace store
+
+@tag("db")
+test "a repository's new address is written only as it was checked, never while a landing pushes, with its old one kept and no address in the audit log" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("repository addresses") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, sid) = two_people()?
+                let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let _ = sql"UPDATE repositories SET url = 'https://git.test/acme/app' WHERE project_id = $pid::uuid".exec()?
+                // Never by key: a sign-in.
+                assert grant_as(carol, .ChangeRepository, pid)? is .None
+                let g = grant_signed(carol, .ChangeRepository, pid)? ?? fail sql.Error.NotFound
+                // Nothing known yet: no base commit, nothing landed.
+                let f0 = address_facts(g, 1)? ?? fail sql.Error.NotFound
+                assert f0.url == "https://git.test/acme/app" && f0.known.is_empty()
+                // No turn went out: no base may still come.
+                assert !f0.pending
+                assert address_facts(g, 2)? is .None
+                // A queued turn that never went out is none either.
+                let t = p_queue_prompt(carol, sid, "first")? ?? fail sql.Error.NotFound
+                let tid = t.id.clone()
+                assert !(address_facts(g, 1)? ?? fail sql.Error.NotFound).pending
+                // One that went out and has not settled, with no base said: one may still come.
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
+                let fc = address_facts(g, 1)? ?? fail sql.Error.NotFound
+                assert fc.pending && fc.known.is_empty()
+                // Settled, failed, with no base said (its clone failed): none may come now, and the
+                // address may be corrected.
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'failed', settled_at = now() WHERE id = $tid::uuid".exec()?
+                assert !(address_facts(g, 1)? ?? fail sql.Error.NotFound).pending
+                // A deleted session's turn never counts.
+                let _ = sql"UPDATE turns SET phase = 'running', outcome = NULL, settled_at = NULL WHERE id = $tid::uuid".exec()?
+                let _ = sql"UPDATE sessions SET deleted_at = now() WHERE id = $sid::uuid".exec()?
+                assert !(address_facts(g, 1)? ?? fail sql.Error.NotFound).pending
+                let _ = sql"UPDATE sessions SET deleted_at = NULL WHERE id = $sid::uuid".exec()?
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'failed', settled_at = now() WHERE id = $tid::uuid".exec()?
+                // A base commit and a landed one are what it is known by; a landing not pushed is not.
+                let _ = sql"UPDATE sessions SET base_commit = 'aaaa' WHERE id = $sid::uuid".exec()?
+                let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, commit_id, when_secs) VALUES ($sid::uuid, $carol::uuid, 'mend/one', 'pushed', 'bbbb', 1), ($sid::uuid, $carol::uuid, 'mend/two', 'failed', 'cccc', 1)".exec()?
+                let f1 = address_facts(g, 1)? ?? fail sql.Error.NotFound
+                assert f1.known.len() == 2 && f1.known.contains("aaaa") && f1.known.contains("bbbb")
+                // Changed since it was checked: not written.
+                assert change_address(g, 1, "https://git.test/acme/other", "https://git.test/acme/new-app", false)? == AddressChanged.Moved
+                // Written as checked, with the old one kept as it was.
+                assert change_address(g, 1, "https://git.test/acme/app", "https://git.test/acme/new-app", false)? == AddressChanged.Done
+                assert sql"SELECT url FROM repositories WHERE project_id = $pid::uuid".scalar<str>()? == "https://git.test/acme/new-app"
+                assert sql"SELECT reach FROM repositories WHERE project_id = $pid::uuid".scalar<str>()? == "unknown"
+                assert addresses_was(pid)? == ["https://git.test/acme/app"]
+                assert change_address(g, 1, "https://git.test/acme/new-app", "https://git.test/acme/new-app", false)? == AddressChanged.Unchanged
+                // While a landing pushes, nothing changes.
+                let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, when_secs) VALUES ($sid::uuid, $carol::uuid, 'mend/three', 'pushing', 1)".exec()?
+                assert change_address(g, 1, "https://git.test/acme/new-app", "https://other.test/acme/app", true)? == AddressChanged.Landing
+                let _ = sql"UPDATE landings SET state = 'pushed' WHERE branch = 'mend/three'".exec()?
+                assert change_address(g, 1, "https://git.test/acme/new-app", "https://other.test/acme/app", true)? == AddressChanged.Done
+                assert addresses_was(pid)? == ["https://git.test/acme/new-app", "https://git.test/acme/app"]
+                // Audited twice, with no address in it.
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'project.repository_changed'".scalar<i64>()? == 2
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'project.repository_changed' AND detail::text LIKE '%test%'".scalar<i64>()? == 0
+                // An owner who does not see Carol's private project gets no grant.
+                assert grant_signed(ada, .ChangeRepository, pid)? is .None
+                // Said in each session of it, as its own event.
+                assert say_repository_changed(pid, "https://other.test/acme/app", "the project's repository is at https://other.test/acme/app now.")? == [sid.clone()]
+                let said = last_data(sid, "repository.changed")?
+                assert api.read_event("repository.changed", said) is .Known(.RepoChanged(r)) && r.url == "https://other.test/acme/app"
+                // A turn's row carries the earlier addresses, newest first.
+                assert sql"SELECT coalesce((SELECT string_agg(a.url, E'\\n' ORDER BY a.until DESC) FROM repository_addresses a), '')".scalar<str>()? == "https://git.test/acme/new-app\nhttps://git.test/acme/app"
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

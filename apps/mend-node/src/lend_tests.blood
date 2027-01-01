@@ -72,3 +72,41 @@ test "an open for a withdrawn login that did not take it out is made again after
     assert after_login_open(true, true) == LoginOpen.Again
     assert after_login_open(true, false) == LoginOpen.GiveUp
 }
+
+test "a Git set put in the proxy is done at its own version, whatever the agent login's is" {
+    // The login is at 11, the Git set at 9: once put there, the set is not due again, so a live
+    // agent's loop puts it there once, not at every look.
+    let s9 = git_now(9)
+    let held = git_version_held(.Some(s9.clone()), true)
+    assert held == 9
+    let .Some((_, _, version)) = broker_plan(true, 7, .Some(login_now(11, "")), .Some(s9)) else { assert false; return }
+    assert version == 11 && held != version
+    // A set with nothing in it holds nothing.
+    assert git_version_held(.Some(git_now(9)), false) == 0
+    assert git_version_held(.None, true) == 0
+}
+
+test "a proxy is given a new version at once, whatever came of the last; only a failed try of the same version waits" {
+    let again: u64 = 15_000
+    // Nothing tried yet: anything is due.
+    assert (Tried {}).due(1, 0, again)
+    // Version 6 taken at t=1000: a version 7 right after is due at once, as the moved-on address
+    // and then the new one came a second apart.
+    let took = tried(6, true, 1_000)
+    assert took.due(7, 1_001, again)
+    // After a success of 6, 6 itself holds nothing back (what decides whether it is due is
+    // whether the proxy holds it).
+    assert took.due(6, 1_001, again)
+    // A failed try of 6 waits its 15 s before 6 is tried again...
+    let failed = tried(6, false, 1_000)
+    assert !failed.due(6, 1_001, again)
+    assert !failed.due(6, 15_999, again)
+    assert failed.due(6, 16_000, again)
+    // ...but a version 7 that comes meanwhile does not inherit the wait.
+    assert failed.due(7, 1_001, again)
+    // The Git set, the idle login and the network policy each keep a `Tried` of their own, by
+    // their own version or serial: one's wait is never another's.
+    let net = tried(3, false, 1_000)
+    let git = tried(3, true, 1_000)
+    assert !net.due(3, 2_000, again) && git.due(3, 2_000, again)
+}

@@ -17,6 +17,9 @@ pub struct Want {
     pub id: str
     pub image: str
     pub repo: str
+    /// The repository's earlier addresses (`Run.repo_was`): a workspace that holds one of them
+    /// follows `repo`, in its record and its `origin`.
+    pub repo_was: Vec<str> = []
     pub user: str
     /// What a new workspace may reach. One that exists keeps its own.
     pub access: runtime.Access = runtime.Access {}
@@ -111,7 +114,10 @@ pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Con
     // changed since. Its next new workspace, after a stop or a move, takes the new.
     let w = match found { .Some(r) if wanted.served => kept_by(wanted, r), _ => wanted.clone() }
     let rec = match found {
-        .Some(r) => {
+        .Some(r0) => {
+            // A record of the repository's earlier address takes the new one it follows.
+            let r = r0.clone()
+            if r.repo != w.repo && follows(r.repo, w.repo_was) { r.repo = w.repo.clone() }
             if r.image != w.image || r.repo != w.repo || r.user != w.user {
                 fail broke("workspace ${w.id} already holds ${r.repo} on ${r.image} as ${r.user}; remove it with `mend-node rm ${w.id}` first")
             }
@@ -161,7 +167,25 @@ pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Con
             fail e
         }
     }
+    if !w.repo_was.is_empty() && is_url(w.repo) { follow_origin(mut c, w) }
     (rec, c)
+}
+
+/// Sets the workspace's `origin` to `w.repo` when it is one of the repository's earlier addresses:
+/// a workspace made before the change, or restored from saves made before it. An `origin` the agent
+/// or the person set is left as it is. Nothing of it stops the start or the turn: a workspace that
+/// cannot say its `origin` goes on with it as it is. The repository is the agent's, so each git is
+/// bounded (`timeout`, `FOLLOW_SECS`: `exec` waits for as long as a process runs) and runs no hook
+/// and no fsmonitor its config names.
+pub fn follow_origin(mut c: guesthost.Conn<runtime.Channel>, w: Want) needs { std.Log, std.sys.Clock, std.sys.Random } {
+    let got = try exec(mut c, w.user, follow_git(["remote", "get-url", "origin"]), "/", [])
+    let .Ok(r) = got else { return }
+    if !r.ok() { return }
+    let origin = std.text.from_utf8_lossy(r.out.view_of()).trim()
+    if origin == w.repo || !follows(origin, w.repo_was) { return }
+    let set = try exec(mut c, w.user, follow_git(["remote", "set-url", "origin", w.repo.clone()]), "/", [])
+    let done = set is .Ok(s) && s.ok()
+    std.Log.log(.Info, "node.slot", if done { "workspace ${w.id}: its origin follows its repository's new address" } else { "workspace ${w.id}: its origin could not be set to its repository's new address" }, [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.OUTCOME, if done { "followed" } else { "kept" })])
 }
 
 // Each step of a workspace's start is a span of its own under the turn's trace, as the steps ran:
@@ -245,13 +269,15 @@ pub fn runtime_changed_words(id: str, was: str, now: str) -> str {
 /// What a served session's workspace `r`, which is here, is opened with: `w` with its own image,
 /// user and repository, saying so when one of them is not what the node would make now.
 priv fn kept_by(w: Want, r: WorkspaceRecord) -> Want needs { std.Log } {
-    if r.image != w.image || r.user != w.user || r.repo != w.repo {
+    // Its repository at a new address that shares its history: followed, not kept.
+    let repo = if r.repo != w.repo && follows(r.repo, w.repo_was) { w.repo.clone() } else { r.repo.clone() }
+    if r.image != w.image || r.user != w.user || repo != w.repo {
         std.Log.log(.Info, "node.slot", "workspace ${w.id} keeps what it was made with (${r.image}, as ${r.user}); a new workspace of its session takes what the node makes now (${w.image}, as ${w.user})", [.Str(telemetry.STATE, "kept")])
     }
     let k = w.clone()
     k.image = r.image.clone()
     k.user = r.user.clone()
-    k.repo = r.repo.clone()
+    k.repo = repo
     k
 }
 
@@ -549,4 +575,14 @@ priv fn printable(p: [u8]) -> str {
         }
     }
     out.to_str() ?? ""
+}
+
+/// How long each of `follow_origin`'s gits may take before `timeout` ends it.
+pub const FOLLOW_SECS: u64 = 10
+
+/// git in the workspace's repository with `args`, under `timeout`, running no hook or fsmonitor.
+pub fn follow_git(args: Vec<str>) -> Vec<str> {
+    let argv: Vec<str> = ["timeout", "-s", "KILL", "$FOLLOW_SECS", "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", REPO]
+    for a in args { argv.push(a.clone()) }
+    argv
 }

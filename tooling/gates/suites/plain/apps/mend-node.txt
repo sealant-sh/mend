@@ -1,6 +1,7 @@
 # The tests of apps/mend-node that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 node.Claude Code keeps its own traffic to itself under Restricted alone, and a person's own setting wins
+node.a Git set put in the proxy is done at its own version, whatever the agent login's is
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
 node.a failed preparation tries again further and further apart, at most ten minutes
 node.a guest that no longer has the process, or has it stopped already, counts as stopped
@@ -12,10 +13,12 @@ node.a node keeps what is named, and forgets its own a day after it was last nam
 node.a node's own fetch the store did not give is asked for again within the same wait, and the person is told only after a second miss or 5 s
 node.a project's variables and secrets wake no slot, go with the seat before the turn, and reach a slot that has the session at once
 node.a prompt sent as its session gives its slot back is never lost, whatever the timing
+node.a proxy is given a new version at once, whatever came of the last; only a failed try of the same version waits
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
 node.a served workspace of another runtime is told how to keep its work, never to remove it
 node.a slot waits only for this start's word on its own image, through a few failed tries
 node.a unit runs serve with each word quoted as systemd reads it
+node.a workspace follows its repository's new address only from one of its earlier ones
 node.a workspace that was here before this start is never made again, whatever its record says
 node.a workspace whose heads moved is made again only when nothing of the node's records keeps it, as the remover says
 node.a workspace with no lease is left as it is, and a lease's writers each change their own part

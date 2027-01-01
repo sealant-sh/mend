@@ -85,7 +85,7 @@ test "a Restricted project's private repository with no login, and one that move
             if mv.get_cloned(0) is .Some(e) {
                 let read = api.read_event("network.refused", e.data)
                 let to = "https://forge.test:${f.https}/smart/open/app.git"
-                check(mut failures, read is .Known(.NetRefused(n)) && n.words == "the repository moved to $to. An owner can allow its new address in the network policy until the project's address can be changed." && n.command == "mend project network ${api.project_ref(moved_p)} allow forge.test:${f.https}/smart/open/app.git/", "as moved, with where to and the owner's command for that repository alone: ${e.data}")
+                check(mut failures, read is .Known(.NetRefused(n)) && n.words == "the repository moved to $to. The project's creator or an owner can change its address to it." && n.command == api.address_command(api.project_ref(moved_p), to), "as moved, with where to and the command that gives the project that address: ${e.data}")
             }
             // Each is said in its own session only.
             check(mut failures, refusals_with(port, r.key, private_s, "\"repository_moved\"", 1, 1_000).is_empty(), "the private project's session says no move")

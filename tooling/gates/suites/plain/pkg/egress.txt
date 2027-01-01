@@ -17,6 +17,7 @@ egress.a move keeps its new address, the latest one, and no other code keeps any
 egress.a move's new address is a clean https address, or none
 egress.a plain request parses and re-encodes as it came
 egress.a policy re-sent at the revocation's revision cannot bring back what it revoked
+egress.a policy says how many repositories its Git bindings name, and nothing of which
 egress.a push is refused in every form, to any repository of the host
 egress.a push to a bound host is refused on every port, and to other hosts goes as the policy says
 egress.a query the resolver builds parses as a client query

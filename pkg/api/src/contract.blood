@@ -198,6 +198,7 @@ priv fn route_contract(r: Route) -> Contract {
         .Departed => plain([ok(200, .Departed)], .None, []),
         .ShareProject => on_id([ok(200, .Done)], .Json(.ShareDraft), [f(409, "others_sessions")]),
         .RenameProject => on_id([ok(200, .Done)], .Json(.RenameDraft), [f(400, "invalid")]),
+        .ChangeAddress => on_id([ok(200, .AddressAnswer)], .Json(.AddressDraft), [f(400, "invalid"), f(409, "no_shared_history"), f(409, "not_readable"), f(409, "unreached"), f(409, "too_large"), f(409, "unchecked"), f(409, "moved"), f(409, "landing"), f(503, "no_logins")]),
         .TakeOver => on_id([ok(200, .Done)], .None, []),
         .ListKeys => plain([ok(200, .KeyList)], .None, []),
         .CreateKey => plain([ok(201, .Key)], .Json(.KeyDraft), []),

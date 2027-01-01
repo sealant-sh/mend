@@ -3,8 +3,13 @@ namespace nodeproto
 /// The message version. Server and node refuse each other's messages when it differs. 15: a
 /// removal on the basis `never_held`, which a node before it would act on as a discard, without
 /// its own checks. 16: `RefusedHost.detail`, a move's new address. 17: a project's variables and
-/// secrets (`ToNode.Env`), which a node before it would not give the agent.
-pub const VERSION: u8 = 17
+/// secrets (`ToNode.Env`), which a node before it would not give the agent. 18: `Run.repo_was`, the
+/// repository's earlier addresses, which a workspace's `origin` follows from.
+pub const VERSION: u8 = 18
+
+/// The most earlier addresses a `Run` carries.
+pub const MAX_REPO_WAS: u64 = 32
+
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -175,7 +180,9 @@ pub enum ToNode {
     /// node the server's removal ledger knows, and `ask` the turn's ask on its row: the guest
     /// takes it before the turn changes anything. `trace` is the `traceparent` the turn was queued
     /// under, '' for none: the node runs it under that trace, kept or dropped as its flags say.
-    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "" }
+    /// `repo_was`: the repository's earlier addresses, as they were kept, newest first. A
+    /// workspace whose `origin` is one of them follows `repo`; any other `origin` is left alone.
+    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "", repo_was: Vec<str> = [] }
     /// Stop this turn. A node that never had it records it as stopped, so it never runs it.
     Interrupt { session: str, turn: str }
     /// The server has every entry of the session's log up to `upto`.

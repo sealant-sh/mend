@@ -1,0 +1,116 @@
+namespace store
+
+// A project's repository given a new address that shares its history (docs/blood-projects.md).
+// What the check needs is read with no lock (`address_facts`), the network is asked with nothing
+// held, and only then is the change written, under the project's row and the repository's, if the
+// address is still the one that was checked (`change_address`).
+
+/// The most known commits the check compares: each session's base commit and each landed commit.
+pub const KNOWN_COMMITS_MAX: i64 = 10_000
+
+/// What changing repository `n` of project `g` is for (`ChangeRepository`) starts from.
+@derive(Eq, Show)
+pub struct AddressFacts {
+    pub repository_id: str
+    /// Its address now, as it is kept.
+    pub url: str
+    /// The commits the old repository is known by: every base commit of the project's sessions,
+    /// and every commit a landing of them pushed.
+    pub known: Vec<str> = []
+    /// Whether a base commit may still come (`forge.HistoryFacts.pending`): a session not deleted,
+    /// with none said, has a turn that went out and has not settled.
+    pub pending: bool = false
+}
+
+@derive(sql.Row)
+priv struct AddressRow {
+    repository_id: str
+    url: str
+    known: str
+    pending: bool
+}
+
+/// The repository at position `n` (from 1) of the project `g` is for, with what it is known by;
+/// `None` when there is none.
+pub fn address_facts(g: access.Grant, n: i64) -> Option<AddressFacts> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ChangeRepository { return .None }
+    let id = g.subject()
+    let cap = KNOWN_COMMITS_MAX
+    let .Some(row) = sql"SELECT r.id::text AS repository_id, r.url, coalesce((SELECT string_agg(c, ',') FROM (SELECT DISTINCT c FROM (SELECT s.base_commit AS c FROM sessions s WHERE s.project_id = r.project_id AND s.base_commit <> '' UNION SELECT l.commit_id AS c FROM landings l JOIN sessions s ON s.id = l.session_id WHERE s.project_id = r.project_id AND l.state = 'pushed' AND l.commit_id <> '') k LIMIT $cap) q), '') AS known, EXISTS (SELECT 1 FROM sessions s JOIN turns t ON t.session_id = s.id WHERE s.project_id = r.project_id AND s.deleted_at IS NULL AND s.base_commit = '' AND t.phase IN ('sending', 'running')) AS pending FROM repositories r WHERE r.project_id = $id::uuid AND r.position = $n".query_opt<AddressRow>()? else { return .None }
+    let known: Vec<str> = if row.known.is_empty() { [] } else { row.known.split(",") }
+    .Some(AddressFacts { repository_id: row.repository_id.clone(), url: row.url.clone(), known, pending: row.pending })
+}
+
+/// What a change of address came to.
+@derive(Eq, Show)
+pub enum AddressChanged {
+    Done
+    /// It has that address already.
+    Unchanged
+    /// Its address changed since it was checked: check again.
+    Moved
+    /// A landing of the project is pushing: its push would go to one address or the other.
+    Landing
+    NotFound
+}
+
+/// Sets repository `n` of the project `g` is for to `url` (as typed, checked), if it is still
+/// `checked` (as it was read for the check). The old address is kept in `repository_addresses` as
+/// it was kept here, which is what a workspace cloned from it has as its `origin`; `host_changed`
+/// goes to the audit log, which holds no address. The project's row, then the repository's, are locked; the
+/// repository reads `unknown` again for the prober, and names its changer.
+pub fn change_address(g: access.Grant, n: i64, checked: str, url: str, host_changed: bool) -> AddressChanged needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ChangeRepository { return AddressChanged.NotFound }
+    let id = g.subject()
+    let org = g.org()
+    let by = g.person()
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM projects WHERE id = $id::uuid FOR UPDATE")? else { return AddressChanged.NotFound }
+        if !hold(tx, g)? { return AddressChanged.NotFound }
+        let .Some(row) = tx.query_opt<RepoNow>(sql"SELECT id::text AS id, url FROM repositories WHERE project_id = $id::uuid AND position = $n FOR UPDATE")? else { return AddressChanged.NotFound }
+        if row.url == url { return AddressChanged.Unchanged }
+        if row.url != checked { return AddressChanged.Moved }
+        let pushing = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM landings l JOIN sessions s ON s.id = l.session_id WHERE s.project_id = $id::uuid AND l.state IN ('committing', 'pushing'))")?
+        if pushing { return AddressChanged.Landing }
+        let rid = row.id.clone()
+        let _ = tx.exec(sql"UPDATE repositories SET url = $url, named_by = $by::uuid, reach = 'unknown', reach_checked_at = NULL WHERE id = $rid::uuid")?
+        let old = row.url.clone()
+        let _ = tx.exec(sql"INSERT INTO repository_addresses (repository_id, url, changed_by) VALUES ($rid::uuid, $old, $by::uuid) ON CONFLICT (repository_id, url) DO UPDATE SET until = now(), changed_by = EXCLUDED.changed_by")?
+        audit(tx, org, by, api.AuditAction.ProjectRepositoryChanged, id, sql"jsonb_build_object('repository', $n::bigint, 'host_changed', $host_changed::boolean)")?
+        AddressChanged.Done
+    })?
+}
+
+@derive(sql.Row)
+priv struct RepoNow {
+    id: str
+    url: str
+}
+
+/// The addresses project `project_id`'s first repository had before, as they were kept, newest
+/// first: what a workspace's `origin` may follow from.
+pub fn addresses_was(project_id: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(project_id) { return [] }
+    let all = sql"SELECT coalesce(string_agg(a.url, E'\\n' ORDER BY a.until DESC), '') FROM repository_addresses a JOIN repositories r ON r.id = a.repository_id WHERE r.project_id = $project_id::uuid AND r.position = 1".scalar<str>()?
+    if all.is_empty() { [] } else { all.split("\n") }
+}
+
+/// Says in each session of project `project_id` that is not deleted that its repository is at
+/// `url` now, in `words` (`repository.changed`): each session in a transaction of its own, its row
+/// locked first, as every writer of its events takes it; never under the project's lock. Returns
+/// the sessions it was said in.
+pub fn say_repository_changed(project_id: str, url: str, words: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(project_id) { return [] }
+    let all = sql"SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM sessions WHERE project_id = $project_id::uuid AND deleted_at IS NULL".scalar<str>()?
+    if all.is_empty() { return [] }
+    let said: Vec<str> = []
+    for sid in all.split(",") {
+        let done = sql.tx({ mut tx =>
+            let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid AND deleted_at IS NULL FOR UPDATE")? else { return false }
+            let _ = append_event(tx, sid, "", "repository.changed", sql"jsonb_build_object('url', $url::text, 'words', $words::text)")?
+            true
+        })?
+        if done { said.push(sid.clone()) }
+    }
+    said
+}

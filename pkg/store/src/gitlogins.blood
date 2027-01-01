@@ -65,6 +65,14 @@ pub fn put_git_login(g: access.Grant, d: GitLoginDraft) -> Option<GitLoginRow> n
     })?
 }
 
+/// `person`'s Git login for `host` (`host[:port]`, as a login keeps it), still sealed, or `None`:
+/// for the server's own look at an address of theirs, at that host alone.
+pub fn git_login_at(person: str, host: str) -> Option<GitLoginRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(person) { return .None }
+    let select = git_login_select()
+    sql"${sql.frag(select)} WHERE g.owner_id = $person::uuid AND g.host = $host".query_opt<GitLoginRow>()?
+}
+
 /// `g`'s person's Git logins (`ListLogins`).
 pub fn git_logins_of(g: access.Grant) -> Vec<GitLoginRow> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.ListLogins { return [] }

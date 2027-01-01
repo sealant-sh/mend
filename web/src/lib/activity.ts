@@ -74,6 +74,8 @@ const SAYS: Readonly<Record<string, (e: AuditEvent, d: Detail) => string>> = {
   // The row holds no name, old or new: who renamed which project, and nothing of what it was.
   "project.renamed": () => "renamed a project.",
   "project.taken_over": (e) => `took over ${project(e)} from the member who made it, who has left.`,
+  // The row holds no address, old or new: which repository, and whether its host changed.
+  "project.repository_changed": (e, d) => `gave the repository of ${project(e)} a new address${d["host_changed"] === true ? ", on another host" : ""}.`,
   "project.network_changed": (e, d) => {
     const mode = text(d, "mode") === "restricted" ? `Restricted, with ${count(num(d, "hosts") ?? 0, "host", "hosts")}` : "Standard";
     return `changed the network policy of ${project(e)} to ${mode}.`;

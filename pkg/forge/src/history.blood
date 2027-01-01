@@ -1,0 +1,100 @@
+namespace forge
+
+// Whether a repository's new address shares history with its old one (docs/blood-projects.md), as
+// one pure decision over what the server found. A shared commit tells an unrelated repository apart,
+// not a fork from the repository it was forked from, so nothing here says "the same": only that it
+// shares history, or that it could not be shown.
+
+/// What a look at the new address's advertisement found.
+@derive(Eq, Show)
+pub enum Tips {
+    /// Not asked: nothing was known to compare with.
+    NotAsked
+    /// The advertised ids.
+    Seen { ids: Vec<str> }
+    /// 401, 403 or 404: not readable with what was sent (a login, or none).
+    NotReadable
+    /// No answer that is an advertisement: a timeout, an address the guard refused, a redirect,
+    /// bytes that are not git's.
+    Unreached
+}
+
+/// What the commits-only fetch of every branch found, in a repository made for it.
+@derive(Eq, Show)
+pub enum Probe {
+    /// Not run: the tips already showed it, or nothing was known, or the tips could not be seen.
+    NotRun
+    /// The known ids the fetched history holds.
+    Holds { ids: Vec<str> }
+    /// It went past its byte bound or its time bound.
+    TooLarge
+    /// git failed for another reason.
+    Failed
+    /// The server has no git of its own to run it with: it keeps no saves.
+    NoGit
+}
+
+/// What is known of the old repository, and what the new address showed.
+@derive(Eq, Show)
+pub struct HistoryFacts {
+    /// Each session's base commit and each landed commit, of the project.
+    pub known: Vec<str> = []
+    /// Whether a base commit may still come: a session of the project that is not deleted, with
+    /// none said, has a turn that went out and has not settled. A node says a session's base as
+    /// soon as its workspace is open with a turn to run, so once every such turn has settled with
+    /// none said, nothing was cloned from the old address.
+    pub pending: bool = false
+    pub tips: Tips = .NotAsked
+    pub probe: Probe = .NotRun
+}
+
+/// The decision, with the words of a refusal.
+@derive(Eq, Show)
+pub enum History {
+    /// Nothing depends on the old address: no session said a base commit and none may still, and
+    /// nothing landed.
+    Unneeded
+    /// A known commit is at the new address.
+    Shares
+    Refused { code: str, words: str }
+}
+
+/// The next look the facts call for: `true` when the probe fetch should run (the tips were seen
+/// and hold no known commit).
+pub fn HistoryFacts.wants_probe(f: HistoryFacts) -> bool {
+    if f.known.is_empty() || f.probe != .NotRun { return false }
+    match f.tips {
+        .Seen { ids } => !ids.any({ id => f.known.contains(id) }),
+        _ => false,
+    }
+}
+
+/// The decision for `f`, the new address being `url` (as the person reads it).
+pub fn history_of(f: HistoryFacts, url: str) -> History {
+    // No known commit is no dependence only once no base may still come: a turn that went out and
+    // has not settled may be cloning it now.
+    if f.known.is_empty() { return if f.pending { not_yet() } else { .Unneeded } }
+    match f.tips {
+        .NotAsked => return .Refused { code: "unchecked", words: "the history of $url was not looked at: nothing was changed" },
+        .NotReadable => return .Refused { code: "not_readable", words: "$url cannot be read with your Git login for its host, or with none if you have none: connect one that reads it, or check the address. Nothing was changed" },
+        .Unreached => return .Refused { code: "unreached", words: "the server could not reach $url: nothing was changed. For a forge on your own network, the server's operator must name it with --forge-host" },
+        .Seen { ids } => if ids.any({ id => f.known.contains(id) }) { return .Shares },
+    }
+    match f.probe {
+        .Holds { ids } => if ids.any({ id => f.known.contains(id) }) { .Shares } else { no_history(url) },
+        .NotRun => no_history(url),
+        .TooLarge => .Refused { code: "too_large", words: "the history of $url could not be looked through in time or within the bound the server keeps, so it could not be shown to share history with this project's sessions: nothing was changed. A Git login for its host, if you have none, reaches it faster" },
+        .Failed => .Refused { code: "unchecked", words: "the history of $url could not be fetched to compare: nothing was changed" },
+        .NoGit => .Refused { code: "unchecked", words: "the history of $url could not be looked through: this server keeps no saves, so it has no git of its own to fetch it with. Nothing was changed. On a server started with a store, the same change is checked" },
+    }
+}
+
+/// A turn of a session of the project went out and has not settled, with no base said: it may be
+/// cloning the old address now.
+priv fn not_yet() -> History {
+    .Refused { code: "unchecked", words: "the histories cannot be compared yet: a turn of this project is starting, and its session has not said which commit it cloned. Nothing was changed; ask again once the turn has ended, or stop it first" }
+}
+
+priv fn no_history(url: str) -> History {
+    .Refused { code: "no_shared_history", words: "$url shares no history with this project's sessions: if it is another repository, make a new project for it. Nothing was changed" }
+}

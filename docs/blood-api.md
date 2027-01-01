@@ -110,6 +110,10 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
 - `session.waiting` is written when the words a session waits with change, and only then,
   compared in the UPDATE itself. The words never hold what changes by itself, such as a count or a
   time.
+- `repository.changed` `{url, words}`: the project's repository was given a new address that shares
+  its history (`POST /projects/{id}/address`, docs/blood-projects.md), said in each of its sessions
+  after the change. A workspace whose `origin` was an earlier address follows it at its next turn or
+  start; each person is asked again whether their Git login may be used.
 - `network.refused` `{turn_id?, host, code, count, words, command?, agent_own?}`: the session's
   workspace's proxy refused `host`, as Mend's own parser reads it, lowercased, whole (`""` for a
   name that isn't a host, never its bytes), in turn `turn_id` (left out outside one). `words` are a
@@ -127,10 +131,10 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
     or `gitlab` (with `--host` for any host but github.com and gitlab.com) where the host's name
     says its forge; otherwise the words name `mend connect` and there is no command;
   - `repository_moved`: one of the project's repositories answered its `info/refs` with 301 or 308.
-    `words` give its new address where it is a clean `https://` one. Under Restricted, `command`
-    allows that repository's path alone (`<host>[:port]/<path>/`), never its whole host, until a
-    project's address can be changed; under Standard the words say the project still has its old
-    address, and there is no command. Without an address, the words say to check it, with none;
+    `words` give its new address where it is a clean `https://` one, and `command` is
+    `mend project address <id:…> <address>`, in both modes: the creator or an owner gives the project
+    that address, which the server takes only if it shares the repository's history. Without an
+    address, the words say to check it, with no command;
   - `more`: the last a turn says, past its bound (`NETWORK_REFUSED_PER_TURN`, 20); the next
     turn says what is refused in it again.
 

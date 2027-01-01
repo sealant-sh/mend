@@ -232,6 +232,17 @@ pub struct WorkspacePlaced {
     pub inc: i64 = 0
 }
 
+/// `repository.changed`: the project's repository was given a new address that shares its
+/// history (docs/blood-projects.md), said in each of its sessions. A workspace whose `origin` was an
+/// earlier address follows it; each person's Git login is asked for again.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct RepositoryChanged {
+    /// The repository's new address, as it is kept.
+    pub url: str
+    /// What a person reads of it.
+    pub words: str
+}
+
 /// `network.refused`: the session's workspace's proxy refused `host` (as Mend's own parser reads
 /// it, lowercased; "" for a name that is not a host), of kind `code` (`not_listed`,
 /// `path_not_listed`, `not_a_git_fetch`, `git_push_refused`, `never_reachable`, or `more` for the
@@ -304,6 +315,7 @@ pub enum Event {
     ExportMoved(ExportChanged)
     NetRefused(NetworkRefused)
     EnvMoved(EnvChanged)
+    RepoChanged(RepositoryChanged)
 }
 
 /// Every kind this version knows, in the order of `Event`.
@@ -346,10 +358,11 @@ pub enum EventKind {
     ExportMoved
     NetRefused
     EnvMoved
+    RepoChanged
 }
 
 pub fn EventKind.all() -> Vec<EventKind> {
-    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved, .NetRefused, .EnvMoved]
+    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved, .NetRefused, .EnvMoved, .RepoChanged]
 }
 
 /// The kind as the record names it.
@@ -384,6 +397,7 @@ pub fn EventKind.name(k: EventKind) -> str {
         .Placed => "workspace.placed",
         .NetRefused => "network.refused",
         .EnvMoved => "project.env_changed",
+        .RepoChanged => "repository.changed",
     }
 }
 
@@ -419,6 +433,7 @@ pub fn EventKind.schema(k: EventKind) -> std.json.Value {
         .Placed => std.JsonSchema.json_schema<WorkspacePlaced>(),
         .NetRefused => std.JsonSchema.json_schema<NetworkRefused>(),
         .EnvMoved => std.JsonSchema.json_schema<EnvChanged>(),
+        .RepoChanged => std.JsonSchema.json_schema<RepositoryChanged>(),
     }
 }
 
@@ -454,6 +469,7 @@ pub fn EventKind.type_name(k: EventKind) -> str {
         .Placed => "WorkspacePlaced",
         .NetRefused => "NetworkRefused",
         .EnvMoved => "EnvChanged",
+        .RepoChanged => "RepositoryChanged",
     }
 }
 
@@ -490,6 +506,7 @@ pub fn EventKind.read(k: EventKind, data: str) -> EventRead {
         .Placed => match try std.json.decode<WorkspacePlaced>(data) { .Ok(v) => .Known(.Placed(v)), .Err(e) => broken(kind, e) },
         .NetRefused => match try std.json.decode<NetworkRefused>(data) { .Ok(v) => .Known(.NetRefused(v)), .Err(e) => broken(kind, e) },
         .EnvMoved => match try std.json.decode<EnvChanged>(data) { .Ok(v) => .Known(.EnvMoved(v)), .Err(e) => broken(kind, e) },
+        .RepoChanged => match try std.json.decode<RepositoryChanged>(data) { .Ok(v) => .Known(.RepoChanged(v)), .Err(e) => broken(kind, e) },
     }
 }
 

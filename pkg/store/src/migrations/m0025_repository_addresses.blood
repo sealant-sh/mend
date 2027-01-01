@@ -1,0 +1,15 @@
+namespace store
+
+/// The addresses a project's repository had before its address was changed to one that shares its
+/// history (docs/blood-projects.md): each as it was kept, which is what a workspace cloned from it
+/// has as its `origin`, with when it stopped being the repository's and who changed it. A workspace's `origin` follows the new address only
+/// from one of these (the node's rule), and nothing else reads them.
+pub const M0025_REPOSITORY_ADDRESSES: str = r#"
+CREATE TABLE repository_addresses (
+    repository_id uuid NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    url text NOT NULL CHECK (length(url) BETWEEN 1 AND 2048),
+    until timestamptz NOT NULL DEFAULT now(),
+    changed_by uuid REFERENCES people (id) ON DELETE SET NULL,
+    PRIMARY KEY (repository_id, url)
+);
+"#

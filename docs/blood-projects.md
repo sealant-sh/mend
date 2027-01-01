@@ -26,8 +26,9 @@ before any code for them is written. What was open on it is decided (the orchest
 Three new `access` actions, each with rows in `decide`'s table and `access`-tagged tests, and each
 written with its audit row in the same transaction:
 
-- **`RenameProject`**: the project's creator, or an owner who sees it, as `ShareProject`. A key is
-  enough, as it is for `share`: a rename changes what lists show, and nothing else.
+- **`RenameProject`**: the project's creator, or an owner who sees it (not `ShareProject`'s rule,
+  which is an owner's alone). A key is enough, as it is for `share`: a rename changes what lists
+  show, and nothing else.
 - **`ChangeRepository`**: the same people, signed in (`needs_sign_in`), as `ChangeNetwork` is: a key
   left on a laptop must not be able to point a project's fetches and pushes somewhere else.
 - **`DeleteProject`**: signed in too. Its creator, while every session in it is theirs; otherwise an
@@ -53,7 +54,7 @@ that is known: it tells an unrelated repository apart, not the same repository f
 nothing here (the page, the answer, the words) says more than "shares history with". A repository
 that shares none is refused: make a new project.
 
-`POST /projects/{id}/repositories/{n}` `{url}`, and `mend project address <project> <url>`
+`POST /projects/{id}/address` `{url, repository}`, and `mend project address <project> <url>`
 (repository 1, the only one a session takes, unless `--repository N`).
 
 ### Checked first, as a new project's address is
@@ -69,22 +70,38 @@ The server knows commits of the old repository: each session's base commit, kept
 (`landings.commit_id`). In order,
 cheapest first:
 
-1. **Nothing depends on the old address**: no session ever had a base commit, no landing pushed.
-   Then there is nothing to prove, and the address changes. This is the case of a typo or an SSH
-   address fixed right after the project was made, which is the case #2368 sends people to.
+1. **Nothing depends on the old address**: no session said a base commit, none may still, and no
+   landing pushed. Then there is nothing to prove, and the address changes. This is the case of a
+   typo, an SSH address, a private repository with no login or one that moved, fixed right after
+   the project was made or after a session failed on it, which is the case #2368 sends people to.
+   A base may still come while a session that is not deleted, with none said, has a turn that
+   went out and has not settled (`sending` or `running`; one still `queued` never went out): it
+   may be cloning the old address now. The change is then refused in words ("the histories
+   cannot be compared yet … ask again once the turn has ended, or stop it first"). A node says a
+   session's base as soon as its workspace is open with a turn to run (`Base`, with a store or
+   without), not only when the agent ends the turn, so a turn that fails, that the agent refuses,
+   or whose agent goes away has said it too. A clone that failed says none, and its turn settles
+   failed: nothing came from that address. What is left: a node lost for good between the clone
+   and that first word, in a window of milliseconds; its workspace went with it, and nothing of
+   it reads the old address again.
 2. **An advertised tip is a known commit.** `git ls-remote` of the new address, through the
    address guard (`Dial.public_only`, and `--forge-host`), with the asker's own Git login for that
    host when they have one, or none. If any tip it advertises is a base commit or a landed commit,
    it shares history.
-3. **The history holds a known commit.** The new address's default branch is fetched into the
-   project's repository, under `refs/mend/probe/<change>`, commits only (`--filter=tree:0`, no
-   tags), with a deadline and a byte bound. If any base commit is then reachable from it, it shares
-   history. The probe ref is deleted either way.
+3. **The history holds a known commit.** Every branch of the new address (`refs/heads/*`) is
+   fetched, commits only (`--filter=tree:0`, no tags), into a bare repository made for the check
+   and deleted on every way out, never the project's own repository on the server, whose partial
+   objects and promisor config would follow it. It is bounded in time and in bytes: git has no flag
+   for the bytes, so it runs under `RLIMIT_FSIZE`, and the pack is one file. A known commit that
+   the repository then holds is in the fetched history: one `cat-file --batch-check` asks for them
+   all, with `GIT_NO_LAZY_FETCH` so nothing is fetched to answer it.
 
 If none of these shows it, the change is refused in words: "… shares no history with this
 project's sessions: if it is another repository, make a new project for it." If the new address
 cannot be reached (401, 404, an address the guard refuses), the words say so, and nothing changes.
-When step 3 stops at its bound (a very large repository), the change is refused as well, with no
+Step 3 runs the server's own git, which a server has only with a store: on one that keeps no saves,
+the change is refused with those words whenever step 2 did not show it. When step 3 stops at its
+bound (a very large repository), the change is refused as well, with no
 confirm that forces it: the words say that it could not be shown in time, and that a Git login for
 the host, if the person has none, lets the check reach the history faster.
 
@@ -108,7 +125,7 @@ go to one address or the other, depending on timing.
 |---|---|---|
 | A running workspace | Its record keeps the repository it was made with (`kept_by`). Its `origin` is the old address. | The next `Run` carries the old addresses (`repo_was`, nodeproto next). The node sets `origin` to the new address only where `origin` is one of them, updates the record, and the session says so: "the project's repository is at <new address> now; this workspace's `origin` follows it." An `origin` the agent or the person changed is left alone. |
 | A saved session | Its next workspace restores from saves, and the `.git/config` in them holds the old `origin`. | The same rule, right after the restore and before anything runs. |
-| Git bindings | Made from the current address; the lend key holds the URLs, so a change sends new ones (`ensure_git`). | The old address's binding goes, and the new one comes, with no login until asked (below). Under Restricted, a fetch from the old address is refused as not the project's. That is why `origin` follows. |
+| Git bindings | Made from the current address; the lend key holds the URLs, so a change sends new ones (`ensure_git`). | The old address's binding goes, and the new one comes, with no login until asked (below), before the next turn's `Run`. The node puts a changed set in the proxy at once, with an agent up between turns too (`sync_git` in `pump_run`), so that turn and every fetch after it go through the new binding. Only a failed try of the same set waits before the next (`Tried`, 15 s): a second change within seconds of the first is never held back by it. The network policy and a login taken back from an idle workspace's proxy go by the same rule. Under Restricted, a fetch from the old address is refused as not the project's. That is why `origin` follows. |
 | Git consents | `(person, repository)`, held only while the URL is the one answered for. | They no longer match, so each person is asked again, on the same host too: the new address may be a fork, and a login would push to a repository its owner never agreed to. |
 | Checkpoints and diffs | Keyed by project id, against commits. | Unchanged: the commits they name stay in the project's own repository. |
 | Landing and export | Push to the current address. | Go to the new address. A branch landed before stays where it went. |

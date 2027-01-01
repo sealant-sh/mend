@@ -1,0 +1,306 @@
+namespace mend.server
+
+// A project's repository given a new address (docs/blood-projects.md), on the real server and node,
+// against the stand-in forge of `gitlend_e2e_tests.blood`, which serves every repository at
+// `/smart/<path>.git` and, where GitHub keeps one, at `/<path>.git` too: the same repository at
+// another address. Everything a person does goes through the built `mend`, as it is pasted.
+
+/// What the workspace of session `sid` has as its `origin`.
+priv fn origin_of(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let out = try in_workspace(r, sid, "agent", "git -C /workspace/repo remote get-url origin 2>&1")
+    match out { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
+}
+
+/// The base commit session `sid`'s checkpoints name, once there is one, within `ms`.
+priv fn base_of(port: u16, key: str, sid: str, ms: u64) -> str needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let got = try call(port, "GET", "/sessions/$sid/checkpoints", key, "")
+        let base = match got { .Ok(r) => json_field(r.body, "base"), .Err(_) => "" }
+        if base.len() == 40 || now_ns() > deadline { return base }
+        sleep_ms(500)
+    }
+}
+
+@tag("db")
+@timeout(ms: 1_500_000)
+test "a project's repository takes a new address only when it shares its history, through mend, and a running workspace's origin follows it" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a project's repository takes a new address only when it shares its history"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+        if forge_image.is_empty() || cli.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container and the built mend; set MEND_NODE_NET_TEST_IMAGE and MEND_CLI_BIN")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let started: Option<(LendForge, str)> = try {
+            let f = start_lend_forge(r0, forge_image)?
+            // A public repository of its own history, for the refusal: a root of its own, as the
+            // forge's repositories made alike in one second share their first commit.
+            forge_repo(f.dir, "open/other", "git checkout -q --orphan own; git rm -rqf .; echo other > own.txt; git add own.txt; git commit -qm own; git branch -D main; git branch -m main")?
+            let image = image_trusting(r0, f.ca)?
+            (f, image)
+        }
+        let .Some((f, image)) = started else {
+            std.sys.Stdio.eprintln("the stand-in forge or its image did not start")
+            end_rig(r0)
+            assert false
+            return
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let up: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            // With a store: the check's commits-only fetch runs the server's own git, and the
+            // saved session is saved.
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store-key-file", rig_path(r, "master.key"), "--store", rig_path(r, "store"), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = up else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}"
+            connect_test_login(port, r.key, "codex")?
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            // Restricted with nothing listed: the repository is fetched through its own binding,
+            // which follows the address too.
+            let pid = said_project(port, r.key, cookie, origin, "addr", "$base/smart/open/pub.git", mut failures)?
+            let sid = first_turn(port, r.key, pid, mut failures)?
+            let known = base_of(port, r.key, sid, 120_000)
+            check(mut failures, known.len() == 40, "the session has a base commit: '$known'")
+            // A second session, to be saved and started again after the change.
+            let saved_sid = first_turn(port, r.key, pid, mut failures)?
+            // The ordinary move: a repository whose history holds the base commit, though it moved
+            // on past it, on a branch that is not its default; its default is another line.
+            let moved_on = "${f.dir}/smart/open/moved-on.git"
+            let script = std.text.join([
+                "set -e; ${fixture_git(f.dir)}",
+                "git clone -q --bare '${f.dir}/smart/open/pub.git' '$moved_on'",
+                "w=$$(mktemp -d '${f.dir}/work-moved-on.XXXXXX'); git clone -q '$moved_on' \"$$w/r\"; cd \"$$w/r\"",
+                "git config user.email t@example.com; git config user.name t",
+                "git checkout -q -b old-line; echo more > more.txt; git add more.txt; git commit -qm more; git push -q origin old-line",
+                "git checkout -q --orphan fresh; git read-tree --empty; echo fresh > fresh.txt; git add fresh.txt; git commit -qm fresh; git push -q -f origin fresh:main",
+                "cd '$moved_on'; test \"$$(git rev-parse main)\" != '$known'; git merge-base --is-ancestor '$known' old-line",
+            ], "\n")
+            let made = sh_run(script)?
+            check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }), "the moved-on repository is made: ${made.stderr}")
+            let apart = sh_run("${fixture_git(f.dir)}; git -C '${f.dir}/smart/open/other.git' cat-file -e '$known^{commit}' 2>/dev/null && echo shares || echo apart")?
+            check(mut failures, apart.stdout.trim() == "apart", "the other repository holds nothing of the session's history: ${apart.stdout}")
+            check(mut failures, origin_of(r, sid) == "$base/smart/open/pub.git", "its workspace's origin is the project's address")
+            // The built mend, as a person runs it: signed in, with the password from a file.
+            let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+            let pw = rig_path(r, "ada-password")
+            std.sys.Fs.write(pw, std.bytes.of_str("$LEND_PASSWORD\n"))?
+            let _ = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+            let ref = api.project_ref(pid)
+            // A repository that shares no history is refused, after the server's commits-only look.
+            let other = sh_run("$at project address $ref '$base/smart/open/other.git' --login ada --password-file '$pw' 2>&1")?
+            check(mut failures, other.status != (std.sys.Exit.Code { code: 0 }) && other.stdout.contains("shares no history"), "a repository sharing no history is refused: ${other.stdout}")
+            let still = call(port, "GET", "/projects", r.key, "")?
+            check(mut failures, still.body.contains("smart/open/pub.git"), "and the address is as it was: ${still.body}")
+            // History that moved on: the base commit is no tip, and on no default branch. The
+            // commits-only look at every branch finds it, and the address is taken.
+            let on = sh_run("$at project address $ref '$base/smart/open/moved-on.git' --repository 1 --login ada --password-file '$pw' 2>&1")?
+            check(mut failures, on.status == (std.sys.Exit.Code { code: 0 }) && on.stdout.contains("at its new address"), "a repository whose history holds the base commit off its tips is taken: ${on.stdout}")
+            // The same repository at another address: changed, by its advertised tips alone.
+            let moved = "$base/open/pub.git"
+            let changed = sh_run("$at project address $ref '$moved' --login ada --password-file '$pw' 2>&1")?
+            check(mut failures, changed.status == (std.sys.Exit.Code { code: 0 }) && changed.stdout.contains("at its new address"), "the same repository at another address is taken: ${changed.stdout}")
+            let after = call(port, "GET", "/projects", r.key, "")?
+            check(mut failures, after.body.contains("\"$moved\""), "the project reads the new address: ${after.body}")
+            // The session says so, and its running workspace's origin follows at the next turn.
+            let said = read_stream_kinds(port, r.key, sid, "repository.changed", 30_000)
+            // Said once for each change taken, the moved-on one and then this one, none for the
+            // refused: each says where the repository is now.
+            check(mut failures, said.len() == 2 && said[0].data.contains("smart/open/moved-on.git") && said[1].data.contains(moved), "the session says it, once for each change: $said")
+            let t2 = prompt(port, r.key, sid, "again", mut failures)?
+            let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
+            check(mut failures, o2 == "completed", "the next turn completed: $o2")
+            check(mut failures, origin_of(r, sid) == moved, "its workspace's origin follows the new address: ${origin_of(r, sid)}")
+            let fetched_at = stamp()
+            let fetched = try in_workspace(r, sid, "agent", "GIT_TERMINAL_PROMPT=0 git -C /workspace/repo fetch --quiet origin 2>&1; echo status=$$?")
+            check(mut failures, fetched is .Ok(o) && o.stdout.contains("status=0"), "and fetches from it, Restricted, at $fetched_at: ${std.text.show(fetched)}")
+            // A session saved before it knew: stopped, saved, and started again, its workspace's
+            // origin follows too.
+            let stopped = call(port, "POST", "/sessions/$saved_sid/stop", r.key, "")?
+            check(mut failures, stopped.status == 202, "the other session is stopped: ${stopped.status}")
+            let (was_saved, sbody) = wait_saves(port, r.key, saved_sid, "state", "saved", 300_000)
+            check(mut failures, was_saved, "and saved: $sbody")
+            let t3 = prompt(port, r.key, saved_sid, "back", mut failures)?
+            let (_, o3) = turn_text(read_until_settled(port, r.key, saved_sid, t3, 300_000)?.view_of(), t3)
+            check(mut failures, o3 == "completed", "it starts again and its turn completes: $o3")
+            check(mut failures, origin_of(r, saved_sid) == moved, "its origin, from before the change, follows the new address: ${origin_of(r, saved_sid)}")
+            let saved_at = stamp()
+            let saved_fetch = try in_workspace(r, saved_sid, "agent", "GIT_TERMINAL_PROMPT=0 git -C /workspace/repo fetch --quiet origin 2>&1; echo status=$$?")
+            check(mut failures, saved_fetch is .Ok(o) && o.stdout.contains("status=0"), "and it fetches from it, Restricted, at $saved_at: ${std.text.show(saved_fetch)}")
+            // No log holds either address.
+            let slog = std.sys.Fs.read_text(server_log) ?? ""
+            check(mut failures, !slog.contains("open/pub.git") && !slog.contains("open/other"), "the server's log holds no address")
+        }
+        check(mut failures, ran is .Some(_), "ran without I/O errors")
+        kill_bg(node)
+        kill_bg(srv)
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("the forge saw:\n${std.text.join(forge_lines(f, "/"), "\n")}")
+            std.sys.Stdio.eprintln("the bindings, as the server and the node said them:\n${binding_lines(r)}")
+        }
+        end_lend_forge(f)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+/// What the server, the node and each workspace's proxy said of the Git bindings, for a failure's
+/// report: their records of the sets, by count and version, and each refusal with its time.
+priv fn binding_lines(r: Rig) -> str needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<str> = []
+    for (who, file) in [("server", "server.log"), ("node", "node.log")] {
+        let text = std.sys.Fs.read_text(rig_path(r, file)) ?? ""
+        for l in text.split("\n") {
+            if l.contains("Git binding") || l.contains("gitlend") || l.contains("proxy") || l.contains("origin") { out.push("$who: $l") }
+        }
+    }
+    let found = (try sh_run("find '${r.dir}' -name egress.log -type f 2>/dev/null")).ok()
+    if found is .Some(f) {
+        for path in f.stdout.split("\n") {
+            if path.trim().is_empty() { continue }
+            let text = std.sys.Fs.read_text(path.trim()) ?? ""
+            for l in text.split("\n") { if l.contains("egress.git") || l.contains("policy loaded") { out.push("proxy: $l") } }
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+/// The time now, as the records write it, for a report to place a step among them.
+priv fn stamp() -> str needs { std.sys.Process } {
+    ((try sh_run("date -u +%H:%M:%S.%N")).ok() ?? std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "" }).stdout.trim()
+}
+
+/// The events of `kind` in session `sid`'s record, once there is one, within `ms`.
+priv fn read_stream_kinds(port: u16, key: str, sid: str, kind: str, ms: u64) -> Vec<Seen> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let seen: Vec<Seen> = []
+        let _ = try read_stream(port, key, sid, .None, mut seen, 2_000, { _ => false })
+        let out: Vec<Seen> = []
+        for e in seen { if e.kind == kind { out.push(e.clone()) } }
+        if !out.is_empty() || now_ns() > deadline { return out }
+        sleep_ms(500)
+    }
+}
+
+@tag("db")
+@timeout(ms: 1_500_000)
+test "a project made with a wrong address is corrected by mend, and the session that failed on it goes on from the new one" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a project made with a wrong address is corrected by mend"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+        if forge_image.is_empty() || cli.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container and the built mend; set MEND_NODE_NET_TEST_IMAGE and MEND_CLI_BIN")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let started: Option<(LendForge, str)> = try {
+            let f = start_lend_forge(r0, forge_image)?
+            let image = image_trusting(r0, f.ca)?
+            (f, image)
+        }
+        let .Some((f, image)) = started else {
+            std.sys.Stdio.eprintln("the stand-in forge or its image did not start")
+            end_rig(r0)
+            assert false
+            return
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let up: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store-key-file", rig_path(r, "master.key"), "--store", rig_path(r, "store"), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = up else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}"
+            connect_test_login(port, r.key, "codex")?
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            // A typo in the address: nothing is there, so the clone fails and the turn with it.
+            let pid = said_project(port, r.key, cookie, origin, "typo", "$base/smart/open/pubb.git", mut failures)?
+            let sid = session_in(port, r.key, pid, mut failures)?
+            let t1 = prompt(port, r.key, sid, "hello", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 != "completed", "the first turn fails on the wrong address: $o1")
+            // Corrected with mend, as the person runs it: nothing came from the old address, so
+            // there is nothing to compare, and it changes.
+            let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+            let pw = rig_path(r, "ada-password")
+            std.sys.Fs.write(pw, std.bytes.of_str("$LEND_PASSWORD\n"))?
+            let _ = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+            let right = "$base/smart/open/pub.git"
+            let fixed = sh_run("$at project address ${api.project_ref(pid)} '$right' --login ada --password-file '$pw' 2>&1")?
+            check(mut failures, fixed.status == (std.sys.Exit.Code { code: 0 }) && fixed.stdout.contains("at its new address"), "the address is corrected: ${fixed.stdout}")
+            // The same session's next message goes on, from the new address.
+            let t2 = prompt(port, r.key, sid, "again", mut failures)?
+            let (_, o2) = turn_text(read_until_settled(port, r.key, sid, t2, 300_000)?.view_of(), t2)
+            check(mut failures, o2 == "completed", "the same session's next turn completes from the new address: $o2")
+            check(mut failures, origin_of(r, sid) == right, "its workspace's origin is the new address: ${origin_of(r, sid)}")
+            let got_at = stamp()
+            let got = try in_workspace(r, sid, "agent", "GIT_TERMINAL_PROMPT=0 git -C /workspace/repo fetch --quiet origin 2>&1; echo status=$$?")
+            check(mut failures, got is .Ok(o) && o.stdout.contains("status=0"), "and it fetches from it, Restricted, at $got_at: ${std.text.show(got)}")
+        }
+        check(mut failures, ran is .Some(_), "ran without I/O errors")
+        kill_bg(node)
+        kill_bg(srv)
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("the forge saw:\n${std.text.join(forge_lines(f, "/"), "\n")}")
+            std.sys.Stdio.eprintln("the bindings, as the server and the node said them:\n${binding_lines(r)}")
+            let nlog = std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""
+            for l in nlog.split("\n") { if l.contains("node.slot") || l.contains("clone") { std.sys.Stdio.eprintln("node: $l") } }
+        }
+        end_lend_forge(f)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        end_rig(r)
+        assert report(failures)
+    }
+}

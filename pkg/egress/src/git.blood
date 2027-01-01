@@ -156,6 +156,13 @@ pub fn git_repo_key(path: str) -> str {
     if low.ends_with(".git") { low[0..low.len() - 4].clone() } else { low }
 }
 
+/// How many repositories a policy's Git bindings name: what a record says of them, never which.
+pub fn Policy.git_repo_count(p: Policy) -> u64 {
+    let n: u64 = 0
+    for g in p.git { n += g.repos.len() }
+    n
+}
+
 /// `%XX` escapes decoded, bytes that are not one left as they are: what a server that decodes
 /// a target may read in it.
 priv fn percent_decoded(s: str) -> str {

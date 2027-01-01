@@ -306,3 +306,9 @@ test "a 401 to a fetch with no login says it needs a Git login, a 301 or 308 to 
     assert p.git_answer("other.test", 443, "GET", refs, 401, "") == Option.None
     assert p.git_answer("github.test", 8443, "GET", refs, 401, "") == Option.None
 }
+
+test "a policy says how many repositories its Git bindings name, and nothing of which" {
+    assert git_policy("restricted", "")?.git_repo_count() == 2
+    let none = Policy.from_json(git_doc("restricted", "", bind_as("none", "github.test", r#""/acme/pub.git""#, "")))?
+    assert none.git_repo_count() == 1
+}

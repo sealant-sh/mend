@@ -29,4 +29,5 @@ test "every audit code reads back as its action, and one this version does not k
     assert AuditAction.SessionStoppedNoAccess.subject() == AuditSubject.SessionOwner
     assert AuditAction.InvitationCreated.subject() == AuditSubject.Invitation
     assert AuditAction.ProjectRenamed.subject() == AuditSubject.Project
+    assert AuditAction.ProjectRepositoryChanged.subject() == AuditSubject.Project
 }

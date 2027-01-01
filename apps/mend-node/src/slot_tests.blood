@@ -1,0 +1,13 @@
+namespace node
+
+test "a workspace follows its repository's new address only from one of its earlier ones" {
+    let was: Vec<str> = ["https://git.test/acme/old", "https://git.test/acme/older"]
+    assert follows("https://git.test/acme/old", was)
+    assert follows("https://git.test/acme/older", was)
+    // An origin the agent or a person set, and a repository the session never had: kept.
+    assert !follows("https://elsewhere.test/fork", was)
+    assert !follows("", was)
+    assert !follows("https://git.test/acme/old", [])
+    // As it was kept, exactly: not another spelling of it.
+    assert !follows("https://git.test/acme/old.git", was)
+}

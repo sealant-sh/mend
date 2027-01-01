@@ -30,7 +30,7 @@ priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to the 
 pub enum SlotMsg {
     /// Serve `session`. `gen` numbers the assignment, and the slot names it in what it says.
     Assign { session: str, gen: u64 }
-    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "" }
+    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "", repo_was: Vec<str> = [] }
     /// The person's answer to request `request`.
     Answer { request: str, decision: str, keys: Vec<str>, values: Vec<str> }
     /// The session owner's login for its agent, newest first.
@@ -178,7 +178,7 @@ priv struct Slot {
     network: Option<NetNow> = .None
     net: session.NetHeld = session.NetHeld {}
     /// When the network policy was last given to the proxy and not taken.
-    net_tried_ms: u64 = 0
+    net_tried: Tried = Tried {}
     /// What the workspace holds was read from its record and its proxy (`Runtime.network_at`).
     net_loaded: bool = false
     /// The serial last said to be in effect; when the proxy was last asked whether it is still on
@@ -192,12 +192,14 @@ priv struct Slot {
     net_refused_dropped: u64 = 0
     net_wait_ms: u64 = 0
     /// When the Git logins were last given to an idle workspace's proxy.
-    git_tried_ms: u64 = 0
+    git_tried: Tried = Tried {}
+    /// The base commit this slot said, once its workspace was open with a turn to run.
+    base_said: str = ""
     /// The version of the last withdrawn login this slot opened the workspace for, to take the
     /// login out of it: once for each.
     withdraw_tried: u64 = 0
     /// When a changed login was last given to the proxy of a workspace not held here.
-    login_proxy_ms: u64 = 0
+    login_proxy: Tried = Tried {}
     /// A workspace held here was opened for a changed login of this version (0: none), and how
     /// many such opens failed in a row, the last when: a withdrawn login is opened for again.
     login_opening: u64 = 0
@@ -465,7 +467,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             s.release = true
             return
         },
-        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace } => {
+        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was } => {
             // The server gives this node a turn: the session runs here again.
             if s.st.moved {
                 s.st.moved = false
@@ -491,6 +493,11 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             log_entry(mut s, up, turn, .Taken, NO_SRC)?
             s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "", ask, trace: trace.clone() })
             if s.st.repo.is_empty() { s.st.repo = repo.clone() }
+            // The project's repository has a new address that shares its history: the session
+            // follows it only from one of its earlier ones (docs/blood-projects.md). Any other is
+            // a repository the session never had, and it keeps its own.
+            if s.st.repo != repo && follows(s.st.repo, repo_was) { s.st.repo = repo.clone() }
+            if s.st.repo_was != repo_was { s.st.repo_was = repo_was.clone() }
             if admitted && inc > 0 { s.st.inc = inc }
             save(s)?
             if !admitted {
@@ -717,9 +724,11 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         if withdraw { s.login_opening = version }
         // Its proxy alone, until it takes the login: tried again a while later when it does not,
         // so a withdrawal reaches it in the end. Done for this version only once it did.
-        if step == IdleLogin.ProxyOnly && now_ms() >= s.login_proxy_ms + LOGIN_PROXY_AGAIN_MS {
-            s.login_proxy_ms = now_ms()
-            if login_to_proxy(mut s)? { s.withdraw_tried = version }
+        if step == IdleLogin.ProxyOnly && s.login_proxy.due(version, now_ms(), LOGIN_PROXY_AGAIN_MS) {
+            let at = now_ms()
+            let took = login_to_proxy(mut s)?
+            s.login_proxy = tried(version, took, at)
+            if took { s.withdraw_tried = version }
         }
         if withdraw && !has_work(s) { std.Log.log(.Info, "node.slot", "session ${s.st.session}: its login changed: its workspace, held here, is opened with no turn to run to put it in place", [.Str(telemetry.SESSION_ID, s.st.session)]) }
         if !has_work(s) && !s.st.doomed && !withdraw {
@@ -803,7 +812,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // workspace's own, and `prepare` is given the node's.
         if s.node_user.is_empty() { s.node_user = s.cfg.user.clone() }
         s.cfg.user = s.node_user.clone()
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true }
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
         start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
         match move opened {
@@ -833,6 +842,19 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
                     std.Log.log(.Info, "node.slot", "session ${s.st.session}: ${b.why}", [.Str(telemetry.SESSION_ID, s.st.session)])
                     fail_waiting(mut s, up, b.why)?
                     continue
+                }
+                // The commit the code started from, said as soon as the workspace is open with a
+                // turn to run, not only when the agent ends it: a turn that then fails, that the
+                // agent refuses, or whose agent goes away, has said it too, so the server knows
+                // something was cloned from the repository's address (docs/blood-projects.md).
+                let first = open_turn_of(s)
+                if !rec.base.is_empty() && !first.is_empty() && s.base_said != rec.base {
+                    let said = try log_entry(mut s, up, first, .Base { commit: rec.base.clone() }, NO_SRC)
+                    if said is .Err(b) {
+                        hang_up(conn)
+                        fail b
+                    }
+                    s.base_said = rec.base.clone()
                 }
                 // A final save stopped every process: a new turn is the person working on.
                 if s.delivered > 0 || !waits_on_ask(s) { thaw_if_frozen(s.cfg.ctx, s.st.workspace, mut conn) }
@@ -1467,7 +1489,7 @@ priv fn on_network(mut s: Slot, net: NetNow) {
     }
     s.net = h
     s.network = .Some(net.clone())
-    s.net_tried_ms = 0
+    s.net_tried = Tried {}
     s.net_wait_ms = 0
 }
 
@@ -1482,3 +1504,7 @@ priv fn launched_with(mut s: Slot, up: std.sync.Channel<Up>, serial: u64) {
     s.net_said = serial
     let _ = up.send(.NetworkAt { session: s.st.session.clone(), serial })
 }
+
+/// Whether a workspace that holds `had` (its repository, or its `origin`) follows a repository whose
+/// earlier addresses are `was`: only from one of them, as it was kept.
+pub fn follows(had: str, was: Vec<str>) -> bool { !had.is_empty() && was.contains(had) }
