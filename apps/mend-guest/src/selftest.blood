@@ -127,6 +127,28 @@ priv fn check_input(mut c: Conn) needs { Sys } fails { Broke } {
     if late != (guestproto.Reply.Failed { error: .NotRunning }) { fail broke("input: write after exit: ${std.text.show(late)}") }
 }
 
+/// Input past what the guest keeps for a process that reads none yet: each `Write` is held, and
+/// answered `Done` once the process has read enough for it, never refused `InputFull`.
+priv fn check_held_input(mut c: Conn) needs { Sys } fails { Broke } {
+    let _ = begin(mut c, spec("held", sh("sleep 1; wc -c"), .Pipes, .Current))?
+    let piece: Vec<u8> = []
+    for i in 0..guestproto.MAX_FILE { piece.push((i % 251).to_u8()) }
+    let longest: u64 = 0
+    for k in 0..6u64 {
+        let t0 = now()
+        let r = c.call_within(.Write { name: "held", data: piece.clone() }, 30_000)?
+        if r != guestproto.Reply.Done { fail broke("held input: write $k: ${std.text.show(r)}") }
+        longest = std.num.max(longest, now() - t0)
+    }
+    // One write at least waited for the process to read, which it begins after a second.
+    if longest < 300 { fail broke("held input: no write waited for room: the longest took $longest ms") }
+    expect_done(c.call(.CloseInput { name: "held" })?, "close input")?
+    let g = attach(mut c, "held", 0)?
+    read_until(mut c, mut g, "held", .None, 10_000)?
+    if text(g.out).trim() != "${6 * guestproto.MAX_FILE}" { fail broke("held input: wc read ${text(g.out).trim()}") }
+    expect_exit(g, "held", .Code { code: 0 })?
+}
+
 priv fn check_pty(mut c: Conn) needs { Sys } fails { Broke } {
     let io: guestproto.Io = .Pty { size: guestproto.Size { rows: 24, cols: 80 } }
     let _ = begin(mut c, spec("pty", sh(r"stty size; [ -t 0 ] && echo tty; read line; stty size; echo got:$line"), io, .Current))?
@@ -383,6 +405,7 @@ priv fn scenarios(socket: str) -> bool needs { Sys, std.sys.Stdio, std.sys.Fs } 
     let ok = check(mut mark, "socket mode 0600", if mode == 384 { .Ok(()) } else { .Err(broke("mode ${mode}")) })
     ok = check(mut mark, "pipes", try check_pipes(mut c)) && ok
     ok = check(mut mark, "input", try check_input(mut c)) && ok
+    ok = check(mut mark, "held input", try check_held_input(mut c)) && ok
     ok = check(mut mark, "pty", try check_pty(mut c)) && ok
     ok = check(mut mark, "reconnect mid-output", try check_reconnect(socket, mut c)) && ok
     ok = check(mut mark, "orphan", try check_orphan(mut c)) && ok

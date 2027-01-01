@@ -197,6 +197,9 @@ pub struct Workspace {
     /// It has a network that is not its proxy: a Docker container made before Docker
     /// workspaces had one keeps Docker's own until it is made again.
     pub open_network: bool = false
+    /// Its first process's pid on this machine, as the runtime read it just now: 0 when it did
+    /// not say (`docker ps`), or for a microVM.
+    pub pid: i64 = 0
 }
 
 /// An image of the runtime's own: its reference and Docker's id for it, its root disk when a
@@ -269,8 +272,9 @@ pub shareable service Runtime {
     /// How the workspace's guest last ended, in a person's words: its exit, a signal, out of memory,
     /// a trap. '' while it runs, for one never started, or when nothing of it was kept.
     fn ended(id: str) -> str fails { Error }
-    /// A byte stream to the workspace's guest, for `guesthost.Conn`.
-    fn connect(id: str) -> Channel fails { Error }
+    /// A byte stream to the workspace's guest, for `guesthost.Conn`, within about `ms`: what is
+    /// done beyond reaching the guest (a socket it dials) takes no more than a part of it.
+    fn connect(id: str, ms: u64) -> Channel fails { Error }
     /// Keeps a running workspace's network: renews its proxy's lease, and starts again a proxy
     /// that is gone. Called every half minute or so while the node runs it.
     fn tend(id: str) fails { Error }

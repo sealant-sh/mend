@@ -898,17 +898,28 @@ def run(name, label=None, timeout=None, test_timeout=None):
         data = json.loads(json_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         raise Gate(f"suite {label}: blood gave no JSON (exit {code}) after {secs:.0f} s:\n{stderr_tail}")
+    # What a suite asks to show of its tests' output, such as the numbers they measured: said
+    # before the verdict, so a number is read even when another test of the suite fails.
+    for line in shown(s, data):
+        say(f"  {line}")
     report = judge(name, label, data, want)
     say(report)
-    # What a suite asks to show of its tests' output, such as the numbers they measured.
-    if s.get("show"):
-        show = re.compile(s["show"])
-        for c in data.get("choices") or []:
-            o = c.get("observation") or {}
-            for line in ((o.get("stdout") or "") + (o.get("stderr") or "")).splitlines():
-                if show.search(line):
-                    say(f"  {line}")
     say(f"  {secs:.0f} s; the JSON is {json_path.relative_to(ROOT)}.")
+
+
+def shown(s, data):
+    """The lines of its tests' output a suite asks to show (`show`), from every test that ran,
+    passed or not."""
+    if not s.get("show"):
+        return []
+    show = re.compile(s["show"])
+    lines = []
+    for c in data.get("choices") or []:
+        o = c.get("observation") or {}
+        for line in ((o.get("stdout") or "") + (o.get("stderr") or "")).splitlines():
+            if show.search(line):
+                lines.append(line)
+    return lines
 
 
 def judge(name, label, data, want):

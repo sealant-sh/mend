@@ -166,7 +166,7 @@ priv fn setup(name: str, rest: Vec<str>) -> Setup needs { std.sys.Env, std.sys.P
     Setup { ctx, rest: rest.clone(), docker: d, vm }
 }
 
-priv fn on_runtime(ctx: Ctx, command: str, rest: [str], q: telemetry.export.Queue, level: std.log.Level) -> u8 needs { std.Log, runtime.Runtime, ossl.Sys, linux.Sys, std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
+priv fn on_runtime(ctx: Ctx, command: str, rest: [str], q: telemetry.export.Queue, level: std.log.Level) -> u8 needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, linux.Sys, std.tasks.Tasks, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Broke } {
     {
         match command {
             "run" => {
@@ -285,7 +285,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
     // docs/blood-error-reporting.md, "Its nodes"), and off again whenever its channel is gone.
     // A layer that calls C is provided here, in `main`, and nowhere else. Standard output and
     // error wait for room when a parent left them non-blocking (`stdwrite.Waiting`).
-    let code = provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys, stdwrite.Sys, stdwrite.Waiting } {
+    let code = provide { std.tasks.PoolTasks, std.sys.Threads.Live, linux.Sys, ossl.Sys, stdwrite.Sys, stdwrite.Waiting } {
         if command == "serve" {
             provide { std.Log.Null, log.Stderr(t.stderr()), log.With(t.fields()), log.Filter.By(t.filter()) } {
                 // SIGTERM and SIGINT are blocked before the first thread starts, so they reach the
@@ -325,7 +325,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
         } else {
             // A person's command: what it shares with `serve` is said as the line it always was,
             // `mend-node: <message>`, never as a record.
-            provide { std.Log.Null, telemetry.Said("mend-node", .Info), log.With(t.fields()), log.Filter.By(t.filter()) } {
+            provide { std.Log.Null, telemetry.Said("mend-node", .Debug), log.With(t.fields()), log.Filter.By(t.filter()) } {
                 node_main(name, command, rest, q, c.min_level)
             }
         }
@@ -335,7 +335,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
 }
 
 /// Runs `command`: `serve`, or one a person runs.
-priv fn node_main(name: str, command: str, rest: Vec<str>, q: telemetry.export.Queue, level: std.log.Level) -> u8 needs { std.Log, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, linux.Sys, ossl.Sys, stdwrite.Sys } {
+priv fn node_main(name: str, command: str, rest: Vec<str>, q: telemetry.export.Queue, level: std.log.Level) -> u8 needs { std.Log, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Threads, linux.Sys, ossl.Sys, stdwrite.Sys } {
     {
         // A machine's own commands: no runtime is needed.
         if command == "pair" || command == "rotate-token" || command == "install" || command == "uninstall" {
@@ -349,10 +349,14 @@ priv fn node_main(name: str, command: str, rest: Vec<str>, q: telemetry.export.Q
             }
         }
         let said = try setup(name, rest)
-        let .Ok(su) = said else {
+        let .Ok(su0) = said else {
             std.sys.Stdio.eprintln("mend-node: ${said.err().map { move b => b.why } ?? ""}")
             return 1
         }
+        // A command a person runs says its dials at Debug only: on a machine where every dial falls
+        // back, its own output would carry the same line each time. `serve` says them.
+        let su = su0
+        su.docker.dial_quiet = command != "serve"
         let ran = match su.vm {
             .Some((.CloudHypervisor(m), v)) => provide { vmm.ch.Vmm.CloudHypervisor(m), runtime.vm.Runtime.Vm(v) } { try on_runtime(su.ctx, command, su.rest, q, level) },
             .Some((.Marrow(m), v)) => provide { vmm.marrow.Vmm.Marrow(m), runtime.vm.Runtime.Vm(v) } { try on_runtime(su.ctx, command, su.rest, q, level) },

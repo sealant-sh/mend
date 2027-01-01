@@ -1,6 +1,16 @@
 # The tests of pkg/runtime that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 runtime.a binding with no login goes only under Restricted, for the repositories no rule of the policy covers; one with a login always
+runtime.a caller's own limit holds while the socket's threads are stuck
+runtime.a channel over a socket carries both ways, in order and whole, and its close ends the stream
+runtime.a close ends a channel whose threads wait on the socket either way, and leaves no thread or descriptor
+runtime.a dial's word is its own, whole, and an empty one is never right
+runtime.a guest that sends faster than the node reads is held back by the socket, and the node then reads it all
+runtime.a node that sends faster than the guest reads waits on the socket, holding no more than its queue
 runtime.a rule with paths names the host without opening every repository: those it does not cover keep their binding
+runtime.a socket let in and never started is closed with its channel, and the far end reads its end
+runtime.only the guest's own pid with the container's root uid is let in, and a node that cannot see the pid falls back
 runtime.the base image's Dockerfile is the one in images/base, byte for byte
 runtime.the base tag names its Dockerfile, and only such tags are a base this code names
+runtime.the container's root on this machine is read from its uid_map, rootful, rootless and remapped
+runtime.what the guest sent just before it ended is read before the end, and its end is the channel's

@@ -15,5 +15,8 @@ node.a guest killed from outside is said as ended with its signal, one the node 
 node.a node killed before it learns its container exists makes no second one
 node.a node killed mid-output loses and repeats no line
 node.a workspace's files, commit, stash and session come back in a new one, with and without a final save
+node.measured: what a short connection costs with the guest's socket and without
 node.the agent cannot reach the guest, another user's login or Docker
 node.the diff keeps a file that is not UTF-8, byte for byte
+node.two and then eight connections to one workspace at once each dial a socket of their own, all over the socket
+node.with the guest's socket off, a run and its diff go over docker exec as before

@@ -1,21 +1,289 @@
 namespace runtime
 
 /// A byte stream to a guest through a relay process on this machine, such as `docker exec`
-/// running `mend-guest connect`. It is closed with `close`, which ends the relay.
+/// running `mend-guest connect`. Once the guest has dialled the node's socket and been let in
+/// (`dial.blood`), the bytes go over that socket instead, and the relay stays, idle, as the way
+/// in it was. It is closed with `close`, which ends the relay, and the socket and its threads.
 pub struct Channel {
     priv child: std.sys.IoChild
+    priv sock: Option<SocketWay>
+    /// A socket the runtime let in but has not started threads for (`with_pending`): a layer's
+    /// method cannot start a thread that reaches the services it was given, so its caller starts
+    /// them (`start_socket`).
+    priv pending: Pending = Pending {}
 }
 
-/// A channel over `child`'s standard input and output.
-pub fn Channel.from_process(move child: std.sys.IoChild) -> Channel { Channel { child } }
+/// A socket let in and not started yet, and what is said once its threads run.
+priv struct Pending {
+    /// -1 for none.
+    fd: i32 = -1
+    /// The workspace it is of.
+    id: str = ""
+    /// Whether it is the first of this workspace's to be said (`node.dial`, reason `socket`).
+    say: bool = false
+    /// Said at Debug only: a command a person runs.
+    quiet: bool = false
+}
 
-/// Ends the relay: its input closes, and it is killed if it has not gone within a second.
-pub fn Channel.close(move c: Channel) needs { std.sys.Process } {
-    let Channel { child } = c
+/// A socket's two directions, each moved by a thread of its own (a trait is pure, so the socket's
+/// own calls live on those threads). What the node sends goes into `out`, which the writer owns;
+/// what the guest sends comes back through `back`, which the node owns and the reader sends into.
+/// Both are bounded: a side that sends faster than the other reads fills its queue, then the
+/// socket's buffer, and then waits, as it does on a pipe.
+priv struct SocketWay {
+    out: std.sync.Sink<Vec<u8>>
+    back: std.sync.Channel<Vec<u8>>
+    /// Closed by `close`: each thread's sign to stop, looked at between its waits on the socket.
+    stop_writer: std.sync.Sink<u8>
+    stop_reader: std.sync.Sink<u8>
+    writer: std.sys.Thread<()>
+    reader: std.sys.Thread<()>
+}
+
+/// Pieces of the node's bytes the socket's writer may be behind by.
+pub const SOCKET_OUT_PIECES: u64 = 8
+
+/// Pieces of the guest's bytes the node may be behind by, each at most `SOCKET_PIECE_BYTES`.
+pub const SOCKET_BACK_PIECES: u64 = 8
+
+/// The most the reader takes from the socket at once.
+pub const SOCKET_PIECE_BYTES: u64 = 262_144
+
+/// How long a thread waits on the socket before it looks at its sign to stop again.
+priv const SOCKET_WAIT_NS: u64 = 100_000_000
+
+/// A channel over `child`'s standard input and output.
+pub fn Channel.from_process(move child: std.sys.IoChild) -> Channel { Channel { child, sock: .None } }
+
+/// `c`, with workspace `id`'s admitted socket `fd` waiting for its threads (`start_socket`). With
+/// `say`, the start says that its bytes go over the socket, once they do.
+pub fn Channel.with_pending(move c: Channel, move fd: std.os.Fd, id: str = "", say: bool = false, quiet: bool = false) -> Channel {
+    let Channel { child, sock, pending: _ } = c
+    Channel { child, sock, pending: Pending { fd: std.os.into_raw(move fd), id: id.clone(), say, quiet } }
+}
+
+/// `c`, moved over its pending socket when it has one (`with_pending`), its threads started here;
+/// as it was otherwise. Said (`node.dial`) only once the threads run; a socket whose threads cannot
+/// start is closed, and the fallback said.
+pub fn Channel.start_socket(move c: Channel) -> Channel needs { std.Log, std.sys.Net, std.sys.Poll, std.sys.Threads } {
+    if c.pending.fd < 0 { return c }
+    let Channel { child, sock, pending } = c
+    let (moved, on) = Channel.over_socket(Channel { child, sock }, std.os.from_raw(pending.fd))
+    let id = pending.id
+    if !on {
+        std.Log.log(if pending.quiet { .Debug } else { .Warn }, "node.dial", "workspace $id: its guest stays on docker exec: the socket's threads could not start", [.Str("workspace_id", id), .Str("reason", "no_threads")])
+    } else if pending.say {
+        std.Log.log(if pending.quiet { .Debug } else { .Info }, "node.dial", "workspace $id: its guest's bytes go over its socket", [.Str("workspace_id", id), .Str("reason", "socket")])
+    }
+    moved
+}
+
+/// `c`, its bytes going over the connected Unix socket `fd` from now on, which the caller has
+/// let in (`admit`, `word_ok`): a thread writes to it what is sent, another reads what comes back.
+/// When the socket cannot be made non-blocking or a thread cannot be started, `fd` is closed and
+/// `c` stays on its relay; the answer says which.
+pub fn Channel.over_socket(move c: Channel, move fd: std.os.Fd) -> (Channel, bool) needs { std.sys.Net, std.sys.Poll, std.sys.Threads } {
+    let Channel { child, sock, pending } = c
+    match move sock {
+        .Some(already) => {
+            std.sys.Net.close_quiet(move fd)
+            return (Channel { child, sock: .Some(already), pending }, false)
+        },
+        .None => {},
+    }
+    let quiet = try std.sys.Net.set_nonblocking(fd, true)
+    let raw = std.os.into_raw(move fd)
+    if quiet.is_err() {
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+        return (Channel { child, sock: .None, pending }, false)
+    }
+    let out_ch: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(SOCKET_OUT_PIECES)
+    let out = std.sync.Channel.sink(out_ch)
+    let back: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(SOCKET_BACK_PIECES)
+    let back_tx = std.sync.Channel.sink(back)
+    let stop_w_ch: std.sync.Channel<u8> = std.sync.Channel.new(1)
+    let stop_writer = std.sync.Channel.sink(stop_w_ch)
+    let stop_r_ch: std.sync.Channel<u8> = std.sync.Channel.new(1)
+    let stop_reader = std.sync.Channel.sink(stop_r_ch)
+    // Closed by the writer as it ends: the reader closes the socket only after, so its number is
+    // never reused under a thread still writing to it.
+    let wdone_ch: std.sync.Channel<u8> = std.sync.Channel.new(1)
+    let wdone = std.sync.Channel.sink(wdone_ch)
+    let writer = std.sys.Thread.spawn((raw, out_ch, stop_w_ch, wdone), std.sys.Thread.Options {}, { move a => socket_writer(a.0, move a.1, move a.2, move a.3) })
+    let w = match move writer {
+        .Ok(t) => t,
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = e
+            let (_, och, swch, wd) = arg
+            std.sync.Channel.close_drain(move och, { move _ => () })
+            std.sync.Channel.close_drain(move swch, { move _ => () })
+            std.sync.Sink.release(move wd)
+            std.sync.Sink.release(move out)
+            std.sync.Sink.release(move back_tx)
+            std.sync.Sink.release(move stop_writer)
+            std.sync.Sink.release(move stop_reader)
+            std.sync.Channel.close_drain(move back, { move _ => () })
+            std.sync.Channel.close_drain(move stop_r_ch, { move _ => () })
+            std.sync.Channel.close_drain(move wdone_ch, { move _ => () })
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            return (Channel { child, sock: .None, pending }, false)
+        },
+    }
+    let reader = std.sys.Thread.spawn((raw, back_tx, stop_r_ch, wdone_ch), std.sys.Thread.Options {}, { move a => socket_reader(a.0, move a.1, move a.2, move a.3) })
+    match move reader {
+        .Ok(r) => (Channel { child, sock: .Some(SocketWay { out, back, stop_writer, stop_reader, writer: w, reader: r }), pending }, true),
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = e
+            let (_, btx, srch, wdch) = arg
+            std.sync.Sink.release(move btx)
+            std.sync.Channel.close_drain(move srch, { move _ => () })
+            std.sync.Sink.close(stop_writer)
+            std.sync.Sink.close(out)
+            std.sys.Thread.join(move w)
+            std.sync.Channel.close_drain(move wdch, { move _ => () })
+            std.sync.Sink.release(move stop_writer)
+            std.sync.Sink.release(move stop_reader)
+            std.sync.Sink.release(move out)
+            std.sync.Channel.close_drain(move back, { move _ => () })
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            (Channel { child, sock: .None, pending }, false)
+        },
+    }
+}
+
+/// Sends what comes through `out` until it is closed, then shuts the socket's writing side, so
+/// the guest reads the end. A socket that takes nothing waits `SOCKET_WAIT_NS` at a time, and
+/// `stop` closed ends it there. A send that fails, or a stop mid-piece, closes `out`, so the
+/// node's next send fails too. `done` closes as it ends.
+priv fn socket_writer(raw: i32, move out: std.sync.Channel<Vec<u8>>, move stop: std.sync.Channel<u8>, move done: std.sync.Sink<u8>) needs { std.sys.Net, std.sys.Poll } {
+    let p = try std.sys.Poll.open()
+    let polled = match move p {
+        .Ok(x) => x,
+        .Err(_) => {
+            std.sync.Channel.close(out)
+            std.sync.Channel.close_drain(move out, { move _ => () })
+            std.sync.Channel.close_drain(move stop, { move _ => () })
+            std.sync.Sink.close(done)
+            std.sync.Sink.release(move done)
+            return
+        },
+    }
+    let _ = try std.sys.Poll.register(mut polled, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable)) // discard: a poller that watches nothing waits its 100 ms, and the send below still answers
+    let fd = std.os.from_raw(raw)
+    let events: Vec<std.sys.PollEvent> = []
+    let tx = std.bytes.Bytes.new()
+    let broken = false
+    loop {
+        let got = try out.recv()
+        let .Ok(bytes) = got else { break }
+        tx.clear()
+        tx.push_bytes(bytes.view_of())
+        let from: u64 = 0
+        while from < tx.len() && !broken {
+            if stop.is_closed() {
+                broken = true
+                break
+            }
+            let sent = try std.sys.Net.send_from(fd, tx, from)
+            match sent {
+                .Ok(n) if n > 0 => from += n,
+                .Ok(_) => { let _ = try std.sys.Poll.wait(mut polled, mut events, .Some(SOCKET_WAIT_NS)) }, // discard: the send is tried again whatever the wait said
+                .Err(e) if e.kind == .WouldBlock => { let _ = try std.sys.Poll.wait(mut polled, mut events, .Some(SOCKET_WAIT_NS)) }, // discard: the send is tried again whatever the wait said
+                .Err(_) => broken = true,
+            }
+        }
+        if broken {
+            std.sync.Channel.close(out)
+            break
+        }
+    }
+    if !broken { let _ = try std.sys.Net.shutdown_write(fd) } // discard: the guest reads the end, or the socket is gone already
+    let _ = std.os.into_raw(move fd)
+    let _ = try std.sys.Poll.close(mut polled) // discard: the writer is ending; its poller goes with it
+    std.sync.Channel.close_drain(move out, { move _ => () })
+    std.sync.Channel.close_drain(move stop, { move _ => () })
+    std.sync.Sink.close(done)
+    std.sync.Sink.release(move done)
+}
+
+/// Passes what the guest sends on into `back`, until the guest ends the stream, `stop` is closed
+/// or `back` is; then closes `back`, so the node reads the end after every piece before it. A
+/// full `back` waits, the socket's buffer fills, and the guest waits on it. The reader closes the
+/// socket, once the writer has ended (`wdone`).
+priv fn socket_reader(raw: i32, move back: std.sync.Sink<Vec<u8>>, move stop: std.sync.Channel<u8>, move wdone: std.sync.Channel<u8>) needs { std.sys.Net, std.sys.Poll } {
+    let p = try std.sys.Poll.open()
+    let polled = match move p {
+        .Ok(x) => x,
+        .Err(_) => {
+            std.sync.Sink.close(back)
+            std.sync.Sink.release(move back)
+            std.sync.Channel.close_drain(move stop, { move _ => () })
+            let _ = try wdone.recv() // discard: it only closes, when the writer ends
+            std.sync.Channel.close_drain(move wdone, { move _ => () })
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            return
+        },
+    }
+    let _ = try std.sys.Poll.register(mut polled, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) // discard: a poller that watches nothing waits its 100 ms, and the read below still answers
+    let fd = std.os.from_raw(raw)
+    let events: Vec<std.sys.PollEvent> = []
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if stop.is_closed() { break }
+        buf.clear()
+        let n = try std.sys.Net.recv_upto(fd, mut buf, SOCKET_PIECE_BYTES)
+        match n {
+            .Ok(0) => break,
+            // Waits while `back` is full; `close` closes it, which ends the wait.
+            .Ok(_) => if back.send(buf.view_of().to_vec()).is_err() { break },
+            .Err(e) if e.kind == .WouldBlock => {
+                // Data wakes the wait at once; `stop` is looked at between waits.
+                let _ = try std.sys.Poll.wait(mut polled, mut events, .Some(SOCKET_WAIT_NS)) // discard: a read follows whatever the wait said
+            },
+            .Err(_) => break,
+        }
+    }
+    std.sync.Sink.close(back)
+    std.sync.Sink.release(move back)
+    std.sync.Channel.close_drain(move stop, { move _ => () })
+    let _ = try std.sys.Poll.close(mut polled) // discard: the reader is ending; its poller goes with it
+    let _ = try wdone.recv() // discard: it only closes, when the writer ends
+    std.sync.Channel.close_drain(move wdone, { move _ => () })
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Ends the channel: a socket's threads are told to stop, its queues closed, which wakes either
+/// from a wait on them, and both joined, the reader closing the socket; then the relay's input
+/// closes, and it is killed if it has not gone within a second. Bytes not yet sent are dropped, as
+/// a relay's are.
+pub fn Channel.close(move c: Channel) needs { std.sys.Process, std.sys.Net } {
+    // A pending socket is started by its connect's caller at once (`start_socket`); one never
+    // started is closed here, so the guest reads its end.
+    let Channel { child, sock, pending } = c
+    if pending.fd >= 0 { std.sys.Net.close_quiet(std.os.from_raw(pending.fd)) }
+    match move sock {
+        .Some(s) => {
+            let SocketWay { out, back, stop_writer, stop_reader, writer, reader } = s
+            std.sync.Sink.close(stop_writer)
+            std.sync.Sink.close(stop_reader)
+            std.sync.Sink.close(out)
+            std.sync.Channel.close(back)
+            std.sys.Thread.join(move writer)
+            std.sys.Thread.join(move reader)
+            std.sync.Sink.release(move out)
+            std.sync.Sink.release(move stop_writer)
+            std.sync.Sink.release(move stop_reader)
+            std.sync.Channel.close_drain(move back, { move _ => () })
+        },
+        .None => {},
+    }
     child.close_stdin()
     let _ = try child.wait_within(1_000_000_000)
     child.abort()
 }
+
+/// Whether this channel's bytes go over a socket the guest dialled, not its relay.
+pub fn Channel.is_socket(c: Channel) -> bool { c.sock.is_some() }
 
 /// What the relay wrote on its standard error so far, to explain why it ended.
 pub fn Channel.errors(mut c: Channel) -> str {
@@ -26,9 +294,24 @@ pub fn Channel.errors(mut c: Channel) -> str {
 
 impl guesthost.Stream for Channel {
     fn send(mut c: Channel, bytes: [u8]) fails { guesthost.Closed } {
+        if c.sock is .Some(s) {
+            if s.out.send(bytes.to_vec()).is_err() { fail guesthost.Closed { why: "the guest's socket took no more" } }
+            return
+        }
         c.child.write_all(bytes) catch { e => fail guesthost.Closed { why: "relay input: ${std.text.show(e.kind)}" } }
     }
     fn recv(mut c: Channel, mut into: std.bytes.Bytes, ms: u64) -> u64 fails { guesthost.Closed } {
+        if c.sock is .Some(s) {
+            let got = s.back.recv_timeout(ms * 1_000_000)
+            return match move got {
+                .Ok(b) => {
+                    into.push_bytes(b.view_of())
+                    b.len()
+                },
+                .Err(.Timeout) => 0,
+                .Err(_) => fail guesthost.Closed { why: "the guest's socket ended" },
+            }
+        }
         let got = try c.child.read_stdout_within(mut into, ms * 1_000_000)
         match got {
             .Ok(0) => fail guesthost.Closed { why: "the relay ended" },

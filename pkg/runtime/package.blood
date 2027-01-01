@@ -1,7 +1,7 @@
 Package {
     name: "runtime"
     version: "0.1.0"
-    caps: [.Process, .Fs, .Clock]
-    test_caps: [.Fs, .Clock, .Process, .Env]
+    caps: [.Process, .Fs, .Clock, .Net, .Scheduler]
+    test_caps: [.Fs, .Clock, .Process, .Env, .Net, .Scheduler, .Stdio]
     deps: [Dep { name: "guesthost", caps: [] }]
 }

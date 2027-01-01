@@ -1,0 +1,80 @@
+namespace runtime
+
+// Whether a connection on the node's socket in a container's mounted directory is the guest's
+// (docs/blood-guest-socket.md). The guest dials out to it, after the node gives it a word over the
+// `docker exec` channel. Before anything is read from a peer, its pid must be the guest's own (the
+// container's PID 1, as this machine sees it) and its uid the container's root as this machine sees
+// it, read from that pid's `uid_map`. Only then is its word read, and compared in constant time.
+// Pure.
+
+/// The bytes of the word the node gives the guest for one dial.
+pub const DIAL_WORD_BYTES: u64 = 32
+
+/// What the node saw of a peer on its socket (`SO_PEERCRED`, in the node's own namespaces).
+@derive(Copy, Eq, Show)
+pub struct Peer {
+    /// 0 when this machine's view of the peer has no pid for it: another pid namespace.
+    pub pid: i64
+    pub uid: u32
+}
+
+/// What the node expects of the guest's connection.
+@derive(Eq, Show)
+pub struct Expect {
+    /// The container's PID 1, the guest, as this machine sees it (`docker inspect .State.Pid`); 0
+    /// when Docker did not say.
+    pub guest_pid: i64
+    /// `/proc/<guest_pid>/uid_map`, as read: whose uid is the container's root here.
+    pub uid_map: str
+}
+
+/// What the node does with a peer.
+@derive(Eq, Show)
+pub enum Admit {
+    /// The guest: its word is read next.
+    Guest
+    /// Not the guest: closed at once, counted, and the node listens on until its deadline.
+    Refused { why: str }
+    /// This node cannot tell (a node in a container of its own, a daemon in another pid namespace,
+    /// a mapping it cannot read): the socket is closed and the workspace stays on `docker exec`.
+    /// The fallback, never a failure.
+    Unverifiable { why: str }
+}
+
+/// The uid the container's root has on this machine, from a `uid_map`: the outside id of the line
+/// whose inside range holds 0. `None` when no line does, or when its outside id is 4294967295:
+/// the container's root is not mapped into the namespace this node reads it from (a node in a
+/// user namespace of its own, which sees every peer of another as the overflow uid).
+pub fn root_uid(uid_map: str) -> Option<u32> {
+    for l in uid_map.lines() {
+        let f = l.split_whitespace()
+        if f.len() != 3 { continue }
+        let inside = std.num.parse_u64(f[0]) ?? continue
+        let outside = std.num.parse_u64(f[1]) ?? continue
+        let count = std.num.parse_u64(f[2]) ?? continue
+        if inside == 0 && count > 0 && outside < 4_294_967_295 { return .Some(outside.to_u32()) }
+    }
+    .None
+}
+
+/// Whether `peer` is the guest `e` describes. Its pid and uid are all that is looked at: nothing
+/// it sent has been read.
+pub fn admit(peer: Peer, e: Expect) -> Admit {
+    if e.guest_pid <= 0 { return .Unverifiable { why: "Docker did not say which pid the guest has on this machine" } }
+    let .Some(root) = root_uid(e.uid_map) else {
+        let words = if e.uid_map.contains("4294967295 4294967295") { "the container's root is not mapped into this node's user namespace" } else { "the guest's uid_map names no root: '${e.uid_map.trim()}'" }
+        return .Unverifiable { why: words }
+    }
+    if peer.uid != root { return .Refused { why: "its uid ${peer.uid} is not the container's root, ${root} here" } }
+    if peer.pid <= 0 { return .Unverifiable { why: "this node sees no pid for its peer: it runs in another pid namespace" } }
+    if peer.pid != e.guest_pid { return .Refused { why: "its pid ${peer.pid} is not the guest's, ${e.guest_pid}" } }
+    .Guest
+}
+
+/// Whether `got` is `want`, in time that depends on their lengths alone.
+pub fn word_ok(got: [u8], want: [u8]) -> bool {
+    if got.len() != want.len() || want.len() == 0 { return false }
+    let diff: u8 = 0
+    for i in 0..want.len() { diff = diff | (got[i] ^ want[i]) }
+    diff == 0
+}

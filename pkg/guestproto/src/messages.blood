@@ -1,7 +1,10 @@
 namespace guestproto
 
 /// The message version. Host and guest refuse each other's messages when it differs. 7: the
-/// agent's tool calls (`ToolCalls`, `ToolDone`), which a guest before it would not take.
+/// agent's tool calls (`ToolCalls`, `ToolDone`), which a guest before it would not take. `Dial`
+/// came after at 7 too: a guest of 7 without it answers it `Malformed` under its call's id, and
+/// its node goes on without the socket (`runtime.docker.dial_answer`), where a new version would
+/// have its node refuse a running workspace's guest outright.
 pub const VERSION: u8 = 7
 
 /// The most tool calls a guest holds at once; the longest op and tool name; the most bytes of
@@ -177,7 +180,38 @@ pub enum Request {
     /// The answer to call `op`: `result` is an MCP `tools/call` result, JSON. The guest gives it to
     /// the caller, and forgets the call.
     ToolDone { op: str, result: str }
+    /// Opens a second connection to the node: the guest connects out to `name` in `DIAL_DIR`,
+    /// the directory the node mounts read-only for the proxy, sends `word` first, and serves this
+    /// protocol on it as on any client's. Answered `Done` once it is connected and the word sent.
+    /// Each dial has a socket of its own, so two at once never meet (`dial_name_ok`). The node
+    /// gives the name and the word on the channel it already has (`docker exec`), and lets in only
+    /// the guest's own pid and the container's root with it (`docs/blood-guest-socket.md`).
+    Dial { name: str, word: Vec<u8> }
 }
+
+/// Where the guest dials its node (`Dial`): beside the proxy's socket, in the node's directory
+/// mounted read-only, where nothing in the workspace can make a socket of its own.
+pub const DIAL_DIR: str = "/run/mend/net"
+
+/// Whether `name` is a dial's socket: `n` and 8 of `0-9a-f`, nine bytes, short enough that the
+/// node's longest directory for it still has room to make it (`runtime.SOCKET_PATH`). Nothing else
+/// in `DIAL_DIR` is ever dialled.
+pub fn dial_name_ok(name: str) -> bool {
+    if name.len() != 9 || name.byte(0) != 'n' { return false }
+    for i in 1..9u64 {
+        let c = name.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+/// How long the guest holds a `Write` its process's input has no room for before it answers
+/// `InputFull` after all: well inside any host's wait for the answer (`guesthost.CALL_MS`, 10 s),
+/// so a host never gives up on a `Write` that then goes in. With `InputFull` it never went in.
+pub const HELD_MS: u64 = 5_000
+
+/// The bytes of a dial's word.
+pub const DIAL_WORD: u64 = 32
 
 /// The server's answer to a register, as the node passes it on, or what the node found.
 @derive(bind.Pack, Eq, Show)

@@ -1,7 +1,9 @@
 # The tests of pkg/guestproto that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 guestproto.a boot with a hostname the guest cannot take is refused
+guestproto.a dial's socket is named n and eight hex digits, and nothing else
 guestproto.a file write names what is wrong with it
+guestproto.a guest older than its node reads a dial as a call it does not know, and can answer it by its id
 guestproto.a guest's calls are taken only within bounds as a whole
 guestproto.a head names a chain plainly and an id of 32 bytes
 guestproto.a keep names two roots apart, absolute and plain, and a user

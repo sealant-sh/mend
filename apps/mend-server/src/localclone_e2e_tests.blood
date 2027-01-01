@@ -119,6 +119,14 @@ test "a repository on the node's machine comes in whole, with what came in befor
             std.sys.Stdio.eprintln("show: the node's peak memory: ${before / 1024} MiB before the clone of 300 MiB, ${after / 1024} MiB after")
             check(mut failures, before > 0 && after > 0, "the node's peak memory was read: $before KiB, $after KiB")
             check(mut failures, after < before + 64 * 1024, "the node held a piece of the bundle at a time: its peak went from ${before / 1024} MiB to ${after / 1024} MiB over a clone of 300 MiB")
+            if r.kit.runtime == "docker" {
+                // Plain sessions on Docker, every connection of theirs (the slot's, the ship lanes',
+                // the status rounds') over the socket its guest dialled: no fallback at all, and no
+                // connection refused, as two connects at once that met would say.
+                let nlog = std.sys.Fs.read_text(node_log) ?? ""
+                check(mut failures, nlog.contains("its guest's bytes go over its socket"), "the node's connections went over the guests' sockets")
+                check(mut failures, !nlog.contains("stays on docker exec") && !nlog.contains("that were not its guest's"), "no connection of a plain session fell back or was refused")
+            }
         }
         check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         if node is .Ok(n) { kill_bg(n) }

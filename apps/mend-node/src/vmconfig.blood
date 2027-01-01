@@ -99,6 +99,8 @@ pub fn docker_config(root: str, node: str) -> runtime.docker.Config needs { std.
         root: std.path.join(base, "workspaces")
         sockets
         egress: egress_config()?
+        // `off`: every guest stays on `docker exec`, as before the socket.
+        guest_socket: (std.sys.Env.var("MEND_NODE_GUEST_SOCKET") ?? "") != "off"
     }
 }
 

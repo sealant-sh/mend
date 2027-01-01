@@ -1,9 +1,9 @@
 Package {
     name: "runtime.vm"
     version: "0.1.0"
-    caps: [.Process, .Fs, .Clock]
+    caps: [.Process, .Fs, .Clock, .Net, .Scheduler]
     deps: [
-        Dep { name: "runtime", caps: [.Process, .Fs, .Clock] }
+        Dep { name: "runtime", caps: [.Process, .Fs, .Clock, .Net, .Scheduler] }
         Dep { name: "vmm", caps: [] }
         Dep { name: "guestproto", caps: [] }
         Dep { name: "guesthost", caps: [] }

@@ -13,9 +13,9 @@ Package {
         Dep { name: "guesthost", caps: [] }
         Dep { name: "nodeproto", caps: [] }
         Dep { name: "api", caps: [] }
-        Dep { name: "runtime", caps: [.Process, .Fs, .Clock] }
-        Dep { name: "runtime.docker", caps: [.Process, .Fs, .Clock], allow_ffi: true }
-        Dep { name: "runtime.vm", caps: [.Process, .Fs, .Clock], allow_ffi: true }
+        Dep { name: "runtime", caps: [.Process, .Fs, .Clock, .Net, .Scheduler] }
+        Dep { name: "runtime.docker", caps: [.Process, .Fs, .Clock, .Net, .Scheduler], allow_ffi: true }
+        Dep { name: "runtime.vm", caps: [.Process, .Fs, .Clock, .Net, .Scheduler], allow_ffi: true }
         Dep { name: "vmm", caps: [] }
         Dep { name: "vmm.ch", caps: [.Process, .Fs, .Clock], allow_ffi: true }
         Dep { name: "vmm.marrow", caps: [.Process, .Fs, .Clock], allow_ffi: true }

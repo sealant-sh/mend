@@ -1,0 +1,56 @@
+namespace runtime
+
+priv const ROOTFUL: str = "         0          0 4294967295\n"
+priv const ROOTLESS: str = "         0       1000          1\n         1     100000      65536\n"
+priv const REMAPPED: str = "         0     231072      65536\n"
+priv const UNMAPPED: str = "         0 4294967295 4294967295\n"
+
+test "the container's root on this machine is read from its uid_map, rootful, rootless and remapped" {
+    assert root_uid(ROOTFUL) == .Some(0)
+    assert root_uid(ROOTLESS) == .Some(1000)
+    assert root_uid(REMAPPED) == .Some(231072)
+    assert root_uid("") == .None
+    assert root_uid("1 100000 65536\n") == .None
+    assert root_uid("0 x 1\n") == .None
+    // A node in a user namespace of its own, which maps only its own uid: the host's root, as it
+    // reads it, is no uid of its.
+    assert root_uid(UNMAPPED) == .None
+}
+
+test "only the guest's own pid with the container's root uid is let in, and a node that cannot see the pid falls back" {
+    let guest: i64 = 4242
+    // Rootful: the container's root is 0 here; the agent's user, uid 1000 inside, is 1000 here.
+    assert admit(Peer { pid: guest, uid: 0 }, Expect { guest_pid: guest, uid_map: ROOTFUL }) == .Guest
+    assert admit(Peer { pid: 5151, uid: 1000 }, Expect { guest_pid: guest, uid_map: ROOTFUL }) is .Refused { .. }
+    // Rootless: the container's root is the node's own uid; the agent's is a subordinate one.
+    assert admit(Peer { pid: guest, uid: 1000 }, Expect { guest_pid: guest, uid_map: ROOTLESS }) == .Guest
+    assert admit(Peer { pid: 5151, uid: 100999 }, Expect { guest_pid: guest, uid_map: ROOTLESS }) is .Refused { .. }
+    // Remapped: the container's root is its subordinate uid.
+    assert admit(Peer { pid: guest, uid: 231072 }, Expect { guest_pid: guest, uid_map: REMAPPED }) == .Guest
+    assert admit(Peer { pid: guest, uid: 0 }, Expect { guest_pid: guest, uid_map: REMAPPED }) is .Refused { .. }
+    // The right uid with the wrong pid: another root process of the container, never the guest.
+    assert admit(Peer { pid: 5151, uid: 0 }, Expect { guest_pid: guest, uid_map: ROOTFUL }) is .Refused { .. }
+    // No pid for the peer here (this node in another pid namespace): the fallback, not a failure.
+    assert admit(Peer { pid: 0, uid: 0 }, Expect { guest_pid: guest, uid_map: ROOTFUL }) is .Unverifiable { .. }
+    // The agent's uid is refused whatever its pid looks like.
+    assert admit(Peer { pid: 0, uid: 1000 }, Expect { guest_pid: guest, uid_map: ROOTFUL }) is .Refused { .. }
+    // Docker gave no pid, or the mapping cannot be read: nothing can be checked, so the fallback.
+    assert admit(Peer { pid: guest, uid: 0 }, Expect { guest_pid: 0, uid_map: ROOTFUL }) is .Unverifiable { .. }
+    assert admit(Peer { pid: guest, uid: 0 }, Expect { guest_pid: guest, uid_map: "" }) is .Unverifiable { .. }
+    // This node in a user namespace of its own: the guest's root is unmapped here and every peer
+    // is the overflow uid, so nothing can be told apart: the fallback, at once.
+    assert admit(Peer { pid: guest, uid: 65534 }, Expect { guest_pid: guest, uid_map: UNMAPPED }) is .Unverifiable { .. }
+}
+
+test "a dial's word is its own, whole, and an empty one is never right" {
+    let w: Vec<u8> = []
+    for i in 0..DIAL_WORD_BYTES { w.push((i * 7 + 3).to_u8()) }
+    let same = w.clone()
+    assert word_ok(same.view_of(), w.view_of())
+    let off = w.clone()
+    off[31] = off[31] ^ 1
+    assert !word_ok(off.view_of(), w.view_of())
+    assert !word_ok(w.view_of()[0..31], w.view_of())
+    let empty: Vec<u8> = []
+    assert !word_ok(empty.view_of(), empty.view_of())
+}

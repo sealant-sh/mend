@@ -55,6 +55,9 @@ priv fn kit(runtime: str) -> Option<Kit> needs { std.sys.Env, std.sys.Process, s
 }
 
 priv const SKIP: str = "needs docker, MEND_NODE_TEST_BIN, MEND_GUEST and MEND_NODE_TEST_IMAGE"
+
+/// The node's dial records at Debug, which a person's command says only when asked.
+priv const DIAL_DEBUG: str = "BLOOD_LOG=info,node.dial=debug"
 priv const SKIP_VM: str = "needs docker, /dev/kvm, MEND_NODE_TEST_BIN, MEND_GUEST, MEND_NODE_TEST_IMAGE, MEND_NODE_KERNEL and MEND_NODE_CLOUD_HYPERVISOR"
 
 priv fn sh(script: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
@@ -256,12 +259,22 @@ priv fn diff_keeps_bytes(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.F
     let state_dir = state.path()
     defer cleanup(k, state_dir, id)
     let args: Vec<str> = ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "sh", "-c", r"printf 'caf\351\n' > old.txt"]
-    let ran = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, args))?
+    // A person's command says its dials at Debug: this test asks for them.
+    let kd = k.clone()
+    kd.vm_env.push(DIAL_DEBUG.clone())
+    let ran = std.sys.Process.run_status(node_cmd(kd, state.path(), k.docker, args))?
     want(ran.status == (std.sys.Exit.Code { code: 0 }), "the run ends well: ${ran.stderr}")?
     // A person's command says what it shares with `serve` as the line it always was, never as a
     // record, though its standard error is no terminal: bringing the code in is one such line.
     want(ran.stderr.contains("mend-node: bringing "), "the run says it brings the code in: ${ran.stderr}")?
     want(!ran.stderr.lines().any { l => l.trim().starts_with("{") }, "the run says no record as JSON: ${ran.stderr}")?
+    if k.runtime == "docker" {
+        // The guest's bytes went over the socket it dialled, never the fallback: a node here can
+        // tell its guest apart. With the socket off, nothing is dialled.
+        let off = k.vm_env.contains("MEND_NODE_GUEST_SOCKET=off")
+        want(!ran.stderr.contains("stays on docker exec") && !ran.stderr.contains("that were not its guest's"), "no fallback to docker exec, and no connection refused: ${ran.stderr}")?
+        want(ran.stderr.contains("its guest's bytes go over its socket") != off, if off { "with the socket off, nothing went over it: ${ran.stderr}" } else { "the guest's bytes went over its socket: ${ran.stderr}" })?
+    }
     let shown = std.sys.spawn_io(node_cmd(k, state.path(), k.docker, ["diff", id.clone()]), std.sys.SpawnOptions.piped())?
     shown.close_stdin()
     let got = std.bytes.Bytes.new()
@@ -346,6 +359,134 @@ test "the diff keeps a file that is not UTF-8, byte for byte" {
             std.test.skip(SKIP)
             return
         }
+        diff_keeps_bytes(k)?
+    }
+}
+
+/// `n` connections to one workspace at once, each a `mend-node exec` of its own: each dials a
+/// socket of its own, none breaks another's, and every one goes over its socket.
+priv fn dials_at_once(k: Kit, n: u64) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, Broke } {
+    let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+    defer std.r#test.TempDir.close(move state)?
+    let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "dials-${random_hex(3)?}"
+    let state_dir = state.path()
+    defer cleanup(k, state_dir, id)
+    let ran = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "true"]))?
+    want(ran.status == (std.sys.Exit.Code { code: 0 }), "the run ends well: ${ran.stderr}")?
+    let kids: Vec<std.sys.IoChild> = []
+    for i in 0..n {
+        let kd = k.clone()
+        kd.vm_env.push(DIAL_DEBUG.clone())
+        let c = node_cmd(kd, state.path(), k.docker, ["exec", id.clone(), "--", "sh", "-c", "echo one-of-$n-$i"])
+        let spawned = try std.sys.spawn_io(c, std.sys.SpawnOptions.piped())
+        match move spawned {
+            .Ok(child) => kids.push(move child),
+            .Err(_) => {},
+        }
+    }
+    let said: Vec<str> = []
+    let ok_all = kids.len() == n
+    for child in move kids {
+        child.close_stdin()
+        let out = std.bytes.Bytes.new()
+        let err = std.bytes.Bytes.new()
+        let reading = try {
+            while child.read_stdout_within(mut out, 120_000_000_000)? > 0 {}
+            while child.read_stderr_within(mut err, 1_000_000_000)? > 0 {}
+        }
+        let ended = try child.close_exit()
+        if reading.is_err() || !(ended is .Ok(std.sys.Exit.Code { code: 0 })) { ok_all = false }
+        said.push("${out.to_str() ?? ""}${err.to_str() ?? ""}")
+    }
+    let all = std.text.join(said, "\n---\n")
+    want(ok_all, "each exec ends well: $all")?
+    for i in 0..n { want(all.contains("one-of-$n-$i"), "exec $i said its line: $all")? }
+    want(!all.contains("stays on docker exec") && !all.contains("that were not its guest's"), "$n connects at once: none fell back, none refused: $all")?
+    want(said.all { s => s.contains("its guest's bytes go over its socket") }, "$n connects at once: each went over its socket: $all")?
+}
+
+/// The middle of `ms`, sorted.
+priv fn median(ms: Vec<u64>) -> u64 {
+    if ms.is_empty() { return 0 }
+    let s = ms.clone()
+    s.sort()
+    s[s.len() / 2]
+}
+
+/// What a short connection costs, with the socket and without: `mend-node exec` of `true`, a
+/// connect, one call and its close, ten times each way, one after another.
+priv fn short_connections(k: Kit) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, Broke } {
+    let state = std.r#test.TempDir.with_prefix("mend-node-state")?
+    defer std.r#test.TempDir.close(move state)?
+    let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
+    defer std.r#test.TempDir.close(move repo)?
+    make_repo(repo.path())?
+    let id = "short-${random_hex(3)?}"
+    let state_dir = state.path()
+    defer cleanup(k, state_dir, id)
+    let ran = std.sys.Process.run_status(node_cmd(k, state.path(), k.docker, ["run", "--image", k.image.clone(), "--repo", repo.path(), "--name", id.clone(), "--", "true"]))?
+    want(ran.status == (std.sys.Exit.Code { code: 0 }), "the run ends well: ${ran.stderr}")?
+    let off = k.clone()
+    off.vm_env.push("MEND_NODE_GUEST_SOCKET=off")
+    // Measured first and said at once, whatever the checks after it find: the number is read even
+    // when something else fails.
+    let on_ms: Vec<u64> = []
+    let off_ms: Vec<u64> = []
+    let bad = ""
+    for round in 0..20u64 {
+        let t0 = std.sys.Clock.now()
+        let r = std.sys.Process.run_status(node_cmd(if round % 2 == 0 { k } else { off }, state.path(), k.docker, ["exec", id.clone(), "--", "true"]))?
+        let took = (std.sys.Clock.now() - t0) / 1_000_000
+        if r.status != (std.sys.Exit.Code { code: 0 }) && bad.is_empty() { bad = "exec $round: ${r.stderr}" }
+        if round % 2 == 0 { on_ms.push(took) } else { off_ms.push(took) }
+    }
+    std.sys.Stdio.eprintln("measured: a short connection (mend-node exec of true: a connect, one call, a close), median of 10 each: over the socket ${median(on_ms)} ms, on docker exec alone ${median(off_ms)} ms; all over the socket ${std.text.show(on_ms)}, alone ${std.text.show(off_ms)}")
+    want(bad.is_empty(), "each exec ends well: $bad")?
+    // Over the socket, and off: a person's command says nothing but its own output.
+    for (which, kc) in [("over the socket", k.clone()), ("with the socket off", off.clone())] {
+        let plain = std.sys.Process.run_status(node_cmd(kc, state.path(), k.docker, ["exec", id.clone(), "--", "echo", "x"]))?
+        want(plain.status == (std.sys.Exit.Code { code: 0 }) && plain.stdout == "x\n" && plain.stderr == "", "exec of echo x says x and nothing else, $which: stdout '${plain.stdout}' stderr '${plain.stderr}'")?
+    }
+}
+
+@tag("docker")
+@timeout(ms: 300_000)
+test "measured: what a short connection costs with the guest's socket and without" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("docker") else {
+            std.test.skip(SKIP)
+            return
+        }
+        short_connections(k)?
+    }
+}
+
+@tag("docker")
+@timeout(ms: 300_000)
+test "two and then eight connections to one workspace at once each dial a socket of their own, all over the socket" {
+    provide { std.sys.Host } {
+        let .Some(k) = kit("docker") else {
+            std.test.skip(SKIP)
+            return
+        }
+        dials_at_once(k, 2)?
+        dials_at_once(k, 8)?
+    }
+}
+
+@tag("docker")
+@timeout(ms: 300_000)
+test "with the guest's socket off, a run and its diff go over docker exec as before" {
+    provide { std.sys.Host } {
+        let .Some(k0) = kit("docker") else {
+            std.test.skip(SKIP)
+            return
+        }
+        let k = k0.clone()
+        k.vm_env.push("MEND_NODE_GUEST_SOCKET=off")
         diff_keeps_bytes(k)?
     }
 }
@@ -514,7 +655,7 @@ priv fn as_user(mut c: guesthost.Conn<runtime.Channel>, user: str, script: str) 
     exec(mut c, user, ["sh", "-c", script.clone()], "/", [])?
 }
 
-priv fn isolation(k: Kit) needs { std.Log, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { std.sys.IoError, std.Malformed, Broke } {
+priv fn isolation(k: Kit) needs { std.Log, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Threads, linux.Sys } fails { std.sys.IoError, std.Malformed, Broke } {
     let state = std.r#test.TempDir.with_prefix("mend-node-state")?
     defer std.r#test.TempDir.close(move state)?
     let repo = std.r#test.TempDir.with_prefix("mend-node-repo")?
@@ -537,7 +678,7 @@ test "the agent cannot reach the guest, another user's login or Docker" {
             std.test.skip(SKIP)
             return
         }
-        provide { linux.Sys } { isolation(k)? }
+        provide { linux.Sys, std.sys.Threads.Live } { isolation(k)? }
     }
 }
 
@@ -549,12 +690,12 @@ test "vm: the agent, and root in the machine, cannot reach the guest; nor the ag
             std.test.skip(SKIP_VM)
             return
         }
-        provide { linux.Sys } { isolation(k)? }
+        provide { linux.Sys, std.sys.Threads.Live } { isolation(k)? }
     }
 }
 
 /// Connects to workspace `id` through the kit's own runtime, as a node would, and runs the checks.
-priv fn connect_and_check(k: Kit, state: str, owner: str, id: str) needs { std.Log, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, linux.Sys } fails { Broke } {
+priv fn connect_and_check(k: Kit, state: str, owner: str, id: str) needs { std.Log, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Threads, linux.Sys } fails { Broke } {
     if k.runtime == "docker" {
         return provide { runtime.docker.Runtime.Docker(runtime.docker.Config { program: k.docker.clone(), owner: owner.clone() }) } { checked(k, id)? }
     }
@@ -564,7 +705,7 @@ priv fn connect_and_check(k: Kit, state: str, owner: str, id: str) needs { std.L
     }
 }
 
-priv fn checked(k: Kit, id: str) needs { runtime.Runtime, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Broke } {
+priv fn checked(k: Kit, id: str) needs { std.Log, std.sys.Net, std.sys.Threads, std.sys.Poll, runtime.Runtime, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Broke } {
     let c = connect(id, 20_000)?
     let r = try isolation_checks(k, mut c)
     hang_up(c)
