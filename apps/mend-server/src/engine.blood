@@ -62,6 +62,8 @@ priv struct Active {
     ask: u64 = 0
     /// The session's owner, whose login it runs on, its agent and whether it asks first.
     owner: str = ""
+    /// The session's project (`store.TurnRow.project`), for `Run.project`.
+    project: str = ""
     agent: str = "codex"
     approvals: bool = false
     /// The `traceparent` the turn was queued under, '' for none: the node runs it under that trace.
@@ -116,6 +118,9 @@ priv struct Link {
     /// generation of where they go (`Hub.reports`) it was last told.
     sentry: str = "off"
     reports_gen: u64 = 0
+    /// What its node may keep, as it was last told (`tell_kept`), and whether it was told at all.
+    kept: str = ""
+    kept_told: bool = false
 }
 
 priv fn new_link(raw: i32, node: str, addr: str, now: u64) -> Link {
@@ -301,7 +306,7 @@ priv fn recover(mut e: Engine) -> u64 needs { sql.Db, Hub } fails { sql.Error } 
             e.active.insert(row.id.clone(), Active {
                 session_id: row.session_id.clone(), epoch: t.epoch, phase: t.phase, stop: t.stop,
                 prompt: row.prompt.clone(), repo: row.repo.clone(), repo_was: row.repo_was.clone(), thread: row.thread.clone(), node: row.node.clone(), told: false, interrupted: false,
-                owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(),
+                owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), project: row.project.clone(),
             })
         }
         Hub.changed(row.session_id)
@@ -337,6 +342,9 @@ priv fn on_hello(mut e: Engine, i: u64, said: str, marks: Vec<nodeproto.Mark>, p
     tell(mut e, i, .Welcome { version: nodeproto.VERSION, server: VERSION, name: name.clone() })
     // Where its error reports go, at once: a node is off until it is told.
     tell_reports(mut e, i, Hub.reports())
+    // And what it may keep, before any turn: it drops what is not on it first, and keeps and
+    // serves nothing kept until it hears it.
+    tell_kept(mut e, i)?
     let ids: Vec<str> = []
     for m in marks { ids.push(m.session.clone()) }
     // What the node's workspaces hold of logins, from before this channel: the sweep withdraws,
@@ -841,6 +849,13 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
     }
     let logins_due = now_ms() >= e.next_logins_ms
     if logins_due { e.next_logins_ms = now_ms() + STOPS_MS }
+    // What each node may keep, told again when a project went, an owner lost access, or a
+    // session left or came.
+    if logins_due {
+        for i in 0..e.links.len() {
+            if e.links[i].hello && !e.links[i].replaced { tell_kept(mut e, i)? }
+        }
+    }
     // A login lent to a workspace is withdrawn at once when its owner removed it or left the
     // organization, or was disabled, and replaced at once when its owner connected another or it
     // was refreshed: whether a turn runs there or not, and after this server or the node started
@@ -935,7 +950,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
                             mine.ask = ask
                             std.Log.log(.Info, "server.engine", "turn $id sent again to node ${mine.node}", [.Str(telemetry.SESSION_ID, mine.session_id), .Str(telemetry.TURN_ID, id), .Str(telemetry.NODE_ID, mine.node)], telemetry.passed_parent(mine.trace))
                             ensure_env(mut e, i, mine.session_id)?
-                            tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone(), inc, ask, agent: mine.agent.clone(), approvals: mine.approvals, trace: mine.trace.clone(), repo_was: was_of(mine.repo_was)})
+                            tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone(), inc, ask, agent: mine.agent.clone(), approvals: mine.approvals, trace: mine.trace.clone(), repo_was: was_of(mine.repo_was), project: mine.project.clone() })
                         },
                         _ => {
                             e.active.insert(id.clone(), mine)
@@ -998,13 +1013,15 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         // And its project's variables and secrets, which its agent starts with, and its tools.
         ensure_env(mut e, i, row.session_id)?
         ensure_tools(mut e, i, row.session_id)?
+        // What its node may keep, with this session's repository on it now.
+        tell_kept(mut e, i)?
         // The server's part of a start: from the prompt queued to its node told, on the database's clock.
         std.Log.log(.Info, "server.engine", "turn ${row.id} sent to node $node, ${row.queued_ms} ms after it was queued", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.TURN_ID, row.id), .Str(telemetry.NODE_ID, node), .Str(telemetry.STATE, "turn.queued"), .Uint(telemetry.DURATION_MS, row.queued_ms.to_u64())], telemetry.passed_parent(row.trace))
-        tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), repo_was: was_of(row.repo_was) })
+        tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), repo_was: was_of(row.repo_was), project: row.project.clone() })
         e.active.insert(row.id.clone(), Active {
             session_id: row.session_id.clone(), epoch: c.epoch, phase: .Sending, stop: false,
             prompt: row.prompt.clone(), repo: row.repo.clone(), repo_was: row.repo_was.clone(), thread, node, told: true, interrupted: false, inc, ask,
-            owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(),
+            owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), project: row.project.clone(),
         })
         Hub.changed(row.session_id)
     }
@@ -1031,6 +1048,23 @@ priv fn accept(mut e: Engine) needs { Hub, std.sys.Net, std.sys.Clock } {
 }
 
 /// Tells channel `i` where its node's error reports go now (`r.to`), and notes that it was told.
+/// Tells channel `i`'s node what it may keep (docs/blood-kept-packs.md), when that changed since it
+/// was last told: each project and repository of a live session of it whose owner has access.
+priv fn tell_kept(mut e: Engine, i: u64) needs { std.Log, sql.Db, std.sys.Clock } fails { sql.Error } {
+    let rows = store.kept_for_node(e.links[i].node)?
+    let list: Vec<nodeproto.Kept> = []
+    let lines: Vec<str> = []
+    for r in rows {
+        list.push(nodeproto.Kept { project: r.project.clone(), repo: r.repo.clone() })
+        lines.push("${r.project} ${r.repo}")
+    }
+    let key = std.text.join(lines, "\n")
+    if e.links[i].kept_told && e.links[i].kept == key { return }
+    tell(mut e, i, .Kept { kept: list })
+    e.links[i].kept = key
+    e.links[i].kept_told = true
+}
+
 priv fn tell_reports(mut e: Engine, i: u64, r: Reports) needs { std.Log, std.sys.Clock } {
     tell(mut e, i, .Reports { to: r.to.name() })
     e.links[i].reports_gen = r.gen

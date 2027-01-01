@@ -1,0 +1,174 @@
+# A repository kept on a machine
+
+A new start of a repository streams a pack of it into the workspace, indexed on the machine while
+it comes in (`blood-starts.md`). For a repository on a forge, the clone through the proxy costs the
+whole transfer again for every session: 4–12 s for 82 MiB from a real forge (estimate; 2.8–3.9 s
+from the stand-in forge on the machine itself, of which about 60% is indexing). Keeping the
+repository on the machine makes later starts cost about 1–1.3 s: `ls-remote`, the transfer of the
+pack to the workspace, refs and checks, files.
+
+A kept repository is a new thing on a machine: a project's code in plain files, which stays after
+its sessions are gone. This page says where it is, who reads it, what it is given to, and what
+removes it. Forges first, where the time is; a repository on the machine's own disk the same way.
+
+## Built so far: the machine's own disk
+
+The first version keeps a repository on the machine's own disk, and keeps nothing of a forge's
+yet (below, still to be built):
+- What is kept is the pack a start of it made, with its index, for the set of refs that start
+  read (`apps/mend-node/src/kept.blood`), not a bare repository: `kept.pack`, `kept.idx`, the set,
+  when it was last used, and its SHA-1, written last, in `<state>/keep/<project>/<sha256 of the
+  address>/`. A start's scratch is on the same disk, so keeping it is a rename that costs no room.
+- A start whose refs are that same set streams the kept pack and its index into the workspace,
+  hashed here as it is read and by the guest as it is written, and neither packs nor indexes it
+  again. One whose set moved makes its pack as any start does, and keeps that one in place of the
+  old one.
+- Every rule below on what the machine may keep holds for it: the server's list, what drops a kept
+  repository, the size limit and the margin, a damaged one dropped, one lock per pair with a
+  second start going unkept.
+
+## What is kept, and where
+
+- One bare repository per project and repository address, in
+  `<state>/keep/<project>/<sha256 of the address>/`, 0700, the node's own user. Beside it: the pack
+  made for the last set of refs served, with its index, and that set.
+- **Plain files at rest.** A workspace's saves are sealed to the project's key before they leave
+  the machine; a kept repository is not sealed. It is the same code a workspace on the machine
+  holds in plain files while it runs, but it stays longer. Whoever runs a machine can turn keeping
+  off for it, `mend-node serve --no-keep` (`mend node install -- --no-keep`). They can drop
+  everything kept at once with `mend-node forget-kept`, which a serving node also obeys at once.
+- Never mounted, never listed, never sent anywhere except as the bytes a start streams into a
+  workspace.
+- Fed only by the node itself: from the machine's own disk, or from the forge (below). Never from
+  a workspace, which the agent controls: its objects would reach the next session, perhaps someone
+  else's.
+- **From the machine's own disk there is no transport.** The node runs `pack-objects --revs` in
+  that repository, with the object ids it just read as tips, and pipes the pack into `index-pack
+  --stdin --fix-thin` in the kept repository. This is the way #2423's start already packs it, so no
+  git `fetch` runs, and the https-only rule below doesn't stand in its way.
+
+**What is asked for and packed, everywhere:** HEAD, `refs/heads/*` and `refs/tags/*` only, whatever
+else a forge or the repository lists. `refs/pull/*`, `refs/merge-requests/*`, notes, stashes and
+anything else are never fetched, kept, packed or sent.
+
+## What a session is given
+
+Never the kept repository whole. For each start the node packs from it only what the refs listed
+now reach (`pack-objects --revs` with those tips). On the machine's own disk those are the refs
+read then; for a forge, the refs the forge just listed for this session's person.
+- If that set is the one the kept pack was made for, the kept pack and its index are the answer.
+- Otherwise a new pack is made for the new set, on the node with its cores, and kept in place of
+  the old one.
+- An object reachable only from a ref no longer listed (rewritten away, a branch deleted), or only
+  from a ref outside HEAD, `refs/heads/*` and `refs/tags/*` (a pull request's head), is never in
+  what a session gets, because the pack is made from those listed ids alone. Nothing is pruned on a start's path.
+- **Pruning is in the background, within a day** (`git gc --prune=now` on the node's copy, at the
+  node's next sweep). It is needed for the disk's sake and so that what someone rewrote away
+  doesn't stay on the machine, not for what sessions are given.
+
+## A forge: the forge answers first
+
+1. For each start, the node has the forge list the refs, with that session's person's login,
+   through that workspace's proxy (`ls-remote`, about 45 ms here). No answer, or a refusal, means
+   nothing kept is used: the start clones as today, and fails as today, in the forge's words.
+2. Of what it listed, only HEAD, `refs/heads/*` and `refs/tags/*` count. GitHub's `ls-remote` lists
+   `refs/pull/*` too; those are never fetched or sent. Test: the stand-in forge lists a
+   `refs/pull/1/head` whose commit no branch reaches, and that object must not be in the workspace
+   or the kept repository.
+3. Objects the listed ids reach that the kept repository lacks are fetched from the forge into it
+   by the node, through that workspace's proxy, with that login. **The fetch names the object ids
+   the forge just listed, not the ref names** (`git fetch <url> <id>…`, as protocol v2 allows a
+   wanted id), so what is packed is exactly what was listed for this person. If a ref moved after
+   the listing and the forge refuses an id, the node lists again once; a second refusal means the
+   start goes on unkept, as today. The login is never in the node's hands: the proxy adds it, as it
+   does for the workspace.
+4. Forges give access by repository, not by branch, so anyone the forge lets list the refs may
+   fetch what they reach.
+
+### The node's git that reads what a forge sends
+
+The node's git now reads bytes a forge chose. It runs as the server's own git does
+(`pkg/gitrepo`):
+- its own config only: `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, a `HOME` of its own,
+  `GIT_TERMINAL_PROMPT=0`;
+- no hooks (`core.hooksPath=/dev/null`), no submodules (`submodule.recurse=false`,
+  `fetch.recurseSubmodules=false`), no LFS filters;
+- https alone (`protocol.allow=never`, `protocol.https.allow=always`), and no credential helper
+  (`credential.helper=` empty): the proxy adds the login, git never holds one;
+- **TLS:** the fetch goes through that workspace's proxy, which terminates TLS for a named
+  repository with the certificate it makes from the workspace's own CA (the `ca.pem` in its egress
+  directory, the one the guest is given). That CA alone is passed, for this one command
+  (`-c http.sslCAInfo=<that file>`; no system store, since no system config is read).
+  `http.sslVerify` is never turned off: a certificate the proxy didn't make for that host fails the
+  fetch, and the start goes on unkept;
+- `transfer.fsckObjects=true`: a malformed object is refused before it is kept;
+- redirects never followed to another host (`http.followRedirects=false`). The proxy adds the login
+  only for the named repository's own host, so a redirect elsewhere could never carry it anyway;
+- the forge's address checked as the workspace's is: the proxy's named repository, and the same
+  address guard (`Dial.public_only`);
+- a size limit (below), enforced as it comes in: the proxy counts the response's bytes, and the
+  node ends a fetch that passes the limit.
+
+## Too big to keep
+
+A repository whose pack passes the machine's limit is not kept:
+- `--keep-max`, by default 2 GiB, or less if the disk holds less than five times that free;
+- beyond it, the start goes on unkept, as now, and says once, as a record for the machine's
+  operator, that this project's repository is too big to keep here;
+- a fetch into a kept repository that would pass the limit is ended, and the repository dropped.
+
+## The list a node may keep for: protocol version 21 (the number 24)
+
+- The server sends the list of (project, address) pairs as the answer to the node's hello, and
+  again when it changes. A pair is there while its project exists and a session of it on this
+  machine has an owner with access.
+- A node of this version applies it before it serves anything from that hello: no `Run` is taken until every
+  kept repository not on the list is removed.
+- A node that hears no list (a server older than this version, or a hello answered without one) serves
+  nothing from anything kept, and keeps nothing new.
+
+What removes a kept repository:
+- the project deleted;
+- its address changed (the address is part of the key);
+- the owner losing access, unless another session still on the list uses it;
+- a day unused (as `keep.blood` forgets images);
+- the machine removed: a refused token drops everything kept, as the node says it is refused;
+- `mend node uninstall`, which removes it with the rest of the node's state;
+- `mend-node forget-kept`, or `--no-keep` at the node's next start.
+
+A machine that is off at the time drops it at its next hello, before anything is served.
+
+## A full disk, a damaged one, two starts at once
+
+- **A full disk:** keeping is the first thing dropped. Room for the pack and a margin is checked
+  before it's made; `ENOSPC` drops what was written; the sweep drops the least recently used while
+  free space is under the margin. The start goes on unkept.
+- **A damaged one:** before use, its recorded sum and its index must agree with the pack's trailer;
+  the guest's hash must equal the node's, and the workspace's `fsck --connectivity-only` must pass.
+  Any failure drops it, and the start makes a new one and goes on, never failing for it. Each drop
+  is a record.
+- **Two starts at once:** one lock per pair. What is made is renamed into place whole, its sum
+  written last, and a reader opens only final names whose sum is there, so none reads a half-made
+  one. A second start that finds the lock taken doesn't wait: it goes unkept. Dropping takes the
+  same lock; a stream already reading keeps its open file until it closes.
+
+## Later: keeping before the first message
+
+The first session of a repository on a machine still waits the full time. The machine is idle
+while the person types their first message, and the node could fetch then: when a session is
+opened and placed on a machine, before its first message. That needs:
+- a workspace's proxy for the fetch, with the session's person's login: the workspace is made when
+  the session is opened, so its proxy exists then;
+- the forge's answer for that person first, as for any start;
+- for the machine's own disk, nothing more than doing the start's packing early.
+
+Not at the project's adding: no machine is chosen yet, and no session's person. It would use the
+login of the person whose session it is, never the project's owner's for someone else's session.
+Not built yet.
+
+## Not in the first version
+
+- Increments sent to the workspace as a second pack: a moved set means a new pack for that set,
+  made from the kept repository on the node. The transfer from the forge is already only the new
+  objects.
+- Keeping before the first message (above).

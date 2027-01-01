@@ -1,0 +1,17 @@
+namespace store
+
+// What a machine may keep of its sessions' repositories (docs/blood-kept-packs.md): each project
+// and repository address of a session on the machine, live, whose owner is still a member of the
+// project's organization and not disabled. Its list goes to the machine as `ToNode.Kept`, which
+// drops every kept repository the list no longer names.
+
+@derive(sql.Row, Eq, Show)
+pub struct KeptRow {
+    pub project: str
+    pub repo: str
+}
+
+/// What machine `node` may keep, in one order, at most `nodeproto.MAX_KEPT`.
+pub fn kept_for_node(node: str) -> Vec<KeptRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT DISTINCT s.project_id::text AS project, r.url AS repo FROM sessions s JOIN projects q ON q.id = s.project_id AND q.deleted_at IS NULL JOIN repositories r ON r.project_id = s.project_id AND r.position = (SELECT min(x.position) FROM repositories x WHERE x.project_id = s.project_id) JOIN memberships m ON m.organization_id = q.organization_id AND m.person_id = s.owner_id JOIN people p ON p.id = s.owner_id AND p.disabled_at IS NULL WHERE s.node_id = $node AND s.deleted_at IS NULL ORDER BY project, repo LIMIT ${nodeproto.MAX_KEPT}".query_as<KeptRow>()?
+}

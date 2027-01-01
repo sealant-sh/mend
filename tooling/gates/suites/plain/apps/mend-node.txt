@@ -13,10 +13,13 @@ node.a failed preparation tries again further and further apart, at most ten min
 node.a guest that no longer has the process, or has it stopped already, counts as stopped
 node.a hello waits a quarter of a second for each proxy's word, three seconds for all, well inside the server's ten
 node.a host the session's own agent calls by itself is marked as that, only when refused as not listed
+node.a kept repository's key is its address's own, and a list names it by project and address
 node.a new conversation id is a version 4 UUID
 node.a new state directory is for its owner alone
 node.a node keeps what is named, and forgets its own a day after it was last named, never before
 node.a node's own fetch the store did not give is asked for again within the same wait, and the person is told only after a second miss or 5 s
+node.a pack a start made is kept for its set, picked again for that set alone, and dropped when its index does not agree
+node.a pack is kept within the machine's limit and margin, and a kept one goes a day unused
 node.a post the server refused says nothing was done only if no post of it was heard, and 408 and 429 are waits
 node.a project's Brokered secret joins the proxy's one set, never opening a host, and a new value leaves the agent as it is
 node.a project's variables and secrets wake no slot, go with the seat before the turn, and reach a slot that has the session at once
@@ -25,6 +28,7 @@ node.a proxy is given a new version at once, whatever came of the last; only a f
 node.a repository's format is one a workspace takes, and a full disk of this machine is told apart
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
 node.a served workspace of another runtime is told how to keep its work, never to remove it
+node.a set of refs is one text whatever order git lists them in, and another for any moved ref or HEAD
 node.a slot waits only for this start's word on its own image, through a few failed tries
 node.a start's clearing removes the repository and a bundle a node before the pack left, and nothing else of the temp dir
 node.a terminal reads the session's variables from its book and leaves the book where it was
@@ -63,5 +67,6 @@ node.the names git index-pack and sha1sum give are read only when they are names
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
 node.the pack's git looks for no delta for a loose file of 8 MiB or more, reads its tips on its input and writes the pack on its output
 node.the replay agents' scripts, land: included, are bash that parses
+node.what the server's list no longer names, what is a day unused, and everything on forget-kept goes
 node.with every slot taken a session waits in line with its messages, and a failed one goes back
 node.with no turn to run, a changed login opens only a workspace held here; one not held here gets it in its proxy alone

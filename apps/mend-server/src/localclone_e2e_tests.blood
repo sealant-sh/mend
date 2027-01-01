@@ -99,6 +99,21 @@ test "a repository on the node's machine comes in whole, with what came in befor
             check(mut failures, !status.is_empty() && status.lines().all({ l => l.ends_with(" changes.txt") }), "nothing but the stand-in agent's own file is changed in the workspace: '$status'")
             check(mut failures, sh_out("ls -A '${rig_path(r, "state")}/scratch' 2>/dev/null | wc -l") == "0", "nothing of the pack is left in the node's scratch: ${sh_out("ls -la '${rig_path(r, "state")}/scratch' 2>&1")}")
             check(mut failures, in_ws(r, sid, "ls /workspace/repo/.git/objects/pack | sed 's/-[0-9a-f]*\\././' | sort | tr '\\n' ' '") == "pack.idx pack.pack", "one pack and its index, nothing else left in the pack directory: ${in_ws(r, sid, "ls -la /workspace/repo/.git/objects/pack")}")
+            // The pack that start made is kept on the machine for its set of refs
+            // (docs/blood-kept-packs.md): a second session of the project, with the same refs, is
+            // given that pack and its index, neither packed nor indexed again, and is as whole.
+            check(mut failures, wait_said(node_log, "kept the repository of project", 1, 30_000), "the first start's pack is kept on the machine")
+            let pid = json_field(call(port, "GET", "/sessions/$sid", r.key, "")?.body, "project_id")
+            let made = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"${test_agent()}\"}")?
+            let sid2 = json_field(made.body, "id")
+            check(mut failures, made.status == 201 && !sid2.is_empty(), "a second session of the project is made: ${made.status} ${made.body}")
+            let turn2 = prompt(port, r.key, sid2, "start", mut failures)?
+            let seen2 = read_until_settled(port, r.key, sid2, turn2, 600_000)?
+            let (text2, outcome2) = turn_text(seen2.view_of(), turn2)
+            check(mut failures, outcome2 == "completed", "the second session's first turn completed: $outcome2 $text2")
+            check(mut failures, wait_said(node_log, "came in from the pack this machine kept for its refs", 1, 10_000), "the second session's code came in from the pack kept on the machine")
+            check(mut failures, in_ws(r, sid2, "git -C /workspace/repo fsck --no-dangling >/dev/null 2>&1 && echo whole") == "whole", "the second session's repository is whole")
+            check(mut failures, in_ws(r, sid2, "git -C /workspace/repo rev-parse HEAD") == sh_out("git -C '$repo' rev-parse HEAD"), "the second session's repository is at the repository's commit")
             // A shallow clone on the machine: its session says what to do, not git's words.
             let small = rig_path(r, "small")
             std.sys.Fs.make_dir_all(small)?

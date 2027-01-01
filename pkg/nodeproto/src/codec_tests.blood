@@ -61,6 +61,8 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Reports { to: "makers" },
         .Reports { to: "own" },
         .Terminal { session: S, id: "0123456789abcdef", inc: 2, rows: 24, cols: 80, ticket: TermTicket { value: T64 } },
+        .Kept { kept: [] },
+        .Kept { kept: [Kept { project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378", repo: "/srv/src/app" }, Kept { project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378", repo: "https://git.test/acme/app.git" }] },
         .Beat,
     ]
 }
@@ -124,6 +126,13 @@ test "ids, sizes and positions are checked" {
     assert ToNode.Reports { to: "https://k@sentry.example/1" }.problem() == .Some("reports")
     assert ToNode.Reports { to: "" }.problem() == .Some("reports")
     assert ToNode.Reports { to: "own" }.session() == ""
+    assert ToNode.Kept { kept: [Kept { project: "not a uuid", repo: "/srv/src/app" }] }.problem() == .Some("kept")
+    assert ToNode.Kept { kept: [Kept { project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378", repo: "" }] }.problem() == .Some("kept")
+    assert ToNode.Kept { kept: [] }.session() == ""
+    // A turn says its session's project, for what its machine may keep; '' from a server that
+    // says none, and never anything but a project's id.
+    assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378" }.problem().is_none()
+    assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, project: "../x" }.problem() == .Some("project")
     assert Body.Thread { id: "" }.problem() == .Some("thread")
     for bad in ["main", "mend/export/", "mend/export/a..b", "mend/export/A", "mend/export/a/b", "mend/export/x.", "refs/heads/mend/export/a"] {
         assert ToNode.Export { session: S, ask: 1, branch: bad.clone(), inc: 1, wask: 1 }.problem() == .Some("export")

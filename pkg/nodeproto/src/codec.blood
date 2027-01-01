@@ -230,7 +230,13 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
             if ticket.value.len() != 64 || !all_hex(ticket.value) { return .Some("ticket") }
             .None
         },
-        .Run { session, turn, prompt, repo, thread, agent, trace, repo_was, .. } => {
+        .Kept { kept } => {
+            if kept.len() > MAX_KEPT { return .Some("kept") }
+            for k in kept { if !is_uuid(k.project) || k.repo.is_empty() || k.repo.len() > MAX_REPO { return .Some("kept") } }
+            .None
+        },
+        .Run { session, turn, prompt, repo, thread, agent, trace, repo_was, project, .. } => {
+            if !project.is_empty() && !is_uuid(project) { return .Some("project") }
             if repo_was.len() > MAX_REPO_WAS { return .Some("repo") }
             for w in repo_was { if w.is_empty() || w.len() > MAX_REPO || w == repo { return .Some("repo") } }
             if !is_uuid(session) || !is_uuid(turn) { return .Some("id") }
@@ -310,7 +316,7 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
 /// The session a message is about, or `""` for a welcome or a beat.
 pub fn ToNode.session(m: ToNode) -> str {
     match m {
-        .Welcome { .. } | .Beat | .Reports { .. } => "",
+        .Welcome { .. } | .Beat | .Reports { .. } | .Kept { .. } => "",
         .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } | .Network { session, .. } | .Env { session, .. } | .Tools { session, .. } => session.clone(),
         .Terminal { session, .. } => session.clone(),
     }

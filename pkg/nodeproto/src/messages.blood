@@ -12,7 +12,9 @@ namespace nodeproto
 /// (`ToNode.Tools`, `POST /node/tools`), which a node before it would not give the agent. 23: a
 /// terminal (`ToNode.Terminal`, `ToServer.TerminalRefused`, and the terminal's own connection at
 /// `TERMINAL_PATH`), which a node before it would refuse the channel for.
-pub const VERSION: u8 = 23
+/// 21 (its place kept, the number 24): the repositories a node may keep (`ToNode.Kept`,
+/// `Run.project`), where a node before it would keep none (docs/blood-kept-packs.md).
+pub const VERSION: u8 = 24
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -206,7 +208,9 @@ pub enum ToNode {
     /// under, '' for none: the node runs it under that trace, kept or dropped as its flags say.
     /// `repo_was`: the repository's earlier addresses, as they were kept, newest first. A
     /// workspace whose `origin` is one of them follows `repo`; any other `origin` is left alone.
-    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "", repo_was: Vec<str> = [] }
+    /// `project`: the session's project, whose repository `repo` is, for what the node may keep of
+    /// it (`Kept`); '' from a server that says none.
+    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "", repo_was: Vec<str> = [], project: str = "" }
     /// Stop this turn. A node that never had it records it as stopped, so it never runs it.
     Interrupt { session: str, turn: str }
     /// The server has every entry of the session's log up to `upto`.
@@ -272,9 +276,24 @@ pub enum ToNode {
     /// relays the shell's bytes there; or says `TerminalRefused`. A workspace in another
     /// incarnation here is refused.
     Terminal { session: str, id: str, inc: u64, rows: u64, cols: u64, ticket: TermTicket }
+    /// The repositories this node may keep a copy of, whole (docs/blood-kept-packs.md): each
+    /// project and repository address of a session on it whose owner has access. Sent after
+    /// `Welcome` and at each change. The node drops every kept one not on it before it takes
+    /// anything more; a node that heard none keeps and serves nothing kept.
+    Kept { kept: Vec<Kept> }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
+
+/// A project's repository a node may keep (`ToNode.Kept`).
+@derive(bind.Pack, Eq, Show)
+pub struct Kept {
+    pub project: str
+    pub repo: str
+}
+
+/// The most repositories one `Kept` names.
+pub const MAX_KEPT: u64 = 1_024
 
 /// A session's tools token, never shown.
 @derive(bind.Pack, Eq, Show)
