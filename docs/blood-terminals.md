@@ -1,0 +1,208 @@
+# Terminals
+
+A session's owner opens a shell in the session's workspace, from the console or from `mend`. The
+guest already runs processes on a PTY, with a journal, resize and attach (`guestproto.Io.Pty`,
+`selftest.blood`'s "pty"); nothing above the guest uses them yet. This page is the design; the
+pieces at the end build it. The console's words come later, from 4.2a with the `sealant-design`
+skill: what is quoted here is what each state must say, not its wording.
+
+## What a person does and sees
+
+- **Opening one.** The session's page has a terminal beside the conversation. It opens only on a
+  workspace that is running: a shell in the repository (`/workspace/repo`), sized to the window.
+  With none running it says to send a message to start the workspace. Starting a workspace for a
+  terminal alone is a piece of its own, after the console, with its own half page: the ledger's
+  asks, the image, the policy and logins first, and since #2434 a start with no turn brings no
+  code in.
+- **Where it opens, once:** the agent runs as the same user and can read what is typed here, so
+  type no password or token of your own; and what you run is not kept, only the repository's files.
+- **A second one** is a second shell, in its own tab. At most 4 are open for a session at once; a
+  fifth is refused in words.
+- **Closing the tab, coming back.** Closing the page detaches: the shell keeps running for
+  10 minutes with nobody attached, and opening the terminal again within them attaches to it and
+  shows the recent screen (below). After them the node stops it (HUP, then KILL after 5 s).
+- **The workspace stopped or moved** ends every terminal of the session; the tab says why.
+- **The phone:** the same terminal at the phone's width, with a row of the keys a phone lacks
+  (Esc, Tab, Ctrl, arrows); usable for a short command.
+- **`mend shell <session>`** opens one in the terminal `mend` runs in, in raw mode, sized to it and
+  resized when it changes (polled twice a second: `std.sys.Signal` has no SIGWINCH). **Leaving:**
+  `exit` or Ctrl-D ends it; `Ctrl-]` then `q` detaches and leaves it running for the same
+  10 minutes; `mend shell <session> --attach` rejoins the newest detached one. Without a terminal on
+  its standard input it refuses, in words. The shell's bytes reach the person's own terminal, as
+  with ssh: what the workspace prints (the agent's doing, or a repository's) is what their
+  terminal interprets.
+
+## Who may
+
+The session's owner alone: a new action, `OpenTerminal`, of the session's kind, decided by
+`pkg/access`: `Allow` for the owner, `Refused` for everyone else who reads the session, an
+organization's owner included. Nobody watches another person's terminal at first. A key may open
+one, as a key may steer the agent. The audit log keeps that a terminal was opened and closed, by
+whom, for which session, how long, and how many bytes went each way (`terminal.opened`,
+`terminal.closed`); never what was typed or shown.
+
+**The guest's journal does keep what was shown**, on the workspace's own disk, so a late attach can
+replay it: readable by the guest and by root in the workspace, not by the agent's user. The guest
+opens each journal file 0600 (`mg_open_file`, `apps/mend-guest/src/sys.c`) in a directory it makes
+0700 (`mg_make_dir`), both owned by the guest's user, which is root in a container and in a
+microVM; piece 2's test asserts that the agent's user is refused. What the agent can read is what
+is typed and shown as it happens, through the shell itself (below). The journal is bounded by the
+guest's journal limits, taken by no save (the capture reads the repository and `HOME_SAVED`
+only), and removed when the shell's process is forgotten or the guest starts again.
+
+## What a shell can reach
+
+A shell runs as the agent's user (`agent`, the workspace record's user), in its home, with the
+agent's environment: `agent_env`, the project's variables and Direct secrets, and each Brokered
+secret's placeholder. The network policy holds for it as for every process in the workspace. Its
+`TERM` is `xterm-256color`.
+
+**It may do nothing the agent may not, and everything the agent may,** and that cuts both ways.
+The agent can already read the login copy in `.codex/auth.json` (the owner's own), the Direct
+secrets in its environment and everything in the workspace; a shell gives that without the agent
+in between, and reaches no Brokered secret and no host the policy refuses. And the agent, as the
+same user, can read what a person types: change `.bashrc`, trace the shell, put another program in
+place of a command. A person must type no password or token of their own there, and the terminal
+says so where it opens.
+
+## The bytes' way
+
+**Browser to server, in two steps.** The pinned Blood `http` (v0.0.28) answers an upgrade only
+from the reactor: an `Outcome.Upgrade` from a worker is a plain 501. But the checks a terminal
+needs read the database (who the cookie or key is, `OpenTerminal`, whether a workspace runs, how
+many terminals are open). A browser reads nothing of a refused handshake either, only an `error`
+event. So the checks come first, as a request of their own, and the upgrade then needs only
+memory:
+
+1. `POST /sessions/{id}/terminals` with `{ rows, cols, attach? }`, on a worker, with the cookie
+   and ADR 0004's rule or a key. Every check is here, refused in JSON that the console and `mend`
+   both read: 401; 403 for someone who is not the session's owner, or a request from another
+   site; 404; 409 `not_running` or `too_many`; 400. It answers 201
+   `{ terminal, ticket, expires_in: 30 }` and writes `terminal.opened`. The ticket is one use and
+   lasts 30 s. The server keeps only its hash, with the session, the terminal and the hash of the
+   credential that asked.
+2. `GET /sessions/{id}/terminal`, a WebSocket whose `Sec-WebSocket-Protocol` offers
+   `mend.terminal.v1` and `mend.ticket.<ticket>`, so no token is ever in a URL. It is answered on
+   the reactor from memory: the ticket must be unexpired and for this session, and is spent on its
+   first use. The request must carry the same cookie or key the ticket was made for. A cookie
+   needs an `Origin` the server is reached at, always, as a write does: a cross-site page can open
+   a WebSocket with the person's cookie, and ADR 0004 lets any `GET` through. Anything else is
+   403 `ticket`, with no more said. The answer is 101 with `mend.terminal.v1` alone.
+
+**Tickets.**
+
+- A ticket counts as an open terminal from the `POST` on. It counts in the session's 4, and in the
+  node's and the server's caps. A ticket that expires unused is freed, and gets its
+  `terminal.closed` (0 s, 0 bytes, "never connected"), so the audit shows no terminal that never
+  ends.
+- The owner may be removed, or the key revoked, between the `POST` and the 101, and the reactor
+  cannot ask the database. So access is decided again before the first byte, and every second
+  after that (below). This happens in one pass for all terminals, on a worker that is never the
+  thread moving the bytes: the feeder, beside its recheck of the event streams
+  (`recheck_streams`, one read for each credential and each session). It hands each answer back.
+  A slow database never holds up anyone's typing. While the database can't be asked, terminals do
+  what event streams do: an open one goes on, and a new one sends no byte until its first check
+  has answered.
+- The ticket travels in `Sec-WebSocket-Protocol`. No access log, span, error report or refusal
+  holds that header, and it is never echoed back. The server's secrets test checks this with a
+  marker, and `blood-secrets.md` gives the ticket a row.
+- `attach` is checked in the `POST`: it must be a terminal of this session in the workspace's
+  incarnation (below), and the ticket is bound to it.
+- The server keeps tickets in memory, so a server that starts again has none. `mend shell` reads
+  the 403 `ticket`, asks for a new ticket once, and says so only if that fails too. The console
+  can't read a refused handshake, so its rule is about the socket: one that closes before it
+  opened gets one new ticket (with `attach` when it had an id). If that one fails too, the
+  console shows the words of the second `POST`'s answer.
+
+The pinned `http` has the handshake and the frames but no socket: a probe built with the pinned
+toolchain gave `http.websocket_accept_key("dGhlIHNhbXBsZSBub25jZQ==")` as RFC 6455's
+`s3pPLMBiTxaQ9kYGzzhZRbK+xOo=` and decoded a masked binary frame with `http.ws_decode_frame`. So
+the server takes the socket over as it does `/node/channel`, and frames it with those.
+
+**Server to node:** not over the node's one channel. The engine is one thread, and `Entries` go to
+the database on it; a busy terminal there would hold up every turn. The server tells the node on
+its channel (`ToNode.Terminal { id, session, inc, rows, cols, ticket, attach }`, nodeproto 23), and
+the node dials back a connection of its own, `/node/terminal`, with its token and that ticket (one
+use, 30 s). The server pairs it with the WebSocket and copies both ways on the terminal's own
+thread; TCP holds each side back. A node that cannot start it says so
+(`ToServer.TerminalRefused { id, why }`). **A reattach is checked** by the server and the node
+both: the id must be a terminal of this session, in the workspace's incarnation `inc`; any other
+is refused as missing.
+
+**Node to guest:** a guest connection of the node's own for each terminal (the guest takes 64
+clients), so the session's slot and its turns never wait on one. The shell is a guest process named
+`term-<id>`; the node finds its terminals in the guest's own list of processes by that name.
+
+**Limits.** Input: 64 KiB a frame, under the guest's 1 MiB queue. Output: 32 KiB a frame. A viewer
+that falls 1 MiB behind is not given what it missed: the server drops what is queued, resets the
+viewer's emulator (the cut may land inside an escape sequence), sends the last 256 KiB of the
+journal, and jiggles the size by one row so a full-screen program redraws. What was in between is
+said to be skipped. An emulator on our side, keeping the screen to send a true picture, is a pure
+package of some thousands of lines; it waits until this is used. **For the whole:** at most 16
+terminals on a node and 64 on a server (each costs two threads and a connection), refused in words
+past them.
+
+## What ends it
+
+| What | What happens |
+| :--- | :--- |
+| Nobody attached for 10 minutes | the node stops it, from the guest's list of `term-` processes: so it holds with the server and the node both started again |
+| No key typed for 12 hours | stopped, attached or not, and the tab says so |
+| The session stopped, or a final save | every terminal of the session is stopped before the save freezes the workspace |
+| The session moved | its terminals end with the old workspace's agent |
+| The node started again | the shell keeps running (the guest owns it); the viewer reattaches when the node dials again |
+| The server started again | the WebSocket drops; the page reconnects and reattaches by the terminal's id |
+| The owner removed, disabled, or their key revoked | checked each second, as event streams are (`recheck_streams`): closed, and the shell stopped |
+
+**Activity:** only an attached terminal with a key typed in the last hour touches the session's
+`active_at`, so a forgotten `top` does not keep a session from its idle stop.
+
+## Is it saved?
+
+No process is: a restore happens before anything runs, so a shell never survives a move or a
+stop. **Edits made in a terminal are saved as the agent's are, by the workspace's saves**, but they
+enter a checkpoint only at the next turn's end or a landing. The Change tab shows the last
+checkpoint, so a terminal's edits are not there until then, and the terminal says so where it
+opens, with the other two things above. A stop makes a final save, so those
+edits are kept in it and come back with the workspace; the next turn's checkpoint holds them.
+The home keeps only `HOME_SAVED`, so `.bash_history` is not kept.
+
+## A terminal and the agent at once
+
+Both change the same files, and nothing stops them. The turn's checkpoint holds whatever the
+repository has when the turn ends, the person's edits with the agent's, and its diff shows them as
+one change. While a turn runs the terminal says the agent is working in this workspace, and that
+what you change goes into its checkpoint.
+
+## Hostile output
+
+What a shell prints can come from the agent or a repository. In the console the emulator writes
+nothing to the clipboard (OSC 52 off), opens no link without a click that shows its address first,
+and keeps a title a program sets inside its own tab; its renderer writes no HTML and passes
+Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
+
+## The pieces, in order
+
+1. **Access and the API, with the WebSocket** (one PR): `OpenTerminal`, the audit actions, the
+   two routes and their contract (the `POST`'s 201, 401, 403, 404, 409 `too_many` and
+   `not_running`; the upgrade's 101 and 403 `ticket`), the tickets, and the server's upgrade with
+   the credential and `Origin` checks, framed with `http`'s helpers, against a stand-in terminal.
+   Tests: the access table and walk, plain frame and ticket tests, the access suite's refusals (a
+   cross-site Origin, a reader, an organization's owner, no credential; a spent ticket, another
+   session's, another credential's, a missing Origin).
+2. **Node and guest:** nodeproto 23, `/node/terminal`, the node's guest connection, the shell's
+   user, environment (puts back `blood-project-env.md`'s terminal sentence) and size, the relay.
+   Tests: a Docker workspace running `stty size`, `tty`, input echoed, a resize, a second terminal,
+   the policy refusing a host.
+3. **Lifecycle:** detach and reattach with the journal's last 256 KiB, each row of the table, the
+   limits, the audit rows, activity. Tests: each row, the slow viewer, a reattach of another
+   session's id refused.
+4. **`mend shell`:** raw mode, resize, detach and attach, its row in `docs/blood-cli-commands.md`.
+5. **The console** (4.2a): an emulator lazy-loaded outside the first page's budget, with the
+   hostile-output rules, its words and pictures.
+6. **Starting a workspace for a terminal**, with its own half page first.
+
+**Left out at first:** watching or sharing a terminal, a server-side emulator, recording, files
+dragged in or out, a terminal for an organization's owner, and TLS in `mend` itself (it speaks
+plain HTTP to a server behind a proxy, as today). No migration is needed (the audit log holds the
+rows), and no guest protocol change.
