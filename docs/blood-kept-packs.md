@@ -146,8 +146,31 @@ fast:**
   own workspace's proxy, with the login it holds for them or none. One the forge refuses (no login
   of their own, a login removed, a repository made private since) gets nothing of what is kept,
   and their start clones as it did before, failing in the forge's own words.
-- A microVM's proxy has no socket for the node yet (`Runtime.proxy_at` is empty there): its
-  listener is the next small change, and until then its starts clone as before.
+- **A microVM's proxy** listens on a socket of its own for the node's fetch too (`explicit_unix`,
+  `runtime.vm.bridge_socket`), under the same policy as the guest's way in. Its directory is a
+  sibling of the workspace's socket directory, of the same length (its name is the socket name's
+  with its last digit `p`, which no socket name, all hex, has), made 0700 before each start of the
+  proxy (`bridge_dir_ready`: a link or a file there is refused). What keeps it the node's user's
+  alone:
+  - the directory's mode, and the node's user as its owner;
+  - the monitor's jail: it holds the monitor's program, its devices, its disks, its kernel and the
+    directories of its own sockets, and nothing else of the host. The socket directory is one of
+    those, so the bridge's socket is never in it;
+  - a guest has no way to the host's files but its disks.
+
+  The socket goes when its proxy stops (`egress.node.stop`), and its directory with the workspace.
+  One a dead proxy left is replaced by the next proxy at its start. The `vm` suite checks the
+  directory's mode and owner, that the monitor's root holds its own socket and not this one, the
+  proxy's policy on it (a listed host let through, another answered 403), and the bridge on it (the
+  fetch's host let through, another closed, and the bridge ending with its input).
+
+  The `kept-vm` suite (`keptvm_e2e_tests`, a step of CI's `vm` job) runs the starts end to end on
+  real microVMs, against the stand-in forge:
+  - a first start clones, and the background keeps the repository through this socket;
+  - the second start takes the kept pack: the forge is asked for the refs and for no pack, and the
+    guest's repository is at the forge's main, whole by `git fsck`, and clean;
+  - a start whose listing hangs spends its 20 s and then clones;
+  - a repository on the machine's own disk is kept by its first start and taken by the second.
 
 ### A first start costs what it cost before: measured 1 January 2027
 
