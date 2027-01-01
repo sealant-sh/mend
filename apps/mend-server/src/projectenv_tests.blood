@@ -64,8 +64,8 @@ test "a refusal of several changes names each at fault, and a name that is not o
     assert env_label(0, "APP_PORT") == "APP_PORT"
     // What stands before an = may be part of a value: never said back.
     assert env_label(2, "sk_live-madeup=x") == "change 3"
-    let (mixed, words) = env_refusal([store.EnvFault { name: "A", code: "absent", why: "the project has no variable or secret named A" }, store.EnvFault { name: "B", code: "other_lane", why: "B is one of the project's secrets: remove it first to make it a variable" }])
-    assert mixed == "refused" && words == "nothing was changed. the project has no variable or secret named A; B is one of the project's secrets: remove it first to make it a variable"
+    let (mixed, words) = env_refusal([store.EnvFault { name: "A", code: "absent", why: "the project has no variable or secret named A" }, store.EnvFault { name: "B", code: "other_lane", why: store.other_lane_words("B", "secret") }])
+    assert mixed == "refused" && words == "nothing was changed. the project has no variable or secret named A; B is one of the project's secrets, and a secret never moves to the variables: that would show what was hidden"
     let (same, _) = env_refusal([store.EnvFault { name: "A", code: "absent", why: "the project has no variable or secret named A" }])
     assert same == "absent"
 }

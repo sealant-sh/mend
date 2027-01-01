@@ -133,6 +133,13 @@ describe("an import's plan", () => {
     expect(planOf(parsed.entries, { ...held, keeps_secrets: false }, {})[0]?.moves).toBe(false);
   });
 
+  it("keeps a name that is a secret now a secret, though nothing about it looks like one, and refuses it only made a variable", () => {
+    const parsed = parseDotenv("APP_MODE=fast\n");
+    const held = now({ secrets: [{ name: "APP_MODE", delivery: "direct" }] });
+    expect(planOf(parsed.entries, held, {})[0]).toMatchObject({ name: "APP_MODE", lane: "secret", routed: "it is one now", refused: "", moves: false, keeps: false });
+    expect(planOf(parsed.entries, held, { APP_MODE: "variable" })[0]?.refused).toBe("APP_MODE is a secret now: remove it first, or make this a secret too.");
+  });
+
   it("refuses a secret on a server that keeps none", () => {
     const plan = planOf(parseDotenv("GITHUB_TOKEN=x\nPORT=1\n").entries, now({ keeps_secrets: false }), {});
     expect(plan[0]?.refused).toBe("This server keeps no secrets, so it can't be saved as one.");

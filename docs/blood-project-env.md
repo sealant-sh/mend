@@ -315,8 +315,7 @@ their own machine, and the organization's owners' machines. The page says so bes
   refused as before (`other_lane`). A move does not undo who could read the value while it was a
   variable, so where the page offers one it says so: "Its value until now could be read by anyone
   who could see this project. If that matters, change it where it was issued, and save the new one."
-  `mend env set --secret` and `mend env load` do not ask for a move yet: they still say to remove the
-  variable first.
+
 - **An import** is read in the browser by the console's copy of `parse_dotenv` and routed as `mend
   env load` routes (`web/src/lib/env.ts`); both languages' tests read the same cases
   (`pkg/projectenv/testdata/dotenv.json`), so the two can't drift. Each entry the server would
@@ -327,6 +326,27 @@ their own machine, and the organization's owners' machines. The page says so bes
   answered: nothing after it was read, so the file is fixed and chosen again. Nothing is left out
   without the person saying so, the button counts what will be saved, and the rest goes as one
   change.
+
+## As built (the terminal's move)
+
+- **`mend env set NAME --secret`** over a variable is refused before anything is sent, with the
+  command that moves it: `mend env set NAME --secret --move --project id:…`. With `--move` it is one
+  change at the revision read, and the command says who could read the value until now. A
+  variable set over a secret (`NAME=VALUE`) is refused: a secret never moves to the variables.
+- **`mend env load`** reads the project's variables and secrets before it prints its plan, and
+  sends the change at that revision, so a change made meanwhile refuses it (409 `stale`) and
+  nothing the person did not see is moved. A name that is a variable now goes to the secrets only
+  when `--move NAME[,NAME]` names it. When only the routing's guess sent it there, the refusal
+  names both ways out: `--move NAME` makes it a secret, `--variables NAME` keeps it a variable. The
+  printed command that stores the rest picks `--move`, the safer one. `--variables` keeps names
+  variables whatever they look like (the exception under `--all-secret`), and says so beside a
+  value that is a URL with a password in it; a name in both `--secrets` and `--variables` is a
+  usage error. A name that is a secret now stays one when only the guess would send it to the
+  variables ("a secret, as it is now"), as the console's import keeps it; named in `--variables`,
+  it is refused, and the refusal and its command keep it a secret with `--secrets NAME`.
+- **The server's words** for the other lane name the way that works: "give move with the change to
+  move it to the secrets in one change" for a variable, and "a secret never moves to the variables:
+  that would show what was hidden" for a secret.
 
 ## Settled
 

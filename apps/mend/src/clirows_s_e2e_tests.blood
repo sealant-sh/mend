@@ -381,6 +381,25 @@ test "cli rows S: each command that needs only a server, run as built" {
             let env3 = api_get(root, port, ada_key, "/projects/$web_id/env")?
             check(mut failures, !ok(l3) && l3.err.contains("--skip MEND_ORIGIN --rename OPENAI_API_KEY=MYAPP_OPENAI_API_KEY --skip-unread"), "env load refused as it is, with the command that stores the rest: $l3")
             check(mut failures, ok(l4) && l4.out.contains("MEND_ORIGIN  skipped (--skip)") && l4.out.contains("line 3 skipped (--skip-unread)") && env_names(env3, "secrets").contains(",MYAPP_OPENAI_API_KEY,") && env_names(env3, "variables").contains(",ROWS_PORT,") && !env3.contains("MEND_ORIGIN") && !env3.contains("\"OPENAI_API_KEY\"") && !env3.contains("sk-madeup-rows-app"), "env load --skip, --rename and --skip-unread store the rest, whole: $l4 / $env3")
+            // A variable that holds a password: a secret set over it is refused, with the command
+            // that moves it; with --move it is one change, and the command says who could read it.
+            let d1 = as(cli, ada, ["env", "set", "--project", "web", "ROWS_DSN=postgres://app:rows-pw-0000@db/app", "--variable"], "")?
+            let d2 = as(cli, ada, ["env", "set", "--project", "web", "ROWS_DSN", "--secret"], "rows-new-pw-0000\n")?
+            let d3 = as(cli, ada, ["env", "set", "--project", "web", "ROWS_DSN", "--secret", "--move"], "postgres://app:rows-new-pw-0000@db/app\n")?
+            let env4 = api_get(root, port, ada_key, "/projects/$web_id/env")?
+            check(mut failures, ok(d1) && !ok(d2) && d2.err.contains("ROWS_DSN is a variable of project web now") && d2.err.contains("--secret --move --project"), "env set --secret over a variable is refused, with the command that moves it: $d1 / $d2")
+            check(mut failures, ok(d3) && d3.err.contains("moved ROWS_DSN to the secrets") && d3.err.contains("could be read by anyone who could see this project") && env_names(env4, "secrets").contains(",ROWS_DSN,") && !env_names(env4, "variables").contains(",ROWS_DSN,") && !env4.contains("rows-new-pw") && !env4.contains("rows-pw-0000"), "env set --secret --move moves it in one change: $d3 / $env4")
+            // A file whose name is a variable now, sent to the secrets by our guess alone: refused
+            // with both ways out; kept a variable with --variables; moved with --move.
+            std.sys.Fs.write(dotenv, std.bytes.of_str("LOAD_A=postgres://app:rows-load-pw@db/a\n"))?
+            let m1 = as(cli, ada, ["env", "load", "--project", "web", dotenv.clone(), "--yes"], "")?
+            let m2 = as(cli, ada, ["env", "load", "--project", "web", dotenv.clone(), "--variables", "LOAD_A", "--yes"], "")?
+            let env5 = api_get(root, port, ada_key, "/projects/$web_id/env")?
+            let m3 = as(cli, ada, ["env", "load", "--project", "web", dotenv.clone(), "--move", "LOAD_A", "--yes"], "")?
+            let env6 = api_get(root, port, ada_key, "/projects/$web_id/env")?
+            check(mut failures, !ok(m1) && m1.out.contains("--move LOAD_A makes it a secret in this change, or --variables LOAD_A keeps it a variable") && m1.err.contains("--move LOAD_A"), "env load of a variable our guess sends to the secrets names both ways out: $m1")
+            check(mut failures, ok(m2) && m2.out.contains("LOAD_A  a variable (named in --variables); though its value is a URL with a password in it") && env_names(env5, "variables").contains(",LOAD_A,"), "env load --variables keeps it a variable: $m2 / $env5")
+            check(mut failures, ok(m3) && m3.out.contains("moved from the variables (--move)") && m3.err.contains("LOAD_A was a variable") && env_names(env6, "secrets").contains(",LOAD_A,") && !env_names(env6, "variables").contains(",LOAD_A,") && !env6.contains("rows-load-pw"), "env load --move moves it in one change: $m3 / $env6")
             let er = as(cli, ada, ["env", "rm", "--project", "web", "APP_MODE"], "")?
             check(mut failures, ok(er) && !env_names(api_get(root, port, ada_key, "/projects/$web_id/env")?, "variables").contains(",APP_MODE,"), "env rm: $er")
             json_same(cli, ada, ["env", "--project", "web"], "LOAD_A", "env", mut failures)?

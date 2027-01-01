@@ -257,7 +257,8 @@ const faultOf = (now: ProjectEnv | undefined, name: string, value: string, lane:
  */
 export const planOf = (entries: ReadonlyArray<DotenvEntry>, now: ProjectEnv | undefined, lanes: Readonly<Record<string, Lane>>): ReadonlyArray<Planned> =>
   entries.map((e) => {
-    const routed = secretWhy(e.name, e.value);
+    // A secret now that only the guess would send to the variables stays a secret, and nothing is asked.
+    const routed = secretWhy(e.name, e.value) || (heldIn(now, e.name) === "secret" ? "it is one now" : "");
     const lane = lanes[e.name] ?? (routed === "" ? "variable" : "secret");
     const refused = faultOf(now, e.name, e.value, lane);
     const other = renameOf(e.name);
