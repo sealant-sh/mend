@@ -82,6 +82,8 @@ priv fn several_moved(name: str, first: str) -> bool needs { linux.Sys, std.sys.
     let log_b = rig_path(r, "node-b.log")
     let nb: Option<Bg> = .None
     let ran = try {
+        // The person's own login for the agent: no session runs without one.
+        connect_test_login(port, r.key, "codex")?
         let p = several_project(port, r.key, "trio", urls, mut failures)?
         s.sid = session_in(port, r.key, p, mut failures)?
         check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
