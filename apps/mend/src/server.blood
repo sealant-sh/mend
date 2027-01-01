@@ -306,6 +306,10 @@ priv fn wait_up(root: str, port: u64, version: str, base: KeeperState) needs { s
     let want = version.replace("mend-server ", "")
     let server_ok = false
     loop {
+        // A keeper that has gone leaves parts that answer only until they next write to their
+        // log, which it read: waiting on them would run out the time, or end in success over
+        // parts nothing keeps. The start goes round again, with a new keeper.
+        if running_keeper(root) is .None { fail stuck(KEEPER_GONE) }
         // Only this install's own server, alive, counts: another install's may answer on the
         // port it lost the race for.
         let ours = false
@@ -732,10 +736,13 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
             if running_keeper(root) is .None { fail stuck(KEEPER_GONE) }
         }
         let .Err(s) = ok else { break }
-        if s.message == KEEPER_GONE && gone_again < 3 {
-            gone_again += 1
-            note("$KEEPER_GONE; a new one starts, and ends what the old one left.")
-            continue
+        if s.message == KEEPER_GONE {
+            if gone_again < 3 {
+                gone_again += 1
+                note("$KEEPER_GONE; a new one starts, and ends what the old one left.")
+                continue
+            }
+            fail stuck("$KEEPER_GONE, ${gone_again + 1} times: see ${std.path.join(std.path.join(root, "logs"), "keeper.log")}.${undo(root, inst.id, true, pg_started)}")
         }
         let lost = started_keeper && port == 0 && tries < 8 && lost_port(root, inst.server_port)
         if lost {

@@ -469,29 +469,44 @@ test "a keeper that ends while a start looks at it is started again: the start n
             let first = start_site(s)?
             check(mut failures, first.code == 0, "the first start succeeded: $first")
             check_one_set(s, mut failures, "after the first start")?
-            // The next start stops once it has seen the keeper running and started none
+            // Each next start stops once it has seen the keeper running and started none
             // (MEND_TEST_START_PAUSE_FILE); the keeper ends then, as a killed one that had not gone
-            // yet would, and the start goes on.
-            let pause_file = std.path.join(s.dir, "start.pause")
-            let env = s.env.clone()
-            env.push("MEND_TEST_START_PAUSE_FILE=$pause_file")
-            let c = spawn_cli(kit.cli, env, start_args(s), "")?
-            let paused = wait_until(60_000, { => std.sys.Fs.exists(pause_file) ?? false })
-            check(mut failures, paused, "the start saw the keeper running and stopped to let it end")
-            let keepers = keepers_of(s.state)
-            check(mut failures, keepers.len() == 1, "one keeper runs: $keepers")
-            // This install's own keeper, `mend server keep` of its state, checked as it is signalled.
-            let refused = testkill.kill_each(keepers, testkill.Its { programs: [std.path.file_name(kit.cli) ?? "mend"], dir: s.state.clone() }, 9)
-            check(mut failures, refused.is_empty(), "the keeper was ended: $refused")
-            check(mut failures, wait_until(60_000, { => keepers_of(s.state).is_empty() }), "the keeper is gone")
-            // The start stops waiting on its own deadline if the file could not be removed.
-            let _ = try std.sys.Fs.remove(pause_file)
-            let again = finish_cli(move c, 400_000)?
-            check(mut failures, again.code == 0, "the start succeeded: $again")
-            check(mut failures, again.err.contains("the keeper ended as the start finished"), "it said the keeper had gone and started a new one: $again")
-            let before = failures.len()
-            check_one_set(s, mut failures, "after the keeper ended")?
-            if failures.len() > before { std.sys.Stdio.eprintln(diagnose(s)) }
+            // yet would, and the start goes on. In the second round the server and node it left end
+            // too before the start goes on, as they do at their next write to their log.
+            for round in 0u64..2 {
+                let parts_too = round == 1
+                let pause_file = std.path.join(s.dir, "start.pause")
+                let env = s.env.clone()
+                env.push("MEND_TEST_START_PAUSE_FILE=$pause_file")
+                let c = spawn_cli(kit.cli, env, start_args(s), "")?
+                let paused = wait_until(60_000, { => std.sys.Fs.exists(pause_file) ?? false })
+                check(mut failures, paused, "round $round: the start saw the keeper running and stopped to let it end")
+                let keepers = keepers_of(s.state)
+                check(mut failures, keepers.len() == 1, "round $round: one keeper runs: $keepers")
+                // This install's own keeper, `mend server keep` of its state, checked as it is signalled.
+                let refused = testkill.kill_each(keepers, testkill.Its { programs: [std.path.file_name(kit.cli) ?? "mend"], dir: s.state.clone() }, 9)
+                check(mut failures, refused.is_empty(), "round $round: the keeper was ended: $refused")
+                check(mut failures, wait_until(60_000, { => keepers_of(s.state).is_empty() }), "round $round: the keeper is gone")
+                if parts_too {
+                    // The server and node of this install's own state directory, by their programs.
+                    let pids: Vec<u64> = []
+                    for (_, p) in find_parts(s.state) { pids.push(p.pid) }
+                    let ended = testkill.kill_each(pids, testkill.Its { programs: [std.path.file_name(kit.server) ?? "mend-server", std.path.file_name(kit.node) ?? "mend-node"], dir: s.state.clone() }, 9)
+                    check(mut failures, ended.is_empty(), "round $round: the server and node it left were ended: $ended")
+                    check(mut failures, wait_until(60_000, { => find_parts(s.state).is_empty() }), "round $round: they are gone")
+                }
+                let t0 = now_ns()
+                // The start stops waiting on its own deadline if the file could not be removed.
+                let _ = try std.sys.Fs.remove(pause_file)
+                let again = finish_cli(move c, 400_000)?
+                let took = (now_ns() - t0) / 1_000_000
+                check(mut failures, again.code == 0, "round $round: the start succeeded: $again")
+                check(mut failures, again.err.contains("the keeper ended as the start finished"), "round $round: it said the keeper had gone and started a new one: $again")
+                check(mut failures, took < UP_WAIT_MS / 2, "round $round: it went on at once, not after waiting out the server: $took ms")
+                let before = failures.len()
+                check_one_set(s, mut failures, "round $round: after the keeper ended")?
+                if failures.len() > before { std.sys.Stdio.eprintln(diagnose(s)) }
+            }
             let stopped = mend_run(s, ["server", "stop"], 180_000)?
             check(mut failures, stopped.code == 0, "stop: $stopped")
         }
