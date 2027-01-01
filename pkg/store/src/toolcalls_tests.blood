@@ -68,10 +68,13 @@ test "an agent's call of land starts one landing, asks once, takes only yes or n
                 publish_acted(sid, rid)?
                 assert (publish_request_of(l.id)? ?? fail sql.Error.NotFound).state == "delivered"
                 assert sql"SELECT data->>'reason' FROM session_events WHERE session_id = $sid::uuid AND kind = 'landing.ended' AND data->>'state' = 'declined'".scalar<str>()? == "The person declined: nothing was pushed or opened."
-                // The same commit and name, declined in this turn; another commit or name, not.
-                assert declined_in_turn(sid, tid, "mend/x", commit)?
+                // The same work and name, declined in this turn; other work or another name, not.
+                let tree = "t".repeat(40)
+                let _ = sql"UPDATE checkpoints k SET tree_id = $tree FROM worktrees w WHERE w.id = k.worktree_id AND w.session_id = $sid::uuid AND k.n = 3".exec()?
+                assert declined_in_turn(sid, tid, "mend/x", tree)?
                 assert !declined_in_turn(sid, tid, "mend/x", "d".repeat(40))?
-                assert !declined_in_turn(sid, tid, "mend/w", commit)?
+                assert !declined_in_turn(sid, tid, "mend/w", tree)?
+                assert !declined_in_turn(sid, tid, "mend/x", "")?
                 // Answered once.
                 assert finish_tool_call(sid, op, "{\"isError\":true}")?
                 assert !finish_tool_call(sid, op, "{\"isError\":false}")?
@@ -92,6 +95,31 @@ test "an agent's call of land starts one landing, asks once, takes only yes or n
                 let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed', settled_at = now() WHERE id = $tid::uuid".exec()?
                 assert !open_publish_request(sid, tid, l3.id, "publish-${l3.id}", "late", "{}", 3_600)?
                 assert publish_request_of(l3.id)? is .None
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a landing that asks is a live one: the database keeps one of a session at a time" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("one asking") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let .Started(l) = p_start_landing(sid, ada, "mend/x", false, 1_700_000_000, 0)? else { fail sql.Error.Decode }
+                assert landing_step(l.id, "marking", "asking", "", 0, 0, "c".repeat(40), true)?
+                // Even written past the store's own check, a second live one is refused.
+                let by = ada.clone()
+                let second = try sql"INSERT INTO landings (session_id, by_id, branch, when_secs, state) VALUES ($sid::uuid, $by::uuid, 'mend/y', 1, 'marking')".exec()
+                assert second is .Err(_)
             }
         }
         provide { tls.Disabled } { pool.close() }

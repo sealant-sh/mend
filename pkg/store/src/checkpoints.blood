@@ -415,9 +415,12 @@ pub fn start_tool_landing(g: access.Grant, id: str, branch: str, turn: str, when
 }
 
 /// Whether turn `turn` of session `id` already had a landing by its agent's call to `branch` of
-/// `commit` that ended `declined` at the person's own no: the same is never asked twice in a turn.
-pub fn declined_in_turn(id: str, turn: str, branch: str, commit: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"SELECT EXISTS (SELECT 1 FROM landings l JOIN agent_requests r ON r.landing_id = l.id WHERE l.session_id = $id::uuid AND l.turn_id = $turn::uuid AND l.branch = $branch AND l.commit_id = $commit AND l.state = 'declined' AND r.decision = 'decline' AND r.answered_by IS NOT NULL)".scalar<bool>()?
+/// the same work (its checkpoint's tree `tree`) that ended `declined` at the person's own no: the
+/// same is never asked twice in a turn. The tree, not the commit: a call made again lands the same
+/// files as a commit of its own time.
+pub fn declined_in_turn(id: str, turn: str, branch: str, tree: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if tree.is_empty() { return false }
+    sql"SELECT EXISTS (SELECT 1 FROM landings l JOIN agent_requests r ON r.landing_id = l.id JOIN worktrees w ON w.session_id = l.session_id JOIN checkpoints k ON k.worktree_id = w.id AND k.n = l.checkpoint_n WHERE l.session_id = $id::uuid AND l.turn_id = $turn::uuid AND l.branch = $branch AND k.tree_id = $tree AND l.state = 'declined' AND r.decision = 'decline' AND r.answered_by IS NOT NULL)".scalar<bool>()?
 }
 
 pub fn landing(id: str) -> Option<LandingRow> needs { sql.Db } fails { sql.Error } {

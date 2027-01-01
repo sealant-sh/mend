@@ -98,8 +98,10 @@ stream() {
         out="/tmp/fake-codex.land-$$u-$$k"
         : > "$$out"
         { printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fake-codex","version":"1"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"land","arguments":{"name":"'"$$name"'"}}}'
-          while ! grep -q '"id":2' "$$out" 2>/dev/null; do sleep 0.1; done; } | "$$cmd" tools > "$$out" 2>/dev/null
-        grep '"id":2' "$$out" >> "$$HOME/land-results/$$name" ;;
+          # The answer is kept from inside the pipeline: an interrupted turn ends this function, not
+          # the call, whose answer still comes.
+          while ! grep -q '"id":2' "$$out" 2>/dev/null; do sleep 0.1; done
+          grep '"id":2' "$$out" >> "$$HOME/land-results/$$name"; } | "$$cmd" tools > "$$out" 2>/dev/null ;;
     esac
   done
   echo "$$x" >> /workspace/repo/changes.txt

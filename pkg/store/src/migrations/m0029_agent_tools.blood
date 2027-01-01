@@ -9,6 +9,11 @@ namespace store
 pub const M0029_AGENT_TOOLS: str = r#"
 ALTER TABLE landings DROP CONSTRAINT landings_state_check;
 ALTER TABLE landings ADD CONSTRAINT landings_state_check CHECK (state IN ('marking', 'deriving', 'committing', 'asking', 'pushing', 'pushed', 'nothing', 'refused', 'declined', 'failed'));
+-- One live landing of a session at a time, and the lander's look, with `asking` among them.
+DROP INDEX landings_one;
+CREATE UNIQUE INDEX landings_one ON landings (session_id) WHERE state IN ('marking', 'deriving', 'committing', 'asking', 'pushing');
+DROP INDEX landings_open;
+CREATE INDEX landings_open ON landings (asked_at) WHERE state IN ('marking', 'deriving', 'committing', 'asking', 'pushing');
 ALTER TABLE landings ADD COLUMN by_tool boolean NOT NULL DEFAULT false;
 ALTER TABLE landings ADD COLUMN turn_id uuid REFERENCES turns (id);
 ALTER TABLE landings ADD CONSTRAINT landings_tool_turn CHECK (by_tool = (turn_id IS NOT NULL));

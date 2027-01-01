@@ -181,8 +181,8 @@ pub fn step_asking(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: sto
 /// a forge runs named. One the search finds a secret in, or that the person declined before in the
 /// turn, is refused without asking.
 priv fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
-    if store.declined_in_turn(l.session_id, l.turn_id, l.branch, l.commit_id)? { return end_asking(l, "refused", DECLINED_AGAIN)? }
     let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return end_asking(l, "failed", "its checkpoint is gone")? }
+    if store.declined_in_turn(l.session_id, l.turn_id, l.branch, cp.tree_id)? { return end_asking(l, "refused", DECLINED_AGAIN)? }
     let ends = match move ask_ends(c, r, l.checkpoint_n)? {
         .Ok(e) => e,
         .Err(why) => return end_asking(l, "failed", why)?,
