@@ -1593,7 +1593,7 @@
             ]
           },
           "409": {
-            "description": "Conflict: git_login, git_consent, git_without, busy, discarded, operation_reused",
+            "description": "Conflict: git_login, git_consent, git_without, busy, discarded, several, operation_reused",
             "content": {
               "application/json": {
                 "schema": {
@@ -1607,6 +1607,7 @@
               "git_without",
               "busy",
               "discarded",
+              "several",
               "operation_reused"
             ]
           },
