@@ -100,3 +100,48 @@ test "a tail of many small pieces keeps only its window, and stays linear" {
     let out = t.finish()
     assert out.len() == 1_000
 }
+
+test "a line's start is looked for only near the tail's beginning, and a later one does not empty the replay" {
+    // A progress bar: a `\r` at a time, and its only line end near the end.
+    let bar: Vec<u8> = []
+    for _ in 0u64..30_000 { for b in std.bytes.of_str("\r 42%").view_of() { bar.push(b) } }
+    for b in std.bytes.of_str("\ndone").view_of() { bar.push(b) }
+    let t = Tail.new(REPLAY_MAX)
+    t.lost()
+    t.push(bar.view_of())
+    let (_, start) = t.cut_at()
+    // Not after the far line end: from the start, with nearly all of it.
+    assert start == 0
+    // One within the first 8 KiB is taken.
+    let near = Tail.new(REPLAY_MAX)
+    near.lost()
+    near.push(std.bytes.of_str("half a line\r\n").view_of())
+    near.push(bar.view_of())
+    assert near.cut_at().1 == 13
+}
+
+test "a terminal's reset, whole or soft, puts the modes back before the cut" {
+    // `reset` after a crashed vim: nothing of it is said again.
+    let r = Tail.new(1)
+    r.push(std.bytes.of_str("\u{1b}[?1049h\u{1b}[?25l\u{1b}[?2004h\u{1b}=\u{1b}cz").view_of())
+    assert std.text.from_utf8_lossy(r.finish().view_of()) == "z"
+    // A soft reset: the cursor shown, the keys and the keypad back, the screen as it was.
+    let s = Tail.new(1)
+    s.push(std.bytes.of_str("\u{1b}[?1049h\u{1b}[?25l\u{1b}[?1h\u{1b}=\u{1b}[!pz").view_of())
+    assert std.text.from_utf8_lossy(s.finish().view_of()) == "\u{1b}[?1049hz"
+}
+
+@tag("measure")
+test "measured: the replay's scan and cut of a full 8 MiB journal, in 4 KiB records" {
+    provide { std.sys.Host } {
+        let rec: Vec<u8> = []
+        for i in 0u64..4_096 { rec.push(if i % 80 == 79 { '\n' } else { 'x' }) }
+        let t0 = std.sys.Clock.now()
+        let t = Tail.new(REPLAY_MAX)
+        for _ in 0u64..2_048 { t.push(rec.view_of()) }
+        let out = t.finish()
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+        std.sys.Stdio.eprintln("replay: the scan and cut of 8 MiB in 4 KiB records took $ms ms, for a tail of ${out.len()} bytes")
+        assert out.len() <= REPLAY_MAX
+    }
+}

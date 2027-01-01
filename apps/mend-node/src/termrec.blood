@@ -38,9 +38,6 @@ pub struct TermRecord {
     /// Which worker's it is: 1 from its open, one more at each attach. A worker whose generation
     /// is not the record's any more was replaced, and what it writes is not taken.
     pub gen: u64 = 1
-    /// The size its shell's terminal has now, for an attach to know whether it changes.
-    pub rows: u64 = 0
-    pub cols: u64 = 0
 }
 
 /// The wall clock, in ms.
@@ -66,11 +63,9 @@ pub enum TermChange {
     Open { rec: TermRecord }
     /// The viewer of worker `gen` went, and its shell runs on.
     Detach { gen: u64 }
-    /// A viewer attaches again, of `rows` by `cols`: the record is attached, one generation on,
-    /// whoever held it before. Not one being stopped.
-    Attach { rows: u64, cols: u64 }
-    /// Worker `gen` gave its shell's terminal a new size.
-    Resized { gen: u64, rows: u64, cols: u64 }
+    /// A viewer attaches again: the record is attached, one generation on, whoever held it
+    /// before. Not one being stopped.
+    Attach
     /// A key reached it, at `ms` on the wall clock.
     Typed { ms: u64 }
     /// Its shell is being stopped because `why`. The first word given is kept.
@@ -103,18 +98,10 @@ pub fn term_step(cur: Option<TermRecord>, c: TermChange) -> (Option<TermRecord>,
             n.attached = false
             (.Some(n), "")
         },
-        .Attach { rows, cols } => {
+        .Attach => {
             if !n.stop_why.is_empty() { return (.Some(n), "stopping") }
             n.gen += 1
             n.attached = true
-            n.rows = rows
-            n.cols = cols
-            (.Some(n), "")
-        },
-        .Resized { gen, rows, cols } => {
-            if gen != n.gen { return (.Some(n), "") }
-            n.rows = rows
-            n.cols = cols
             (.Some(n), "")
         },
         .Typed { ms } => {

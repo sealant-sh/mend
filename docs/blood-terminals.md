@@ -179,10 +179,15 @@ generation on, and the worker before, which may still take its dead connection f
 nothing more (`termrec_model_tests.blood` models two workers of one terminal). The new worker
 reads the guest's journal from its start to where it ends now and keeps the last 256 KiB, scanning
 what falls before for the private modes in force there (the alternate screen, the cursor, keys,
-bracketed paste, the mouse: `replay.blood`). It cuts the tail at the first line's start, or where
-no escape sequence and no character is cut in two, and sends `Replay`, the modes, the tail and
-`Live`. It then sets the new viewer's size, one row less and back when the size is the same, so a
-full-screen program draws itself again. A viewer that never comes, or a node that refuses or never
+bracketed paste, the mouse, the keypad: `replay.blood`), and for the resets that put them back
+(`ESC c`, and `CSI ! p` for the cursor, the keys and the keypad), as `reset` sends after a crashed
+program. It cuts the tail at the first line's start within its first 8 KiB, or else where no
+escape sequence and no character is cut in two, and sends `Replay`, the modes, the tail and
+`Live`. It then jiggles the shell's size, always: one row less (one more with a single row), and
+100 ms later the viewer's, so a full-screen program sees a change and draws itself again (two
+SIGWINCHes at once may be seen as one, and ncurses and Node draw only on a change). A replaced
+worker stops nothing: it removes the record by its generation first, and stops the shell only if
+that took. A viewer that never comes, or a node that refuses or never
 dials, leaves the terminal detached, not ended; a ticket asked for while the terminal still had
 its viewer, spent once it had detached, opens nothing, and the client's one retry asks the node.
 
@@ -319,9 +324,9 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
      the final save's stop, activity, input held in order, the guest connected before the server
      is dialed.
    - **3b, reattach with replay** (nodeproto 26): the `POST`'s `attach` dials the node again for
-     a running shell; the journal's last 256 KiB, cut at a line's start or outside any sequence
-     and character, with the modes in force before it; `replay`, then `live`, and the size
-     jiggled; a record's generation so the newer attach wins; reattach after the server and after
+     a running shell; the journal's last 256 KiB, cut at a line's start in its first 8 KiB or
+     outside any sequence and character, with the modes in force before it; `replay`, then
+     `live`, and the size jiggled 100 ms apart; a record's generation so the newer attach wins; reattach after the server and after
      the node start again. Left for later: a node terminal's viewer 1 MiB behind is not yet reset
      as the stand-in's is (SLNT-1811).
 
@@ -335,6 +340,12 @@ Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
      that terminal meanwhile. It takes more than 1 MiB of unread paste, so it is rare; a write
      with a deadline, or one sent and not waited for, is the fix.
 4. **`mend shell`:** raw mode, resize, detach and attach, its row in `docs/blood-cli-commands.md`.
+   A replay's old output may hold questions to the terminal (`ESC[6n` where is the cursor,
+   `ESC[c` and `ESC[>c` what are you, `ESC]10;?` and `ESC]11;?` the colours), and the person's own
+   terminal answers them as if typed: a reply a shell then reads as a command line. So input that
+   is such an answer (`ESC[`…`R`, `ESC[?`…`c`, `ESC[>`…`c`, `ESC]`…`BEL`/`ST`) is dropped between
+   `replay` and `live`, and for the answers still on their way, for 200 ms after `live`; anything
+   else typed meanwhile goes as it is. The console does the same (4.2a).
 5. **The console** (4.2a): an emulator lazy-loaded outside the first page's budget, with the
    hostile-output rules, its words and pictures.
 6. **Starting a workspace for a terminal**, with its own half page first.

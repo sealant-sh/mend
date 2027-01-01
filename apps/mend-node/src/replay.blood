@@ -11,6 +11,10 @@ namespace node
 /// The most of a journal's tail a reattach shows.
 pub const REPLAY_MAX: u64 = 262_144
 
+/// How far into the tail a line's start is looked for: a full-screen program, or a `\r` progress
+/// bar, may have its only line end near the end, and a cut there would show almost nothing.
+pub const REPLAY_LINE_WITHIN: u64 = 8_192
+
 /// The DEC private modes a replay restores, in the order they are said: the screen first, then
 /// what keys and the mouse send. 25 (the cursor shown) is on by default; every other is off.
 pub const REPLAY_MODES: [u64; 12] = [1049, 1047, 47, 25, 1, 66, 2004, 1000, 1002, 1003, 1006, 1015]
@@ -32,6 +36,22 @@ pub struct Scan {
 }
 
 pub fn Scan.new() -> Scan { Scan {} }
+
+/// Every mode as a terminal starts.
+priv fn Scan.defaults(mut s: Scan) {
+    for k in 0..REPLAY_MODES.len() { s.modes[k] = REPLAY_MODES[k] == 25 }
+    s.keypad = false
+}
+
+/// What a soft reset sets back: the cursor shown, normal cursor keys, the numeric keypad.
+priv fn Scan.soft_reset(mut s: Scan) {
+    for k in 0..REPLAY_MODES.len() {
+        let m = REPLAY_MODES[k]
+        if m == 25 { s.modes[k] = true }
+        if m == 1 || m == 66 { s.modes[k] = false }
+    }
+    s.keypad = false
+}
 
 /// Whether the stream stands outside every escape sequence.
 pub fn Scan.ground(s: Scan) -> bool { s.state == .Ground }
@@ -76,6 +96,8 @@ pub fn Scan.take(mut s: Scan, b: u8) {
             else {
                 if b == '=' { s.keypad = true }
                 if b == '>' { s.keypad = false }
+                // RIS, the terminal's whole reset, as `reset` sends after a program crashed.
+                if b == 'c' { s.defaults() }
                 s.state = .Ground
             }
         },
@@ -85,6 +107,8 @@ pub fn Scan.take(mut s: Scan, b: u8) {
                 s.state = .Esc
             } else if b >= 0x40 && b <= 0x7e {
                 if s.private && (b == 'h' || b == 'l') { s.set_modes(b == 'h') }
+                // DECSTR, `CSI ! p`: the cursor shown, the keys and the keypad as they start.
+                if !s.private && b == 'p' && s.params.len() == 1 && s.params[0] == '!' { s.soft_reset() }
                 s.state = .Ground
             } else {
                 if s.first && b == '?' { s.private = true }
@@ -154,8 +178,9 @@ pub fn Tail.push(mut t: Tail, data: [u8]) {
 }
 
 /// Where in `window` a terminal can start reading, given the scan of what came before it: just
-/// after the first line's end that stands outside every escape sequence; else the first place
-/// outside every escape sequence and every character; else nowhere (its length).
+/// after the first line's end, within its first `REPLAY_LINE_WITHIN` bytes, that stands outside
+/// every escape sequence; else the first place outside every escape sequence and every
+/// character; else nowhere (its length).
 pub fn replay_start(before: Scan, window: [u8]) -> u64 {
     let s = before.clone()
     let first_safe: Option<u64> = .None
@@ -164,7 +189,7 @@ pub fn replay_start(before: Scan, window: [u8]) -> u64 {
         if s.ground() && !continuation(b) && first_safe is .None { first_safe = .Some(i) }
         let was_ground = s.ground()
         s.take(b)
-        if was_ground && b == '\n' && s.ground() {
+        if was_ground && b == '\n' && s.ground() && i < REPLAY_LINE_WITHIN {
             let next = i + 1
             if next == window.len() || !continuation(window[next]) { return next }
         }
