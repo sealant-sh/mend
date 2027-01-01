@@ -297,9 +297,12 @@ pub shareable service Runtime {
     fn proxy_at(id: str) -> ProxyAt
 }
 
-/// A workspace's proxy, for the node's own fetch (`Runtime.proxy_at`).
+/// A workspace's proxy, for the node's own fetch (`Runtime.proxy_at`): its socket, the CA of the
+/// certificates it answers with for a host it holds a login for, and the roots it checks a host's
+/// own certificate against, which a connection it passes through comes back with.
 @derive(Eq, Show)
 pub struct ProxyAt {
     pub socket: str = ""
     pub ca: str = ""
+    pub roots: str = ""
 }

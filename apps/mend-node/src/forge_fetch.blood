@@ -343,13 +343,22 @@ pub fn forge_ready(keep: KeepAt, at: runtime.ProxyAt, repo: str, f: Fetching) ->
         let had = std.sys.Fs.read_text(keep.tokens) ?? ""
         let _ = linux.write_private(keep.tokens, std.bytes.of_str("$had${token.expose()}\n").view_of())
     }
+    // What the node's git trusts: the workspace's CA, which the proxy answers with for a host it
+    // holds a login for, and the roots the proxy checks a host's own certificate against, which a
+    // connection it passes through (no login, a public repository) comes back with. One file, made
+    // for this fetch, the node's user's alone.
+    let cas = std.path.join(home, "ca-${random_hex(8) ?? "x"}.pem")
+    let ca_text = std.sys.Fs.read_text(at.ca) ?? ""
+    let roots_text = if at.roots.is_empty() { "" } else { std.sys.Fs.read_text(at.roots) ?? "" }
+    if ca_text.is_empty() || linux.write_private(cas, std.bytes.of_str("$ca_text\n$roots_text").view_of()) < 0 { return .Not }
     let started = bridge_start(keep.guest, at.socket, host, port, limit, token)
     match move started {
         .Ok((b, bport)) => {
             if f.watch is .Some(w) { fetch_record_put(root, FetchRecord { bridge: b.pid().to_u64(), bare: kept_repo(root, project, repo), socket: at.socket.clone() }) }
-            let env = forge_env(std.Redacted.new("http://mend:${token.expose()}@127.0.0.1:$bport"), at.ca, home, keep.path)
+            let env = forge_env(std.Redacted.new("http://mend:${token.expose()}@127.0.0.1:$bport"), cas, home, keep.path)
             let got = forge_fetched(keep, repo, env, token, f)
             let (code, said) = bridge_stop(move b)
+            let _ = try std.sys.Fs.remove(cas) // discard: a file of the node's own, 0600, in its own home; the next fetch makes its own
             if f.watch.is_some() { fetch_record_clear(root) }
             if code == .Some(3) {
                 kept_drop(root, project, kept_key(repo), "kept.too_big", "its fetch passed the ${limit / 1_048_576} MiB this machine keeps")
@@ -364,6 +373,7 @@ pub fn forge_ready(keep: KeepAt, at: runtime.ProxyAt, repo: str, f: Fetching) ->
             got
         },
         .Err(why) => {
+            let _ = try std.sys.Fs.remove(cas) // discard: as above
             std.Log.log(.Warn, "node.keep", "the repository of project $project is not kept: $why", [.Str(telemetry.STATE, "kept.unbridged")])
             .Not
         },
