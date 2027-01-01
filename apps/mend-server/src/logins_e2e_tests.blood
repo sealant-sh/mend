@@ -262,7 +262,7 @@ test "a refresh whose login is removed while it runs leaves nothing on disk, and
         let log = rig_path(r, "server.log")
         let hold = rig_path(r, "held")
         let srv = refreshing_server(r, port, log, 0, provider, data, ["MEND_SERVER_TEST_REFRESH_HOLD=after:$hold"])?
-        let refresh = rig_path(r, "refresh")
+        let refresh = rig_path(r, "refresh-logins.key")
         let ran = try {
             let login = made_up_codex_login(objstore.unix_now() + 7_200, "rt-made-up-1")
             let c = call(port, "POST", "/logins", r.key, "{\"agent\":\"codex\",\"kind\":\"subscription\",\"secret\":${std.json.encode(login)}}")?

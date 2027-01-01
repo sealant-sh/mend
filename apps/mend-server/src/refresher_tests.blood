@@ -1,0 +1,14 @@
+namespace mend.server
+
+// Where the refresher works: a directory of each server's own, named after its key file.
+
+test "two servers whose key files lie in one directory refresh in directories of their own" {
+    let a = refresh_dir("/etc/mend/prod.key")
+    let b = refresh_dir("/etc/mend/staging.key")
+    assert a == "/etc/mend/refresh-prod.key" && b == "/etc/mend/refresh-staging.key"
+    assert a != b
+    // Neither is the directory every server shared before, which each now takes only its own from.
+    assert a != "/etc/mend/refresh" && b != "/etc/mend/refresh"
+    // A key file named alone, in the directory the server runs in.
+    assert refresh_dir("master.key") == "refresh-master.key" || refresh_dir("master.key") == "./refresh-master.key"
+}

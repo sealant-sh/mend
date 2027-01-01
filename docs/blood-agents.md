@@ -259,7 +259,9 @@ allow; until then the copy stays, and no real login was used to try it.
 
 Only the server refreshes, and only Codex subscriptions (setup tokens and keys never refresh). It
 runs Codex itself, as ADR 0008 decided: `codex app-server` with `CODEX_HOME` a directory of the
-server's (`<key file's directory>/refresh/<login id>`, 0700), asked `account/read { refreshToken:
+server's (`<key file's directory>/refresh-<key file's name>/<login id>`, 0700, named after the key
+file so two servers whose keys lie in one directory never sweep each other's refreshes; one
+from before, in the shared `refresh`, is taken back only for a login this server keeps), asked `account/read { refreshToken:
 true }`. One refresh of a login at a time: a claim on its row (`refresh_holder`, five minutes).
 
 A refresh spends the refresh token, so a refresh made and not kept is a lost login. The directory

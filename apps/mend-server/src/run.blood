@@ -407,7 +407,8 @@ pub fn serve(o: Options, q: telemetry.export.Queue) -> u8 needs { std.Log, std.s
     if o.replay_agents { std.Log.log(.Warn, "server", "the node runs replay agents, which are not real agents: sessions run without a login, and nothing reaches a provider") }
     let refresher = Refresher {
         program: words_or(std.sys.Env.var("MEND_SERVER_CODEX") ?? "", ["codex", "app-server"]),
-        dir: std.path.join(std.path.parent(o.store_key_file) ?? ".", "refresh"),
+        dir: refresh_dir(o.store_key_file),
+        legacy: std.path.join(std.path.parent(o.store_key_file) ?? ".", "refresh"),
         env: refresher_env(),
         holder: "mend-server pid ${std.sys.Process.pid()}",
         tick_ms: std.num.parse_u64(std.sys.Env.var("MEND_SERVER_TEST_REFRESH_TICK_MS") ?? "") ?? REFRESH_TICK_MS,
