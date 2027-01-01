@@ -40,11 +40,12 @@ priv fn bash_ok(script: str) -> bool needs { std.sys.Process } {
 }
 
 priv fn guest_bin() -> Option<str> needs { std.sys.Env } {
+    if !testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty() { return .None }
     let b = std.sys.Env.var("MEND_GUEST_BIN") ?? ""
     if b.is_empty() { .None } else { .Some(b) }
 }
 
-priv const SKIP_BIN: str = "needs MEND_GUEST_BIN, a built mend-guest"
+priv const SKIP_BIN: str = "needs MEND_GUEST_BIN, a built mend-guest, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)"
 
 priv fn rig(bin: str, name: str) -> Rig needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let dir = bash("mktemp -d \"$${TMPDIR:-/tmp}/mend-guest-$name.XXXXXX\"")?.trim()

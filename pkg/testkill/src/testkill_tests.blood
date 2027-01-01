@@ -3,6 +3,26 @@ namespace testkill
 // The refusals read only: they signal nothing. The kills signal only `sleep`s this test started
 // and holds as its children.
 
+test "a run may start and signal processes only when MEND_TEST_MAY_KILL is 1, and says why not in words" {
+    assert may_not("1") == ""
+    for v in ["", "0", "yes", "true", " 1", "1 "] {
+        let why = may_not(v)
+        assert why.contains("MEND_TEST_MAY_KILL is not 1") && why.contains("gates.py run SUITE") && why.contains("bare `blood test`")
+    }
+}
+
+test "without the switch every refusal says so first, before it looks at the process" {
+    provide { std.sys.Host } {
+        let barred = may_not("")
+        let me = std.sys.Process.pid().to_u64()
+        let its = Its { programs: ["sleep"], started: 1 }
+        // With the switch, each of these is refused for what it is; without it, for the switch alone.
+        assert refusal_in("", 1, its).contains("never a test's") && refusal_in("", me, its).contains("this test itself")
+        assert refusal_in(barred, 1, its) == barred && refusal_in(barred, me, its) == barred
+        assert refusal_in(barred, me + 1, its) == barred && barred.contains("MEND_TEST_MAY_KILL is not 1")
+    }
+}
+
 test "a directory a test may name is its own: never empty, relative, a home or a scratch root" {
     for bad in ["", "tmp/x", "/", "/tmp", "/tmp/", "/var/tmp", "/home", "/home/someone", "/home/someone/work", "/run/user/1000", "/tmp/../etc"] {
         assert !dir_refusal(bad).is_empty()
@@ -14,6 +34,11 @@ test "a directory a test may name is its own: never empty, relative, a home or a
 
 test "pid 0, pid 1, the test itself, its process group, and a process named for nothing are refused" {
     provide { std.sys.Host } {
+        let barred = may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let sleep: Vec<str> = ["/bin/sleep"]
         let me = std.sys.Process.pid().to_u64()
         assert refusal(0, Its { programs: sleep.clone(), started: 1 }).contains("never a test's")
@@ -67,6 +92,11 @@ priv fn ended(move c: std.sys.IoChild) -> bool needs { std.sys.Process } {
 
 test "a process is signalled only when it is the program named, in the test's directory, or the one that started then; never one called systemd" {
     provide { std.sys.Host, linux.Sys } {
+        let barred = may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let d = std.r#test.TempDir.with_prefix("testkill")?
         defer std.r#test.TempDir.close(move d)?
         let dir = d.path()

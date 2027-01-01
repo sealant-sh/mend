@@ -27,6 +27,11 @@ priv fn ex_standin() -> str needs { std.sys.Fs } {
 @timeout(ms: 180_000)
 test "mend-node serve sends its records to a collector over TLS, and what may not leave stays here" {
     provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let bin = std.sys.Env.var("MEND_NODE_TEST_BIN") ?? ""
         // A missing node fails the test: a skip would prove nothing.
         assert !bin.is_empty()

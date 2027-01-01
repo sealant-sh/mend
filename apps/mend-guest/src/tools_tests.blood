@@ -36,6 +36,7 @@ priv fn tsh_ok(script: str) -> bool needs { std.sys.Process } {
 }
 
 priv fn tools_bin() -> Option<str> needs { std.sys.Env } {
+    if !testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty() { return .None }
     let b = std.sys.Env.var("MEND_GUEST_BIN") ?? ""
     if b.is_empty() { .None } else { .Some(b) }
 }
@@ -223,7 +224,7 @@ priv fn answered_one_line(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, S
 test "a tool call waits in the guest until the node answers it, and the answer reaches the agent as one line" {
     provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = tools_bin() else {
-            std.test.skip("needs MEND_GUEST_BIN, a built mend-guest")
+            std.test.skip("needs MEND_GUEST_BIN, a built mend-guest, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)")
             return
         }
         let r = trig(bin)?
@@ -272,7 +273,7 @@ priv fn given_up(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, Sys } fail
 test "a call the agent cancels, or whose agent ends, is held no more, and its late answer changes nothing" {
     provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = tools_bin() else {
-            std.test.skip("needs MEND_GUEST_BIN, a built mend-guest")
+            std.test.skip("needs MEND_GUEST_BIN, a built mend-guest, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)")
             return
         }
         let r = trig(bin)?
@@ -307,7 +308,7 @@ priv fn within_bounds(r: TRig, mut bad: Vec<str>) needs { std.sys.Process, Sys }
 test "the tools socket takes only a call within bounds, and is anyone's in the workspace to connect to" {
     provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = tools_bin() else {
-            std.test.skip("needs MEND_GUEST_BIN, a built mend-guest")
+            std.test.skip("needs MEND_GUEST_BIN, a built mend-guest, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)")
             return
         }
         let r = trig(bin)?

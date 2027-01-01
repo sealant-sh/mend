@@ -160,6 +160,11 @@ test "unreadable is never a deletion: an automatic capture carries the last cont
 @timeout(ms: 120_000)
 test "a file written all the time it is read is shipped torn, read again next time, and restores" {
     provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let d = scratch("torn")?
         let root = "$d/src"
         let _ = sh("mkdir -p '$root' && head -c 2000000 /dev/urandom > '$root/busy' && printf calm > '$root/calm'")?

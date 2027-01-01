@@ -20,6 +20,11 @@ priv fn check_all(failures: Vec<str>) -> bool needs { std.sys.Stdio } {
 
 /// The database URL and both binaries, or `None` after saying on stderr that `name` was skipped.
 priv fn needs_binaries(name: str) -> Option<(str, str, str)> needs { std.sys.Env, std.sys.Stdio } {
+    let barred = testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "")
+    if !barred.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" starts the server and the CLI and stops them; $barred")
+        return .None
+    }
     let .Some(url) = store.test_database_url(name) else { return .None }
     let server = std.sys.Env.var(SERVER_BIN_ENV) ?? ""
     let cli = std.sys.Env.var(CLI_BIN_ENV) ?? ""
@@ -32,7 +37,7 @@ priv fn needs_binaries(name: str) -> Option<(str, str, str)> needs { std.sys.Env
 
 /// Whether a skip came from a variable that is not set, the only reason one may skip.
 priv fn binaries_unset() -> bool needs { std.sys.Env } {
-    store.database_unset() || (std.sys.Env.var(SERVER_BIN_ENV) ?? "").is_empty() || (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
+    !testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty() || store.database_unset() || (std.sys.Env.var(SERVER_BIN_ENV) ?? "").is_empty() || (std.sys.Env.var(CLI_BIN_ENV) ?? "").is_empty()
 }
 
 priv fn url_with_database(url: str, name: str) -> str {
@@ -74,6 +79,8 @@ priv fn start_server(bin: str, url: str, port: u16, extra: Vec<str>) -> Srv need
 
 /// `start_server`, with the whole environment `env` (`NAME=value`) when it is not empty.
 priv fn start_server_env(bin: str, url: str, port: u16, extra: Vec<str>, env: Vec<str>) -> Srv needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let barred = testkill.may_not_here()
+    if !barred.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: barred } }
     let deadline = now_ns() + 60_000_000_000
     loop {
         let cmd = std.sys.command(bin)

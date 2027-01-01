@@ -156,6 +156,11 @@ priv fn can_connect(port: u16) -> bool needs { std.sys.Net } {
 @tag("tls")
 test "over TLS: a store that speaks only TLS 1.1 is refused, saying so" {
     provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let tmp = std.r#test.TempDir.with_prefix("mend-tls-")?
         let r: Option<()> = try old_tls(tmp.path())
         tmp.close()?

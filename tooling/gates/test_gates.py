@@ -2,6 +2,7 @@
 # cannot fail proves nothing. Run: python3 -I tooling/gates/test_gates.py
 import collections
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -189,6 +190,39 @@ priv fn bk_keeper(proxy: u64) needs { linux.Sys, std.sys.Fs } {
         self.put("web/e2e/rig.ts", "child.kill('SIGTERM');\n")
         self.put("pkg/testkill/src/testkill.blood", "fn f() { let _ = linux.Sys.pidfd_kill(fd, 9); let s = \"/proc/$p/stat\" }\n")
         gates.kills()
+
+
+class RunEnv(unittest.TestCase):
+    def test_a_suite_run_may_start_and_signal_processes_and_nothing_else_is_given_the_switch(self):
+        env = gates.run_env({"PATH": "/bin", "MEND_TEST_MAY_KILL": "0"})
+        self.assertEqual(env["MEND_TEST_MAY_KILL"], "1")
+        self.assertEqual(env["BLOOD_NO_VERDICT_CACHE"], "1")
+        self.assertEqual(env["PATH"], "/bin")
+        # The switch is the run's alone: making it changes nothing of gates.py's own environment.
+        before = dict(os.environ)
+        gates.run_env()
+        self.assertEqual(dict(os.environ), before)
+
+
+class Starts(Tree):
+    def test_a_test_file_that_starts_a_process_names_where_the_switch_is_checked(self):
+        spawn = 'test "t" {\n    let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?\n}\n'
+        self.put("apps/a/src/a_tests.blood", spawn)
+        self.fails(gates.starts, says=("apps/a/src/a_tests.blood:2", "MEND_TEST_MAY_KILL", "START_OWN"))
+        self.put("apps/a/src/a_tests.blood", 'test "t" {\n    let c = std.sys.command("docker")\n    sh("docker run --rm x")\n}\n')
+        self.fails(gates.starts, says=("apps/a/src/a_tests.blood:3",))
+        # Through a guarded entry, or checked at its start: passes.
+        self.put("apps/a/src/a_tests.blood", 'test "t" {\n    let .Some(k) = needs_node(name) else { return }\n' + spawn.split("\n")[1] + "\n}\n")
+        gates.starts()
+        self.put("apps/a/src/a_tests.blood", 'test "t" {\n    let barred = testkill.may_not_here()\n' + spawn.split("\n")[1] + "\n}\n")
+        gates.starts()
+        # One that holds a child of its own, listed with its reason: passes.
+        self.put("apps/a/src/a_tests.blood", spawn)
+        gates.START_OWN["apps/a/src/a_tests.blood"] = "one child of its own"
+        try:
+            gates.starts()
+        finally:
+            del gates.START_OWN["apps/a/src/a_tests.blood"]
 
 
 class Ports(Tree):

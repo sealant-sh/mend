@@ -8,7 +8,7 @@ namespace node
 //   MEND_NODE_MARROW=... blood test --tag marrow
 //   MEND_NODE_MARROW=... blood test --tag vm
 
-priv const SKIP_MARROW: str = "needs MEND_NODE_MARROW, the microVM kit, MEND_NODE_NET_TEST_IMAGE, unshare, nsenter, nft, openssl and python3"
+priv const SKIP_MARROW: str = "needs MEND_NODE_MARROW, the microVM kit, MEND_NODE_NET_TEST_IMAGE, unshare, nsenter, nft, openssl and python3, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)"
 
 priv fn one_life(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed, Broke } {
     let repo = std.r#test.TempDir.with_prefix("mend-net-repo")?

@@ -138,6 +138,11 @@ priv fn config_to(otel_port: u64, sentry_port: u64, ca: str, timeout_ms: u64) ->
 @timeout(ms: 120_000)
 test "logs, spans, metrics and errors reach a collector and Sentry over TLS, and nothing planted does" {
     provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let root = st_sh("mktemp -d /tmp/mend-telemetry.XXXXXX").stdout.trim()
         assert !root.is_empty()
         let .Some(ca) = st_ca(root) else { assert false; return }
@@ -247,6 +252,11 @@ priv fn round(mode: str, turns: u64, c: Config, o: Standin, s: Standin) -> Round
 @timeout(ms: 300_000)
 test "a dead, refusing, slow, silent or frozen collector and Sentry leave a turn's latency and memory as they were" {
     provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let root = st_sh("mktemp -d /tmp/mend-telemetry.XXXXXX").stdout.trim()
         let .Some(ca) = st_ca(root) else { assert false; return }
         let otelc = open_standin(root, "collector", ca)
@@ -305,6 +315,11 @@ priv fn free_port() -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Random } {
 @timeout(ms: 180_000)
 test "the OpenTelemetry Collector takes every signal over TLS, and the count of what a flood dropped reaches it" {
     provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let bin = std.sys.Env.var("MEND_OTELCOL_BIN") ?? ""
         // A missing collector fails the test: a skip would prove nothing.
         assert !bin.is_empty()
@@ -401,6 +416,11 @@ priv fn q_last(c: Counts) -> str { "${c.failed_requests} failed" }
 @timeout(ms: 60_000)
 test "a failing export makes no new export, and logs nothing" {
     provide { std.sys.Host, ossl.Sys, std.tasks.PoolTasks } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let cfg = Config {
             service: "mend-test",
             version: "0.1.0",

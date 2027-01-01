@@ -114,6 +114,11 @@ test "landings leave the person's repository as git left it: nothing repacks it,
 @timeout(ms: 300_000)
 test "a push to a URL is refused in words without a login, and goes fast-forward only to a git server of its own with one" {
     provide { std.sys.Host } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let d = scratch("pushurl")?
         let g = git_of_env()
         let _ = sh("mkdir -p '$d/srv' && git init -q --bare '$d/srv/p.git' && git -C '$d/srv/p.git' config receive.denyNonFastForwards true && git -C '$d/srv/p.git' config daemon.receivepack true")?

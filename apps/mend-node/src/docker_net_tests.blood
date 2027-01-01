@@ -8,7 +8,7 @@ namespace node
 // `unshare`, `nsenter`, `openssl` and python3 besides the Docker kit. Without them each test is
 // reported as skipped, and CI fails on a skip.
 
-priv const SKIP_DOCKER_NET: str = "needs docker, MEND_NODE_TEST_BIN, MEND_GUEST, MEND_NODE_NET_TEST_IMAGE, unshare, nsenter, openssl and python3"
+priv const SKIP_DOCKER_NET: str = "needs docker, MEND_NODE_TEST_BIN, MEND_GUEST, MEND_NODE_NET_TEST_IMAGE, unshare, nsenter, openssl and python3, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)"
 
 priv fn d_ws(r: Net, id: str) -> str { "${r.state}/docker/workspaces/$id" }
 

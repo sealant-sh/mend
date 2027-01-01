@@ -145,6 +145,11 @@ priv fn close_rig(r: Rig) needs { linux.Sys, std.sys.Fs, std.sys.Process, std.sy
 }
 
 priv fn needs_bin(name: str) -> Option<str> needs { std.sys.Env, std.sys.Stdio } {
+    let barred = testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "")
+    if !barred.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" starts a proxy and stops it; $barred")
+        return .None
+    }
     let bin = std.sys.Env.var(BIN_ENV) ?? ""
     if bin.is_empty() {
         std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built mend-egress; set $BIN_ENV to it")

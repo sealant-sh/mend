@@ -177,9 +177,13 @@ test "a terminal in a Docker workspace is a shell on its own PTY in the reposito
         if node is .Ok(n) { kill_bg(n) }
         // A node that started again holds no project variables until the server says them: a
         // terminal opened before any turn has them all the same.
+        let connected_before = count_said(server_log, ") connected")
         let node2 = try bg_node_with(r, port, rig_path(r, "node2.log"), [], [])
         let again = try {
             let sid = sid_of_first(port, r.key)?
+            // Asked only once the node is back and the server holds its connection: a terminal
+            // asked a moment before, while the server still held the old node's, is refused.
+            check(mut failures, wait_said(rig_path(r, "node2.log"), "connected to", 1, 120_000) && wait_said(server_log, ") connected", connected_before + 1, 120_000), "the node started again is connected, and the server has it")
             let deadline = now_ns() + 120_000_000_000
             let opened = call(port, "POST", "/sessions/$sid/terminals", r.key, r#"{"rows":24,"cols":80}"#)?
             while now_ns() < deadline && opened.status != 201 {

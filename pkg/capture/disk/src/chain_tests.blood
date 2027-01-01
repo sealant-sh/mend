@@ -260,6 +260,11 @@ test "a directory that can be listed and not entered keeps its content in the ne
 @timeout(ms: 120_000)
 test "a final save refuses a file that changes each time it is read, and names it" {
     provide { std.sys.Host, Sys, czstd.Sys, std.tasks.PoolTasks } {
+        let barred = testkill.may_not_here()
+        if !barred.is_empty() {
+            std.test.skip(barred)
+            return
+        }
         let d = scratch("changing")?
         let root = "$d/src"
         let _ = sh("mkdir -p '$root' && head -c 100000000 /dev/zero > '$root/grows' && printf x > '$root/still'")?

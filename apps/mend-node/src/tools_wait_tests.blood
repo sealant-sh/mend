@@ -58,8 +58,8 @@ priv fn sh_command(script: str) -> std.sys.Command {
 test "Claude Code waits for Mend's tool as long as the node says, past a shorter MCP_TOOL_TIMEOUT, and cuts it without" {
     provide { std.sys.Host } {
         let image = std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? ""
-        if image.is_empty() || wait_dir().is_empty() {
-            std.test.skip("needs docker and MEND_NODE_TEST_IMAGE, the workspace image with the pinned Claude Code")
+        if image.is_empty() || wait_dir().is_empty() || !testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty() {
+            std.test.skip("needs docker and MEND_NODE_TEST_IMAGE, the workspace image with the pinned Claude Code, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)")
             return
         }
         // The node's own words, with a stand-in in Mend's server's place.

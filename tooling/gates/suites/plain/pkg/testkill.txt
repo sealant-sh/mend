@@ -3,4 +3,6 @@
 testkill.a directory a test may name is its own: never empty, relative, a home or a scratch root
 testkill.a held child is signalled only while it runs: one that ended and was reaped is left alone
 testkill.a process is signalled only when it is the program named, in the test's directory, or the one that started then; never one called systemd
+testkill.a run may start and signal processes only when MEND_TEST_MAY_KILL is 1, and says why not in words
 testkill.pid 0, pid 1, the test itself, its process group, and a process named for nothing are refused
+testkill.without the switch every refusal says so first, before it looks at the process

@@ -498,6 +498,51 @@ must stay (inside a container or a microVM, whose pids are its own; a script's o
     say(f"kills: every signal in tests is through testkill, to a held child, or says why; {marked} with `{KILL}`.")
 
 
+# --- starts ----------------------------------------------------------------------------------
+
+# A test file that starts a process or a container itself names where the switch is checked
+# (`pkg/testkill`, MEND_TEST_MAY_KILL): `may_not`, or an entry or starter that checks it.
+START = re.compile(r"spawn_io\(|\.abort\(\)|\bdocker run\b|docker\}' run|\"run\", \"-d\"")
+START_GUARDS = ("may_not", "needs_server(", "needs_node(", "needs_lab(", "needs_site(", "needs_binaries(", "needs_node_kit(",
+                "needs_cli(", "needs_bin(", "docker_kit(", "kit(", "net_kit(", "net_kit_of(", "guest_bin(", "tools_bin(", "tools()", "saving(", "start_bg(",
+                "start_server(", "start_server_env(")
+# Test files that hold one child of their own and end it by its handle: no server, node or
+# container, and nothing that outlives the test. They need no switch.
+START_OWN = {
+    "apps/mend-node/src/signals_tests.blood": "one child of its own, each signal sent by its handle",
+    "pkg/objstore/src/hostile_tests.blood": "aborts a task of its own, not a process",
+    "pkg/runtime/docker/src/dial_tests.blood": "one child of its own, a stand-in for the socket, ended by its handle",
+    "pkg/runtime/src/channel_tests.blood": "one child of its own, a pipe's other end, ended by its handle",
+}
+
+
+def starts():
+    """A test file that starts a process or a container names where the switch is checked."""
+    found = []
+    for rel in kill_files():
+        if not rel.endswith("_tests.blood") or rel in START_OWN:
+            continue
+        text = "\n".join(source_lines(rel))
+        if START.search(text) and not any(g in text for g in START_GUARDS):
+            line = next(i for i, t in enumerate(source_lines(rel), 1) if START.search(t))
+            found.append(f"  {rel}:{line}: starts a process with no switch checked\n      {norm(source_lines(rel)[line - 1])}")
+    if found:
+        raise Gate(f"starts: {len(found)} test files start processes a bare `blood test` would run:\n" + "\n".join(found) + """
+
+A test that starts a server, a node, a container or any process that may outlive it runs only
+when its run has MEND_TEST_MAY_KILL=1 (CI sets it; `gates.py run SUITE` sets it for that suite).
+Start it through a rig or kit that checks it (`needs_server`, `needs_node`, `docker_kit`,
+`start_bg`, ...), or check it at the test's start:
+    let barred = testkill.may_not_here()
+    if !barred.is_empty() {
+        std.test.skip(barred)
+        return
+    }
+A test that holds one child of its own and ends it by its handle goes on START_OWN in
+tooling/gates/gates.py, with the reason.""")
+    say(f"starts: every test file that starts a process checks the switch, or holds one child of its own ({len(START_OWN)}).")
+
+
 # --- ports -----------------------------------------------------------------------------------
 
 PORT = "port:"
@@ -856,6 +901,17 @@ def capped(want, test_timeout):
     return args
 
 
+# The switch that lets a test run start and signal processes (`pkg/testkill`, `MAY_KILL`). `run`
+# sets it for the suite it is named; a bare `blood test` never has it, so a slip that runs the whole
+# workspace starts and signals nothing, and each test that would is skipped, saying why.
+MAY_KILL = "MEND_TEST_MAY_KILL"
+
+
+def run_env(base=None):
+    """The environment `run` gives `blood test`: this one, with no verdict cache and the switch on."""
+    return dict(os.environ if base is None else base, BLOOD_NO_VERDICT_CACHE="1", **{MAY_KILL: "1"})
+
+
 def run(name, label=None, timeout=None, test_timeout=None):
     all_suites = suites()
     if name not in all_suites:
@@ -870,7 +926,7 @@ def run(name, label=None, timeout=None, test_timeout=None):
     json_path = out_dir / f"{label}.json"
     cmd = ["blood", *blood_flags(), "--json", "test", "--show-output", *s["args"]]
     caps = capped(want, test_timeout) if test_timeout else []
-    env = dict(os.environ, BLOOD_NO_VERDICT_CACHE="1")
+    env = run_env()
     say(f"suite {label}: {' '.join(cmd)}" + (f" (and {len(caps) // 2} tests held to {test_timeout} s each)" if caps else ""))
     cmd += caps
     say(f"  {len(want)} tests on its list; their results come at the end, from blood's JSON.")
@@ -1020,7 +1076,7 @@ def indent(text):
 
 def static():
     failed = []
-    for step in (lint, purity, waits, kills, ports, workflow, lists):
+    for step in (lint, purity, waits, kills, starts, ports, workflow, lists):
         try:
             step()
         except Gate as g:
@@ -1042,6 +1098,7 @@ def main(argv):
     sub.add_parser("workflow")
     sub.add_parser("kills")
     sub.add_parser("ports")
+    sub.add_parser("starts")
     p = sub.add_parser("needs")
     p.add_argument("needs_json", nargs="?")
     p = sub.add_parser("lists")
@@ -1072,6 +1129,8 @@ def main(argv):
             workflow()
         elif a.cmd == "kills":
             kills()
+        elif a.cmd == "starts":
+            starts()
         elif a.cmd == "ports":
             ports()
         elif a.cmd == "needs":

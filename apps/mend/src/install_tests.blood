@@ -32,6 +32,11 @@ priv fn wait_booted(name: str) -> bool needs { std.sys.Process } {
 @timeout(ms: 1_200_000)
 test "mend node install and mend server start --boot run as a user's own services, come back after a reboot when the user lingers, and say what lingering changes" {
     provide { std.sys.Host } {
+        let barred = testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "")
+        if !barred.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): the systemd test starts and stops services and containers; $barred")
+            return
+        }
         let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
         let node = std.sys.Env.var("MEND_NODE_TEST_BIN") ?? ""
         let docker_ok = sd_sh("docker version --format '{{.Server.Version}}'").0
