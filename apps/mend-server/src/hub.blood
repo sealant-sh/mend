@@ -113,6 +113,9 @@ priv struct HubState {
     term_upgrades: Vec<(u64, u64, str, u64)> = []
     /// For tests: terminals answered by the stand-in, with no node (`MEND_SERVER_TEST_TERMINALS`).
     stand_in: bool = false
+    /// For tests: sessions of a project of several repositories made, before they are offered
+    /// (`MEND_SERVER_TEST_SEVERAL_REPOSITORIES`, docs/blood-repositories.md).
+    several: bool = false
     /// Terminals the engine is to ask of their nodes: the node, and the message.
     term_asks: Vec<(str, nodeproto.ToNode)> = []
     /// A terminal's node connections, as the terminal's viewers are: upgrades answered and not yet
@@ -337,6 +340,8 @@ pub shareable service Hub {
     /// For tests: whether terminals are the stand-in's.
     fn set_stand_in(on: bool)
     fn stand_in() -> bool
+    fn set_several(on: bool)
+    fn several() -> bool
     /// Adds a terminal and its ticket, within the limits.
     fn mint_terminal(e: TermEntry) -> Result<(), Full>
     /// Whether terminal `id` of `session`, in incarnation `inc`, may be attached to again.
@@ -1042,6 +1047,8 @@ pub layer mend.server.Hub.Memory: Hub {
 
     fn set_stand_in(on: bool) { std.sync.Shared.with_mutex(st, { mut s => s.stand_in = on }) }
     fn stand_in() -> bool { std.sync.Shared.with_mutex(st, { mut s => s.stand_in }) }
+    fn set_several(on: bool) { std.sync.Shared.with_mutex(st, { mut s => s.several = on }) }
+    fn several() -> bool { std.sync.Shared.with_mutex(st, { mut s => s.several }) }
     fn mint_terminal(e: TermEntry) -> Result<(), Full> { std.sync.Shared.with_mutex(st, { mut s => s.terms.mint(e) }) }
     fn terminal_attachable(session: str, id: str, inc: i64) -> bool { std.sync.Shared.with_mutex(st, { mut s => s.terms.attachable(session, id, inc) }) }
     fn rearm_terminal(id: str, who: access.Actor, cred: Vec<u8>, browser: bool, ticket: Vec<u8>, until_ms: u64, node_ticket: Vec<u8>) -> (Rearm, u64) {

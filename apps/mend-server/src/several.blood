@@ -1,0 +1,20 @@
+namespace mend.server
+
+// Which projects a session is made of (docs/blood-repositories.md, "Limits").
+
+/// The variable that lets a test make sessions of a project of several repositories before they
+/// are offered. The server says at its start when it is set.
+pub const SEVERAL_ENV: str = "MEND_SERVER_TEST_SEVERAL_REPOSITORIES"
+/// The most repositories a session takes, to begin with: what a first and a second start were
+/// measured with.
+pub const SESSION_REPOS_MAX: i64 = 8
+
+/// Why a session of a project of `repos` repositories is not made, "" when it is. Several are made
+/// only where `several` (the test variable) says, until each one's saves, checkpoints and landing
+/// are built; more than `SESSION_REPOS_MAX` never, in words that say what to do.
+pub fn session_repos_refusal(repos: i64, several: bool) -> str {
+    if repos < 1 { return "a session needs a project with a repository, and this project has none" }
+    if repos > SESSION_REPOS_MAX { return "this project has $repos repositories, and a session takes at most $SESSION_REPOS_MAX for now: make a project of the ones you work on together (mend project add NAME URL...), at most $SESSION_REPOS_MAX" }
+    if repos > 1 && !several { return "a session of a project of several repositories isn't offered yet, and this project has $repos: for now, make a project of the one you work on (mend project add NAME URL)" }
+    ""
+}
