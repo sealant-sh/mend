@@ -433,7 +433,7 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
             d.stops.push((session.clone(), id.clone(), why.clone()))
             offer_stops(mut d, keep)
         },
-        .Terminal { session, id, inc, rows, cols, ticket, attach } => {
+        .Terminal { session, id, inc, rows, cols, ticket, attach, att } => {
             // Checked here, where the link thread never waits: the workspace is here, in that
             // incarnation, and a worker is free. The worker does the rest.
             let why = terminal_problem(d.root, session, inc)
@@ -443,7 +443,7 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
                 let rec: Option<WorkspaceRecord> = load_workspace(workspace_dir(d.root, ws)) ?? .None
                 let user = match rec { .Some(r) => r.user.clone(), .None => "" }
                 let env = terminal_env(user, env_of(env_held(d, session)))
-                let job = TermJob { kind: if attach { "attach" } else { "open" }, session: session.clone(), id: id.clone(), ws, inc, user, rows, cols, ticket, env }
+                let job = TermJob { kind: if attach { "attach" } else { "open" }, session: session.clone(), id: id.clone(), ws, inc, user, rows, cols, ticket, att, env }
                 let full = "this machine has ${nodeproto.TERMINALS_ON_NODE} terminals open, its most: close one first"
                 // Shells are counted, detached ones with their records too, and at most one each for
                 // the workers: none waits for a worker to be free.
@@ -460,7 +460,7 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
             }
             if !refused.is_empty() {
                 std.Log.log(.Info, "node.terminal", "a terminal was refused: $refused", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.REASON, "refused")])
-                put(mut c, .TerminalRefused { session: session.clone(), id: id.clone(), why: refused })
+                put(mut c, .TerminalRefused { session: session.clone(), id: id.clone(), why: refused, att })
             }
         },
         // Applied before the next message is read: every kept repository not on it is gone before
@@ -644,7 +644,7 @@ priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: 
                 d.books.insert(session.clone(), mine)
             },
             .Know { session, turn, known } => d.answers.push(.Know { session, turn, known }),
-            .TermRefused { session, id, why } => d.answers.push(.TerminalRefused { session, id, why }),
+            .TermRefused { session, id, why, att } => d.answers.push(.TerminalRefused { session, id, why, att }),
             .TermEnded { session, id, why } => d.answers.push(.TerminalEnded { session, id, why }),
             .TermDone { id } => {
                 let kept: Vec<str> = []

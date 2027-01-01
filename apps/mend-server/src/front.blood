@@ -165,24 +165,24 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
     /// from then on. A node that sent bytes before the switch is not following the protocol.
     fn on_upgrade(meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
         // A terminal's WebSocket goes to the relay thread, with any frame its viewer sent early.
-        if Hub.take_terminal_upgrade(meta.conn_id.raw(), meta.request_id) is .Some(terminal) {
+        if Hub.take_terminal_upgrade(meta.conn_id.raw(), meta.request_id) is .Some((terminal, att)) {
             let early = detached.buffered_view().to_vec()
             let (fd, _rest) = detached.into_fd()
             let raw = std.os.into_raw(move fd)
-            if !Hub.offer_terminal(raw, terminal, early) {
+            if !Hub.offer_terminal(raw, terminal, att, early) {
                 std.sys.Net.close_quiet(std.os.from_raw(raw))
-                Hub.terminal_closed(terminal, now_ms(), 0, 0, "failed")
+                Hub.terminal_closed(terminal, att, now_ms(), 0, 0, "failed")
             }
             return .None
         }
         // A terminal's node connection goes to the relay too, beside its viewer.
-        if Hub.take_node_terminal_upgrade(meta.conn_id.raw(), meta.request_id) is .Some(terminal) {
+        if Hub.take_node_terminal_upgrade(meta.conn_id.raw(), meta.request_id) is .Some((terminal, att)) {
             let early = detached.buffered_view().to_vec()
             let (fd, _rest) = detached.into_fd()
             let raw = std.os.into_raw(move fd)
-            if !Hub.offer_node_end(raw, terminal, early) {
+            if !Hub.offer_node_end(raw, terminal, att, early) {
                 std.sys.Net.close_quiet(std.os.from_raw(raw))
-                Hub.terminal_closed(terminal, now_ms(), 0, 0, "failed")
+                Hub.terminal_node_lost(terminal, att, "the server could not take the machine's connection for this terminal")
             }
             return .None
         }

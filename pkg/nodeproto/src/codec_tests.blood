@@ -307,7 +307,7 @@ test "a terminal's messages carry its id, its size and a ticket that never shows
     assert ToNode.Terminal { session: S, id: "0123456789abcdef", inc: 1, rows: 24, cols: 80, ticket: TermTicket { value: "short" } }.problem() == .Some("ticket")
     assert ToServer.TerminalRefused { session: S, id: "nope", why: "" }.problem() == .Some("terminal")
     // The terminal's own frames, both ways.
-    let ins: Vec<TermIn> = [.Input { data: [1, 2, 3] }, .Resize { rows: 30, cols: 100 }, .Beat]
+    let ins: Vec<TermIn> = [.Input { data: [1, 2, 3] }, .Resize { rows: 30, cols: 100 }, .Beat, .Taken]
     for m in ins { assert decode_term_in(encode_term_in(m).view_of())? == m && m.problem() is .None }
     let outs: Vec<TermOut> = [.Output { data: [104, 105] }, .Exited { code: 3 }, .Exited { signal: 9 }, .Failed { why: "the guest is gone" }, .Ended { why: "idle" }, .Beat, .Replay { bytes: 4_096 }, .Live]
     for m in outs { assert decode_term_out(encode_term_out(m).view_of())? == m && m.problem() is .None }

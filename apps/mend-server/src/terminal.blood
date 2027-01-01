@@ -83,10 +83,10 @@ pub fn answer_terminals(meta: http.RequestMeta, req: http.Request) -> http.Outco
     if !draft.attach.is_empty() {
         // A detached one on a node: its node dials again, with a ticket of its own.
         let node_ticket = if node.is_empty() { "" } else { random_hex(32) }
-        let done = if !api.is_terminal_id(draft.attach) || !Hub.terminal_attachable(id, draft.attach, inc) { Rearm.No } else { Hub.rearm_terminal(draft.attach, actor, cred, browser, key_hash(ticket), until, if node_ticket.is_empty() { [] } else { key_hash(node_ticket) }) }
+        let (done, att) = if !api.is_terminal_id(draft.attach) || !Hub.terminal_attachable(id, draft.attach, inc) { (Rearm.No, 0u64) } else { Hub.rearm_terminal(draft.attach, actor, cred, browser, key_hash(ticket), until, if node_ticket.is_empty() { [] } else { key_hash(node_ticket) }) }
         if done == .No { return error_reply(404, "no_terminal", "the session has no such terminal open") }
         if done == .Node {
-            Hub.ask_node_terminal(node, nodeproto.ToNode.Terminal { session: id.clone(), id: draft.attach.clone(), inc: if inc < 0 { 0 } else { inc.to_u64() }, rows: draft.rows, cols: draft.cols, ticket: nodeproto.TermTicket { value: node_ticket }, attach: true })
+            Hub.ask_node_terminal(node, nodeproto.ToNode.Terminal { session: id.clone(), id: draft.attach.clone(), inc: if inc < 0 { 0 } else { inc.to_u64() }, rows: draft.rows, cols: draft.cols, ticket: nodeproto.TermTicket { value: node_ticket }, attach: true, att })
         }
         std.Log.log(.Info, "server.terminal", "a viewer asked to attach to a terminal again", [.Str(telemetry.SESSION_ID, id), .Str(telemetry.TERMINAL_ID, draft.attach), .Str(telemetry.STATE, if done == .Node { "detached" } else { "attached" })])
         return json_reply(201, api.TerminalTicket { terminal: draft.attach.clone(), ticket, expires_in: api.TICKET_SECONDS })
@@ -149,7 +149,7 @@ pub fn terminal_upgrade(meta: http.RequestMeta, req: http.Request) -> http.Outco
         return ticket_refused()
     }
     let cred: Vec<u8> = match credential_of(req, w) { .Some((c, _)) => c, .None => [] }
-    let .Some(terminal) = Hub.spend_ticket(session, key_hash(ticket), cred, allowed, now_ms()) else { return ticket_refused() }
+    let .Some((terminal, att)) = Hub.spend_ticket(session, key_hash(ticket), cred, allowed, now_ms()) else { return ticket_refused() }
     let made = try {
         let h = http.ResponseHead.new(101).with_header("Connection", "Upgrade")?
         let h2 = h.with_header("Upgrade", "websocket")?
@@ -158,11 +158,11 @@ pub fn terminal_upgrade(meta: http.RequestMeta, req: http.Request) -> http.Outco
     }
     match move made {
         .Ok(head) => {
-            Hub.note_terminal_upgrade(meta.conn_id.raw(), meta.request_id, terminal)
+            Hub.note_terminal_upgrade(meta.conn_id.raw(), meta.request_id, terminal, att)
             .Upgrade { head, flight: http.FlightId.new(1) }
         },
         .Err(_) => {
-            Hub.terminal_closed(terminal, now_ms(), 0, 0, "failed")
+            Hub.terminal_closed(terminal, att, now_ms(), 0, 0, "failed")
             error_reply(500, "internal", "the server could not answer")
         },
     }
@@ -230,16 +230,15 @@ pub fn node_terminal_upgrade(meta: http.RequestMeta, req: http.Request) -> http.
     let parts = said.split(" ")
     let id = parts.get_cloned(0) ?? ""
     let ticket = parts.get_cloned(1) ?? ""
-    if parts.len() != 2 || !nodeproto.is_terminal_id(id) || ticket.len() != 64 || !Hub.spend_node_ticket(id, node, key_hash(ticket), now_ms()) {
-        return error_reply(403, "ticket", "this terminal's ticket does not open it")
-    }
+    let att = if parts.len() == 2 && nodeproto.is_terminal_id(id) && ticket.len() == 64 { Hub.spend_node_ticket(id, node, key_hash(ticket), now_ms()) } else { 0 }
+    if att == 0 { return error_reply(403, "ticket", "this terminal's ticket does not open it") }
     let made = try {
         let h = http.ResponseHead.new(101).with_header("Connection", "Upgrade")?
         h.with_header("Upgrade", nodeproto.TERMINAL_PROTOCOL)?
     }
     match move made {
         .Ok(head) => {
-            Hub.note_node_terminal_upgrade(meta.conn_id.raw(), meta.request_id, id)
+            Hub.note_node_terminal_upgrade(meta.conn_id.raw(), meta.request_id, id, att)
             .Upgrade { head, flight: http.FlightId.new(1) }
         },
         .Err(_) => error_reply(500, "internal", "the server could not answer"),

@@ -173,10 +173,24 @@ of this session, in the workspace's incarnation `inc`; any other is refused as m
 to attach** (piece 3b): whether its viewer is still connected or it is detached, the `POST` makes a
 node ticket too, and the node is asked to dial again as for an open
 (`ToNode.Terminal { attach: true }`, nodeproto 26), so every attach gets its replay the first time.
-The viewer before stays until the new ticket is spent; it is then ended as replaced (4005), and its
-node connection goes with it. A viewer that never comes, or a node that refuses or never dials,
-changes nothing: the viewer before goes on, and a detached terminal stays detached, not ended.
-Only a stand-in's terminal, which has no node, is handed to the newer viewer as it is. The node takes it for a shell it holds,
+The attach is a record of its own beside the terminal's (`TermPend`: the viewer's ticket, the
+node's, until when, whether the node dialed), and changes nothing of it until its viewer spends
+the ticket. Each attach has a number (`att`, 1 for the open), which the node's connection carries
+from its ticket and its refusal says back (`TerminalRefused.att`), so the relay pairs a viewer only
+with its own attach's connection and the book takes nothing a connection of another says. The
+viewer before going, or ending, leaves an attach on its way alone: its ticket still opens, on a
+terminal now detached. An attach that lapses, that its node refuses, or whose connection is lost
+before its viewer comes, is dropped whole, its connection closed, and nothing else changes; a
+second attach asked for meanwhile replaces it the same way. Spending it makes it the terminal's:
+the viewer before is ended as replaced (4005), its node connection with it. A connection waiting
+for its viewer takes in at most 320 KiB, the replay and a little more, then is read no further
+until its viewer comes. On the node, an attach's worker takes the terminal's record only when the
+server says its viewer has the connection (`TermIn.Taken`), so one whose viewer never comes
+leaves the worker before it as it was. Only a stand-in's terminal, which has no node, is handed to
+the newer viewer as it is. `termbook_model_tests.blood` explores all of it in every order: the
+POST, the node dialing, refusing or losing either attach's connection, each new viewer spending,
+the viewer before going or closing with 1000, and time passing, with three planted bugs caught by
+name. The node takes it for a shell it holds,
 of that session and incarnation, that it is not stopping, even one whose record still says
 attached: the viewer before may have gone without the node knowing yet. The record goes one
 generation on, and the worker before, which may still take its dead connection for open, writes

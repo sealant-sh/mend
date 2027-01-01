@@ -1,0 +1,324 @@
+namespace mend.server
+
+// One terminal on a node, its viewer connected, explored with everything that may happen to an
+// attach in any order: two attaches asked for (POST), the node dialing, refusing or losing the
+// connection of either, each new viewer spending its ticket, the viewer there going or closing it
+// with 1000, time passing, and the relay's turn (what it does with the book's orders, restated
+// from relay.blood: a viewer of an attach that is no longer the terminal's is replaced, a viewer
+// takes its own attach's node connection, and a waiting connection nobody has or is coming for is
+// closed). The book is the real `TermBook`; the model keeps, beside it, what it reckons of each
+// attach from the outside. The viewer there is ended only by a newer one's arrival or its own
+// end; a ticket spent in time opens its terminal, of its own attach; a dropped attach opens
+// nothing; and once every ticket's time is past and the relay has had its turn, nothing waits: no
+// attach, no node connection, no viewer without its node's. Nothing here stops its shell, so the
+// terminal ends only when a viewer closes it with 1000.
+
+priv const TB_ID: str = "aaaaaaaaaaaaaaaa"
+/// How long each ticket opens, and the times the model passes.
+priv const TB_TICKET_MS: u64 = 30_000
+priv const TB_TICK_MS: u64 = 20_000
+priv const TB_LAST_MS: u64 = 200_000
+
+@derive(Eq, Show)
+priv struct TbWorld {
+    book: TermBook
+    now: u64
+    /// Ticks taken: two of `TB_TICK_MS`, then one to `TB_LAST_MS`, past every ticket.
+    ticks: u8
+    posts: u64
+    /// Each attach asked for, by post, as the model reckons it: 1 on its way, 2 gone (lapsed,
+    /// refused, its connection lost, a newer one asked for, or the terminal ended), 3 spent.
+    p: Vec<u8> = [0, 0]
+    /// Until when each one's tickets open.
+    until: Vec<u64> = [0, 0]
+    /// Whether its node dialed for it, refused it, and whether its viewer tried its ticket.
+    dialed: Vec<bool> = [false, false]
+    refused: Vec<bool> = [false, false]
+    tried: Vec<bool> = [false, false]
+    /// Viewers, by attach (1 the first, 2 and 3 the posts'): 0 none, 1 there, 2 replaced, 3 its
+    /// own end, 4 ended by the relay.
+    v: Vec<u8> = [1, 0, 0]
+    /// Node connections, by attach: 0 none, 1 waiting for its viewer, 2 its viewer's, 3 closed.
+    c: Vec<u8> = [2, 0, 0]
+    /// The relay had its turn since anything else happened.
+    settled: bool = false
+    /// Its viewer closed it with 1000: the one thing here that ends it.
+    closed: bool = false
+    wrong_att: bool = false
+    bad_spend: bool = false
+    ghost: bool = false
+}
+
+impl std.Hash for TbWorld {
+    fn hash(w: TbWorld) -> u64 { std.Hash.hash(std.text.show(w)) }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum TbAct { Post, Dial0, Dial1, Refuse0, Refuse1, Lose0, Lose1, Spend0, Spend1, OldGoes, OldCloses, Tick, Relay }
+
+@derive(Copy)
+priv struct TbModel {
+    /// The book of before: the viewer there going clears the attach on its way with its own.
+    detach_drops: bool = false
+    /// An attach's node connection lost marks the terminal refused too, as the book of before did.
+    lost_refuses: bool = false
+    /// An attach whose node dialed never lapses.
+    dialed_stays: bool = false
+}
+
+impl verify.Named<TbAct> for TbModel {
+    fn action_name(_m: TbModel, a: TbAct) -> str {
+        match a {
+            .Post => "post", .Dial0 => "dial 0", .Dial1 => "dial 1", .Refuse0 => "refuse 0", .Refuse1 => "refuse 1",
+            .Lose0 => "lose 0", .Lose1 => "lose 1", .Spend0 => "spend 0", .Spend1 => "spend 1",
+            .OldGoes => "old goes", .OldCloses => "old closes", .Tick => "tick", .Relay => "relay",
+        }
+    }
+}
+
+/// The lowest attach whose viewer is there, or 0.
+priv fn tb_old(w: TbWorld) -> u64 {
+    for i in 0u64..3 { if w.v[i] == 1 { return i + 1 } }
+    0
+}
+
+/// A viewer leaves the relay: its node connection goes with it.
+priv fn tb_viewer_gone(mut w: TbWorld, att: u64, state: u8) {
+    w.v[att - 1] = state
+    if w.c[att - 1] == 2 { w.c[att - 1] = 3 }
+}
+
+priv fn tb_dial(m: TbModel, s: TbWorld, k: u64) -> Option<TbWorld> {
+    if k >= s.posts || s.dialed[k] || s.refused[k] { return .None }
+    let w = s.clone()
+    w.dialed[k] = true
+    let att = w.book.spend_node(TB_ID, "n1", [20 + k.to_u8()], w.now)
+    if att != 0 && att != k + 2 { w.wrong_att = true }
+    if att != 0 { w.c[att - 1] = 1 }
+    let _ = m
+    .Some(w)
+}
+
+priv fn tb_refuse(s: TbWorld, k: u64) -> Option<TbWorld> {
+    if k >= s.posts || s.dialed[k] || s.refused[k] { return .None }
+    let w = s.clone()
+    w.refused[k] = true
+    let _ = w.book.refused_by(TB_ID, "n1", k + 2, "every one of this machine's terminal workers is busy: try again")
+    if w.p[k] == 1 { w.p[k] = 2 }
+    .Some(w)
+}
+
+priv fn tb_lose(m: TbModel, s: TbWorld, k: u64) -> Option<TbWorld> {
+    let att = k + 2
+    if s.c[att - 1] != 1 { return .None }
+    let w = s.clone()
+    w.c[att - 1] = 3
+    w.book.node_lost(TB_ID, att, "the machine's connection for this terminal ended")
+    // The planted bug, the book of before: the terminal marked refused, whichever attach lost it.
+    if m.lost_refuses && w.book.entries.len() == 1 { w.book.node_lost(TB_ID, w.book.entries[0].att, "the machine's connection for this terminal ended") }
+    if w.p[k] == 1 { w.p[k] = 2 }
+    .Some(w)
+}
+
+priv fn tb_spend(s: TbWorld, k: u64) -> Option<TbWorld> {
+    if k >= s.posts || s.tried[k] { return .None }
+    let w = s.clone()
+    w.tried[k] = true
+    let got = w.book.spend("s1", [10 + k.to_u8()], [1, 2, 3], false, w.now)
+    match got {
+        .Some((_, att)) => {
+            if att != k + 2 { w.wrong_att = true }
+            if w.p[k] != 1 { w.ghost = true }
+            if att >= 1 && att <= 3 {
+                w.v[att - 1] = 1
+                w.book.taken(TB_ID, att)
+                let _ = w.book.decided(TB_ID, true, w.now)
+            }
+            w.p[k] = 3
+        },
+        .None => {
+            if w.p[k] == 1 { w.bad_spend = true }
+        },
+    }
+    .Some(w)
+}
+
+/// The relay's turn, as relay.blood takes the book's orders.
+priv fn tb_relay(s: TbWorld) -> TbWorld {
+    let w = s.clone()
+    let orders = w.book.orders()
+    let order: Option<TermOrder> = .None
+    for o in orders { if o.id == TB_ID { order = .Some(o.clone()) } }
+    // Each viewer takes its own attach's node connection once both are here.
+    for i in 0u64..3 { if w.v[i] == 1 && w.c[i] == 1 { w.c[i] = 2 } }
+    for i in 0u64..3 {
+        if w.v[i] != 1 { continue }
+        let att = i + 1
+        match order {
+            .None => tb_viewer_gone(mut w, att, 4),
+            .Some(o) => {
+                if o.att != att {
+                    tb_viewer_gone(mut w, att, 2)
+                } else if o.end is .Some(e) {
+                    tb_viewer_gone(mut w, att, 4)
+                    w.book.viewer_closed(TB_ID, att, w.now, 0, 0, e.word())
+                } else if !o.refused.is_empty() {
+                    tb_viewer_gone(mut w, att, 4)
+                    w.book.viewer_closed(TB_ID, att, w.now, 0, 0, "refused")
+                }
+            },
+        }
+    }
+    // A waiting connection is kept for its attach, the terminal's or the one on its way.
+    let after = w.book.orders()
+    for i in 0u64..3 {
+        if w.c[i] != 1 { continue }
+        let att = i + 1
+        let wanted = false
+        for o in after { if o.id == TB_ID && ((o.att == att && o.end is .None && o.refused.is_empty()) || o.pend == att) { wanted = true } }
+        if !wanted { w.c[i] = 3 }
+    }
+    w
+}
+
+impl verify.Model<TbWorld, TbAct> for TbModel {
+    fn init(_m: TbModel, mut out: Vec<TbWorld>) {
+        // Opened, its node dialed, its viewer connected, taken and let in.
+        let b = TermBook {}
+        let e = node_entry(TB_ID, "s1", [1], [2])
+        e.ticket_until_ms = TB_TICKET_MS
+        e.node_until_ms = TB_TICKET_MS
+        let _ = b.mint(e)
+        let _ = b.spend("s1", [1], [1, 2, 3], false, 0)
+        let _ = b.spend_node(TB_ID, "n1", [2], 0)
+        b.taken(TB_ID, 1)
+        let _ = b.decided(TB_ID, true, 0)
+        out.push(TbWorld { book: b, now: 0, ticks: 0, posts: 0 })
+    }
+
+    fn actions(_m: TbModel, _s: TbWorld, mut out: Vec<TbAct>) {
+        out.push(.Post)
+        out.push(.Dial0)
+        out.push(.Dial1)
+        out.push(.Refuse0)
+        out.push(.Refuse1)
+        out.push(.Lose0)
+        out.push(.Lose1)
+        out.push(.Spend0)
+        out.push(.Spend1)
+        out.push(.OldGoes)
+        out.push(.OldCloses)
+        out.push(.Tick)
+        out.push(.Relay)
+    }
+
+    fn step(m: TbModel, s: TbWorld, a: TbAct) -> Option<TbWorld> {
+        let next: Option<TbWorld> = match a {
+            .Post => {
+                if s.posts >= 2 || s.ticks >= 2 { return .None }
+                let w = s.clone()
+                let k = w.posts
+                let r = w.book.rearm(TB_ID, ann(), [1, 2, 3], false, [10 + k.to_u8()], w.now + TB_TICKET_MS, [20 + k.to_u8()])
+                // A newer attach replaces the one on its way.
+                for j in 0u64..k { if w.p[j] == 1 { w.p[j] = 2 } }
+                w.p[k] = if r == Rearm.Node { 1 } else { 2 }
+                w.until[k] = w.now + TB_TICKET_MS
+                w.posts += 1
+                .Some(w)
+            },
+            .Dial0 => tb_dial(m, s, 0),
+            .Dial1 => tb_dial(m, s, 1),
+            .Refuse0 => tb_refuse(s, 0),
+            .Refuse1 => tb_refuse(s, 1),
+            .Lose0 => tb_lose(m, s, 0),
+            .Lose1 => tb_lose(m, s, 1),
+            .Spend0 => tb_spend(s, 0),
+            .Spend1 => tb_spend(s, 1),
+            .OldGoes => {
+                let old = tb_old(s)
+                if old == 0 { return .None }
+                let w = s.clone()
+                tb_viewer_gone(mut w, old, 3)
+                w.book.detached(TB_ID, old, w.now, 0, 0)
+                if m.detach_drops && w.book.entries.len() == 1 { w.book.entries[0].pend = .None }
+                .Some(w)
+            },
+            .OldCloses => {
+                let old = tb_old(s)
+                if old == 0 { return .None }
+                let w = s.clone()
+                tb_viewer_gone(mut w, old, 3)
+                let _ = w.book.closed_on_purpose(TB_ID, old, w.now, 0, 0)
+                if !w.book.holds(TB_ID) { w.closed = true }
+                .Some(w)
+            },
+            .Tick => {
+                if s.ticks >= 3 { return .None }
+                let w = s.clone()
+                w.now = if w.ticks == 2 { TB_LAST_MS } else { w.now + TB_TICK_MS }
+                w.ticks += 1
+                let kept: Option<TermPend> = if m.dialed_stays && w.book.entries.len() == 1 { match w.book.entries[0].pend { .Some(p) => if p.dialed { .Some(p.clone()) } else { .None }, .None => .None } } else { .None }
+                w.book.expire(w.now)
+                if kept is .Some(p) && w.book.entries.len() == 1 { w.book.entries[0].pend = .Some(p.clone()) }
+                .Some(w)
+            },
+            .Relay => {
+                let w = tb_relay(s)
+                w.settled = w.ticks >= 3
+                return .Some(w)
+            },
+        }
+        let .Some(n) = move next else { return .None }
+        let w = n
+        w.settled = false
+        // What the model reckons, from the outside: a ticket whose time is past, or a terminal
+        // that ended, opens nothing more.
+        for k in 0u64..w.posts {
+            if w.p[k] == 1 && (!w.book.holds(TB_ID) || w.now >= w.until[k]) { w.p[k] = 2 }
+        }
+        .Some(w)
+    }
+
+    fn check(_m: TbModel, s: TbWorld, mut broken: Vec<verify.FailureId>) {
+        if s.wrong_att { broken.push(verify.FailureId.invariant("state", .Custom("wrong attach"))) }
+        if s.bad_spend { broken.push(verify.FailureId.invariant("state", .Custom("spent in time, opened nothing"))) }
+        if s.ghost { broken.push(verify.FailureId.invariant("state", .Custom("a dropped attach opened"))) }
+        // The first viewer's own node connection never breaks here: only a newer viewer or its
+        // own end may end it.
+        if s.v[0] == 4 { broken.push(verify.FailureId.invariant("state", .Custom("the viewer there was ended"))) }
+        if s.v[0] == 2 && s.p[0] != 3 && s.p[1] != 3 { broken.push(verify.FailureId.invariant("state", .Custom("replaced by nobody"))) }
+        // Nothing here stops its shell: it ends only when its viewer closes it.
+        if !s.book.holds(TB_ID) && !s.closed { broken.push(verify.FailureId.invariant("state", .Custom("the terminal ended"))) }
+        if s.settled {
+            for i in 0u64..3 {
+                if s.c[i] == 1 { broken.push(verify.FailureId.invariant("state", .Custom("a connection waits for ever"))) }
+                if s.v[i] == 1 && s.c[i] != 2 { broken.push(verify.FailureId.invariant("state", .Custom("a viewer waits for ever"))) }
+            }
+            for e in s.book.entries { if e.pend is .Some(_) { broken.push(verify.FailureId.invariant("state", .Custom("an attach waits for ever"))) } }
+        }
+    }
+}
+
+@timeout(ms: 300_000)
+test "a terminal's attaches, in every order with its node, its viewers and time, end the viewer there only by a newer one or its own end, open every ticket spent in time, and leave nothing waiting" {
+    verify.spec<TbModel, TbWorld, TbAct>(TbModel {}).try_explore(.{ name: "termbook" }).verdict.assert_proved()
+}
+
+@timeout(ms: 300_000)
+test "the model catches a viewer's going that drops the attach on its way" {
+    let p = verify.spec<TbModel, TbWorld, TbAct>(TbModel { detach_drops: true }).try_explore(.{ name: "termbook" }).verdict
+    verify.breaks("detach_drops", p, .{ op: .Some("state"), kind: .Some(.Custom("spent in time, opened nothing")) }).assert_caught()
+}
+
+@timeout(ms: 300_000)
+test "the model catches an attach's lost connection that marks the terminal refused, which ends it when the viewer there goes" {
+    let p = verify.spec<TbModel, TbWorld, TbAct>(TbModel { lost_refuses: true }).try_explore(.{ name: "termbook" }).verdict
+    verify.breaks("lost_refuses", p, .{ op: .Some("state"), kind: .Some(.Custom("the terminal ended")) }).assert_caught()
+}
+
+@timeout(ms: 300_000)
+test "the model catches an attach whose node dialed and that never lapses" {
+    let p = verify.spec<TbModel, TbWorld, TbAct>(TbModel { dialed_stays: true }).try_explore(.{ name: "termbook" }).verdict
+    verify.breaks("dialed_stays", p, .{ op: .Some("state"), kind: .Some(.Custom("a connection waits for ever")) }).assert_caught()
+}
+

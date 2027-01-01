@@ -2,8 +2,8 @@ namespace node
 
 // A terminal's record, explored with its writers interleaved, each change one `term_step` taken
 // whole under the records' lock: the worker that opened it (it detaches it, or removes it at the
-// shell's exit), a second worker that attaches a new viewer while the first may still take its
-// dead connection for alive, a stop the server asked for (marks it, then forgets it when nobody is
+// shell's exit), a second worker that attaches a new viewer, once the server says that viewer has
+// its connection (`TermIn.Taken`), while the first may still take its dead connection for alive, a stop the server asked for (marks it, then forgets it when nobody is
 // attached), and the sweep (a pass, then the stop its pass decided, then the same forgetting). A
 // record that was removed never comes back; it says attached only while its current worker is;
 // only the newer worker's writes count; a replaced worker never stops the shell the newer one

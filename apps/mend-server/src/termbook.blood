@@ -64,11 +64,34 @@ pub struct TermEntry {
     /// its way: the relay ends that viewer, and records the end with its bytes.
     pub said: str = ""
     pub said_ms: u64 = 0
-    /// A detached terminal a viewer is attaching to again, its node asked to dial once more: if the
-    /// viewer never comes, or its node refuses or never dials, it is detached again, not ended.
+    /// Its viewer came by attaching again: if that viewer never reaches the relay, or its node
+    /// refuses or never dials, it is detached again, not ended, since its shell runs on.
     pub again: bool = false
     /// Why it must end, once the feeder or a newer ticket says so.
     pub end: Option<api.Ended> = .None
+    /// Which attach its viewer and its node connection are: 1 for the open, and one more for each
+    /// attach spent since. A connection of another attach is not its: what it says is not taken.
+    pub att: u64 = 1
+    /// The last attach asked for.
+    pub last_att: u64 = 1
+    /// An attach asked for and not yet spent, beside the viewer there, if any.
+    pub pend: Option<TermPend> = .None
+}
+
+/// An attach on its way (`TermBook.rearm`): its viewer's ticket, its node's, until when both open,
+/// and whether its node dialed. It changes nothing of the terminal until its viewer spends its
+/// ticket (`spend`), which makes it the terminal's current attach; one that lapses, is refused or
+/// loses its node connection is dropped whole, and the viewer there, if any, goes on.
+@derive(Eq, Show)
+pub struct TermPend {
+    pub att: u64
+    pub who: access.Actor
+    pub cred: Vec<u8>
+    pub browser: bool
+    pub ticket: Vec<u8>
+    pub node_ticket: Vec<u8>
+    pub until_ms: u64
+    pub dialed: bool = false
 }
 
 /// A terminal that ended, for its `terminal.closed`.
@@ -101,6 +124,11 @@ pub struct TermOrder {
     /// viewer is ended so once the node's own connection has said it, or gone, or this has waited.
     pub said: str = ""
     pub said_ms: u64 = 0
+    /// Its current attach: a viewer of another is replaced, and a node connection of another is
+    /// not this viewer's.
+    pub att: u64 = 1
+    /// The attach on its way, or 0: its node connection waits for its viewer.
+    pub pend: u64 = 0
 }
 
 @derive(Eq, Show)
@@ -149,34 +177,32 @@ pub fn TermBook.attachable(b: TermBook, session: str, id: str, inc: i64) -> bool
 @derive(Copy, Eq, Show)
 pub enum Rearm { No, Viewer, Node }
 
-/// Gives terminal `id` a new ticket, for `who` with credential `cred`: whoever spends it is its
-/// viewer from then on, and the old one is replaced. One on a node, a viewer still connected or
-/// not, gets `node_ticket` too: its node dials again and replays the shell's recent output, so a
-/// viewer coming back after a line that died without the server knowing sees where it was. A
-/// viewer still connected keeps its own connection until the new ticket is spent.
+/// Gives terminal `id` a new ticket, for `who` with credential `cred`. A stand-in's connected
+/// terminal takes it as its own: whoever spends it is its viewer from then on. One on a node, a
+/// viewer still connected or not, gets an attach of its own (`TermPend`), with `node_ticket`: its
+/// node dials again and replays the shell's recent output, so a viewer coming back after a line
+/// that died without the server knowing sees where it was. Nothing else changes until the new
+/// ticket is spent; an attach on its way before it is dropped.
 pub fn TermBook.rearm(mut b: TermBook, id: str, who: access.Actor, cred: Vec<u8>, browser: bool, ticket: Vec<u8>, until_ms: u64, node_ticket: Vec<u8> = []) -> Rearm {
     for i in 0u64..b.entries.len() {
         if b.entries[i].id != id { continue }
         let e = b.entries[i].clone()
         if e.end is .Some(_) { return .No }
-        let again = !e.node.is_empty() && (e.connected || e.detached)
-        if !e.connected && !again { return .No }
-        if again && node_ticket.is_empty() { return .No }
-        e.who = who.clone()
-        e.cred = cred.clone()
-        e.browser = browser
-        e.ticket = ticket.clone()
-        e.ticket_until_ms = until_ms
-        if again {
-            e.node_ticket = node_ticket.clone()
-            e.node_until_ms = until_ms
-            // A viewer still connected keeps its node's connection until the new one replaces it.
-            if !e.connected { e.node_connected = false }
-            e.refused = ""
-            e.again = true
+        if e.node.is_empty() {
+            if !e.connected { return .No }
+            e.who = who.clone()
+            e.cred = cred.clone()
+            e.browser = browser
+            e.ticket = ticket.clone()
+            e.ticket_until_ms = until_ms
+            b.entries[i] = e
+            return .Viewer
         }
+        if !(e.connected || e.detached) || node_ticket.is_empty() { return .No }
+        e.last_att += 1
+        e.pend = .Some(TermPend { att: e.last_att, who: who.clone(), cred: cred.clone(), browser, ticket: ticket.clone(), node_ticket: node_ticket.clone(), until_ms })
         b.entries[i] = e
-        return if again { .Node } else { .Viewer }
+        return .Node
     }
     .No
 }
@@ -203,16 +229,46 @@ priv fn TermBook.detach_again(mut b: TermBook, i: u64) {
 /// `cred` and, when the ticket was asked for by a browser, came from an `Origin` the server is
 /// reached at (`origin_ok`). The ticket is spent whether or not the rest matches: it opens at most
 /// once. A terminal never connected goes with a ticket spent in vain, recorded as never connected,
-/// so its place is free again. Returns the terminal it opens.
-pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<u8>, origin_ok: bool, now_ms: u64) -> Option<str> {
+/// so its place is free again; an attach on its way goes with its own. Returns the terminal it
+/// opens, and which attach.
+pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<u8>, origin_ok: bool, now_ms: u64) -> Option<(str, u64)> {
     if ticket.is_empty() { return .None }
     for i in 0u64..b.entries.len() {
-        if b.entries[i].ticket != ticket { continue }
         let e = b.entries[i].clone()
+        let mine: Option<TermPend> = match e.pend { .Some(q) if q.ticket == ticket => .Some(q.clone()), _ => .None }
+        if mine is .Some(p) {
+            e.pend = .None
+            let fits = e.session == session && p.cred == cred && (origin_ok || !p.browser) && now_ms < p.until_ms && e.end is .None
+            if !fits {
+                b.entries[i] = e
+                return .None
+            }
+            // It becomes the terminal's attach: the viewer there, if any, is replaced, and its node
+            // connection goes with it; this one's is the one its node dialed for it.
+            e.who = p.who.clone()
+            e.cred = p.cred.clone()
+            e.browser = p.browser
+            e.att = p.att
+            e.connected = true
+            e.attached = true
+            e.detached = false
+            e.checked = false
+            e.pending_ms = now_ms
+            e.taken = false
+            e.ticket = []
+            e.node_connected = p.dialed
+            e.node_ticket = p.node_ticket.clone()
+            e.node_until_ms = if p.dialed { 0 } else { p.until_ms }
+            e.refused = ""
+            e.again = true
+            b.entries[i] = e.clone()
+            return .Some((e.id.clone(), e.att))
+        }
+        if e.ticket != ticket { continue }
         e.ticket = []
         let fits = e.session == session && e.cred == cred && (origin_ok || !e.browser) && now_ms < e.ticket_until_ms && e.end is .None
         if !fits {
-            // A connected terminal, or a detached one being attached to again, goes on without it.
+            // A connected terminal goes on without it.
             if e.connected || e.detached {
                 b.entries[i] = e
             } else {
@@ -222,58 +278,72 @@ pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<
             }
             return .None
         }
-        // A viewer attaching again replaces the one there: the relay thread ends that one with
-        // `Replaced` when it takes the new one.
+        // A stand-in's viewer attaching again replaces the one there: the relay thread ends that
+        // one with `Replaced` when it takes the new one.
         e.connected = true
         e.attached = true
         e.detached = false
-        // An attach's viewer waits for its node's new connection, not the one it replaces.
-        if e.again { e.node_connected = false }
         e.checked = false
         e.pending_ms = now_ms
         b.entries[i] = e.clone()
-        return .Some(e.id.clone())
+        return .Some((e.id.clone(), e.att))
     }
     .None
 }
 
-/// Spends the node's ticket of terminal `id`, for node `node`: once, before it expires, and only
-/// the node the terminal was asked of. Returns whether it opens the terminal's node connection.
-pub fn TermBook.spend_node(mut b: TermBook, id: str, node: str, ticket: Vec<u8>, now_ms: u64) -> bool {
+/// Spends a node's ticket of terminal `id`, for node `node`: once, before it expires, and only
+/// the node the terminal was asked of. Returns which attach the connection is, or 0 when it opens
+/// nothing.
+pub fn TermBook.spend_node(mut b: TermBook, id: str, node: str, ticket: Vec<u8>, now_ms: u64) -> u64 {
     for i in 0u64..b.entries.len() {
         if b.entries[i].id != id { continue }
         let e = b.entries[i].clone()
-        if e.node_ticket.is_empty() || e.node.is_empty() { return false }
+        if e.node.is_empty() { return 0 }
+        let mine: Option<TermPend> = match e.pend { .Some(q) => if !q.node_ticket.is_empty() && std.crypto.ct_eq(q.node_ticket.view_of(), ticket.view_of()) { .Some(q.clone()) } else { .None }, .None => .None }
+        if mine is .Some(p) {
+            let fits = e.node == node && now_ms < p.until_ms && e.end is .None
+            if fits {
+                let q = p.clone()
+                q.node_ticket = []
+                q.dialed = true
+                e.pend = .Some(q)
+            } else {
+                e.pend = .None
+            }
+            b.entries[i] = e
+            return if fits { p.att } else { 0 }
+        }
+        if e.node_ticket.is_empty() { return 0 }
         let fits = e.node == node && std.crypto.ct_eq(e.node_ticket.view_of(), ticket.view_of()) && now_ms < e.node_until_ms && e.end is .None && e.refused.is_empty()
         e.node_ticket = []
         if fits {
+            // It dialed: nothing more to wait for from it.
             e.node_connected = true
             e.dialed = true
-            e.again = false
+            e.node_until_ms = 0
         }
-        b.entries[i] = e
-        return fits
+        b.entries[i] = e.clone()
+        return if fits { e.att } else { 0 }
     }
-    false
+    0
 }
 
-/// Node `node` could not start terminal `id`, and `why`. Another node's word is not taken.
-pub fn TermBook.refused_by(mut b: TermBook, id: str, node: str, why: str) -> bool {
+/// Node `node` could not start attach `att` of terminal `id`, and `why`. Another node's word is
+/// not taken, nor a word of an attach that is neither the terminal's nor on its way.
+pub fn TermBook.refused_by(mut b: TermBook, id: str, node: str, att: u64, why: str) -> bool {
     for i in 0u64..b.entries.len() {
         if b.entries[i].id != id { continue }
         let e = b.entries[i].clone()
         if e.node != node { return false }
-        // An attach over a viewer still connected, refused before its new viewer came: it is
-        // dropped, and the viewer there goes on as if nothing had happened.
-        if e.again && e.connected && !e.ticket.is_empty() {
-            e.ticket = []
-            e.node_ticket = []
-            e.node_until_ms = 0
-            e.again = false
+        // An attach on its way, whose node has not dialed: it is dropped whole, and the viewer
+        // there, if any, goes on as if nothing had happened.
+        let pending = match e.pend { .Some(p) => p.att == att && !p.dialed, .None => false }
+        if pending {
+            e.pend = .None
             b.entries[i] = e
             return true
         }
-        if e.node_connected { return false }
+        if e.att != att || e.node_connected { return false }
         e.refused = if why.is_empty() { "the machine could not open the terminal" } else { why.clone() }
         e.node_ticket = []
         b.entries[i] = e
@@ -282,23 +352,42 @@ pub fn TermBook.refused_by(mut b: TermBook, id: str, node: str, why: str) -> boo
     false
 }
 
-/// The node's connection of terminal `id` ended, or went silent, before its viewer had it: the
-/// viewer is told, at once or when it comes.
-pub fn TermBook.node_lost(mut b: TermBook, id: str, why: str) {
+/// The node's connection of terminal `id` for attach `att` ended, or went silent, before its
+/// viewer had it. The current attach's viewer is told, at once or when it comes; an attach on its
+/// way is dropped whole, and the viewer there goes on; another's is nobody's.
+pub fn TermBook.node_lost(mut b: TermBook, id: str, att: u64, why: str) {
     for i in 0u64..b.entries.len() {
         if b.entries[i].id != id { continue }
         let e = b.entries[i].clone()
-        if e.refused.is_empty() { e.refused = why.clone() }
+        if e.pend is .Some(p) && p.att == att {
+            e.pend = .None
+        } else if e.att == att {
+            if e.refused.is_empty() { e.refused = why.clone() }
+        }
         b.entries[i] = e
         return
     }
 }
 
-/// The relay took the viewer of terminal `id`.
-pub fn TermBook.taken(mut b: TermBook, id: str) {
+/// The last attach asked for of terminal `id`, or 0 when the book has none.
+pub fn TermBook.last_att(b: TermBook, id: str) -> u64 {
+    for e in b.entries { if e.id == id { return e.last_att } }
+    0
+}
+
+/// Whether `att` is terminal `id`'s current attach: what a connection of another says is not
+/// the terminal's.
+pub fn TermBook.current(b: TermBook, id: str, att: u64) -> bool {
+    for e in b.entries { if e.id == id { return e.att == att } }
+    false
+}
+
+/// The relay took the viewer of terminal `id`, of attach `att`.
+pub fn TermBook.taken(mut b: TermBook, id: str, att: u64) {
     for i in 0u64..b.entries.len() {
         if b.entries[i].id != id { continue }
         let e = b.entries[i].clone()
+        if e.att != att { return }
         e.pending_ms = 0
         e.taken = true
         b.entries[i] = e
@@ -312,18 +401,14 @@ pub fn TermBook.taken(mut b: TermBook, id: str) {
 /// recorded as `lost`, and one that had goes on with its viewer.
 pub fn TermBook.expire(mut b: TermBook, now_ms: u64) {
     let kept: Vec<TermEntry> = []
-    for e in b.entries {
+    for was in b.entries {
+        let e = was.clone()
+        // An attach whose viewer did not come in time is dropped whole, its node connection with
+        // it; the rest of the terminal is as it was, and is looked at as such.
+        let lapsed = match e.pend { .Some(p) => now_ms >= p.until_ms, .None => false }
+        if lapsed { e.pend = .None }
         // A node that did not dial within its ticket's time: as if it had refused.
         if !e.node.is_empty() && !e.node_connected && e.refused.is_empty() && e.node_until_ms != 0 && now_ms >= e.node_until_ms {
-            if e.again && !e.connected {
-                kept.push(e.clone())
-                let j = kept.len() - 1
-                kept[j].node_ticket = []
-                kept[j].node_until_ms = 0
-                kept[j].ticket = []
-                kept[j].again = false
-                continue
-            }
             let k = e.clone()
             k.refused = "the machine the workspace runs on did not open the terminal"
             k.node_ticket = []
@@ -359,17 +444,10 @@ pub fn TermBook.expire(mut b: TermBook, now_ms: u64) {
             continue
         }
         if e.ticket.is_empty() || now_ms < e.ticket_until_ms { kept.push(e.clone()); continue }
-        // A connected one, or a detached one whose viewer did not come back, loses only the ticket.
+        // A connected one, or a detached one, loses only the ticket.
         if e.connected || e.detached {
             let k = e.clone()
             k.ticket = []
-            // An attach over a viewer still connected whose new viewer never came: it is dropped,
-            // and the viewer there goes on.
-            if k.connected && k.again {
-                k.again = false
-                k.node_ticket = []
-                k.node_until_ms = 0
-            }
             kept.push(k)
             continue
         }
@@ -432,7 +510,11 @@ pub fn TermBook.orders(b: TermBook) -> Vec<TermOrder> {
     let out: Vec<TermOrder> = []
     // A terminal whose node dialed before its viewer came is listed too: the relay keeps the
     // node's connection while it lives.
-    for e in b.entries { if e.connected || e.node_connected { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end, node: !e.node.is_empty(), refused: e.refused.clone(), closed: e.closing, said: e.said.clone(), said_ms: e.said_ms }) } }
+    // So is one with an attach on its way: the relay keeps that attach's node connection for it.
+    for e in b.entries {
+        let pend = match e.pend { .Some(p) => p.att, .None => 0 }
+        if e.connected || e.node_connected || pend != 0 { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end, node: !e.node.is_empty(), refused: e.refused.clone(), closed: e.closing, said: e.said.clone(), said_ms: e.said_ms, att: e.att, pend }) }
+    }
     out
 }
 
@@ -503,10 +585,18 @@ pub fn ended_of(why: str) -> Option<api.Ended> {
     api.Ended.of(why)
 }
 
-/// Its viewer closed it on purpose: its end is recorded, and its shell is stopped on its node.
-pub fn TermBook.closed_on_purpose(mut b: TermBook, id: str, now_ms: u64, bytes_in: u64, bytes_out: u64) -> Option<TermStop> {
+/// The viewer of attach `att` of terminal `id` ended, `why`: the terminal's end, if that is its
+/// current attach (`closed`); a replaced viewer's end is not the terminal's.
+pub fn TermBook.viewer_closed(mut b: TermBook, id: str, att: u64, now_ms: u64, bytes_in: u64, bytes_out: u64, why: str) {
+    if b.current(id, att) { b.closed(id, now_ms, bytes_in, bytes_out, why) }
+}
+
+/// Its viewer, of attach `att`, closed it on purpose: its end is recorded, and its shell is
+/// stopped on its node. A replaced viewer's close is not the terminal's.
+pub fn TermBook.closed_on_purpose(mut b: TermBook, id: str, att: u64, now_ms: u64, bytes_in: u64, bytes_out: u64) -> Option<TermStop> {
     for e in b.entries {
         if e.id != id { continue }
+        if e.att != att { return .None }
         let s: Option<TermStop> = if e.node.is_empty() { .None } else { .Some(TermStop { node: e.node.clone(), session: e.session.clone(), id: id.clone(), why: "closed" }) }
         b.closed(id, now_ms, bytes_in, bytes_out, "closed")
         return s
@@ -514,12 +604,20 @@ pub fn TermBook.closed_on_purpose(mut b: TermBook, id: str, now_ms: u64, bytes_i
     .None
 }
 
-/// Its viewer went without closing it, and its shell runs on, on its node: the terminal stays,
-/// detached, in the list and the limits; one of the stand-in's, which has no node, ends.
-pub fn TermBook.detached(mut b: TermBook, id: str, now_ms: u64, bytes_in: u64, bytes_out: u64) {
+/// Its viewer, of attach `att`, went without closing it, and its shell runs on, on its node: the
+/// terminal stays, detached, in the list and the limits, with any attach on its way; one of the
+/// stand-in's, which has no node, ends. A replaced viewer's going is not the terminal's.
+pub fn TermBook.detached(mut b: TermBook, id: str, att: u64, now_ms: u64, bytes_in: u64, bytes_out: u64) {
     for i in 0u64..b.entries.len() {
         if b.entries[i].id != id { continue }
         let e = b.entries[i].clone()
+        if e.att != att { return }
+        // One attached to again whose node refused, or lost, the attach: its shell runs on, as
+        // it did before, whether the relay said so first or its viewer went first.
+        if !e.refused.is_empty() && e.again && e.end is .None {
+            b.detach_again(i)
+            return
+        }
         if e.node.is_empty() || e.end is .Some(_) || !e.refused.is_empty() {
             b.closed(id, now_ms, bytes_in, bytes_out, "closed")
             return
@@ -537,6 +635,7 @@ pub fn TermBook.detached(mut b: TermBook, id: str, now_ms: u64, bytes_in: u64, b
         e.detached = true
         e.ticket = []
         e.node_ticket = []
+        e.node_until_ms = 0
         b.entries[i] = e
         return
     }
@@ -606,14 +705,16 @@ pub fn TermBook.ended_by(mut b: TermBook, id: str, node: str, why: str, now_ms: 
 /// Returns their ids.
 pub fn TermBook.unnamed(mut b: TermBook, node: str, named: Vec<str>, now_ms: u64) -> Vec<str> {
     let ids: Vec<str> = []
-    let attached: Vec<str> = []
+    let attached: Vec<(str, u64)> = []
     for e in b.entries {
         if e.node != node || e.node.is_empty() || !(e.dialed || e.detached) || e.end is .Some(_) || named.contains(e.id) { continue }
         ids.push(e.id.clone())
-        if e.connected && !e.detached { attached.push(e.id.clone()) }
+        if e.connected && !e.detached { attached.push((e.id.clone(), e.att)) }
     }
     for id in ids {
-        if attached.contains(id) { b.node_lost(id, "the machine no longer has this terminal's shell") } else { b.closed(id, now_ms, 0, 0, "lost") }
+        let att: u64 = 0
+        for (a, n) in attached { if a == id { att = n } }
+        if att != 0 { b.node_lost(id, att, "the machine no longer has this terminal's shell") } else { b.closed(id, now_ms, 0, 0, "lost") }
     }
     ids
 }

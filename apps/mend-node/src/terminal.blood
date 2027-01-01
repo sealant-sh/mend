@@ -25,6 +25,8 @@ pub struct TermJob {
     pub rows: u64 = 24
     pub cols: u64 = 80
     pub ticket: nodeproto.TermTicket = nodeproto.TermTicket { value: "" }
+    /// Which of the terminal's attaches it is, said back with a refusal.
+    pub att: u64 = 1
     /// The shell's whole environment, `NAME=value`.
     pub env: Vec<str> = []
     /// Why a shell is stopped (`nodeproto.term_word`).
@@ -371,7 +373,7 @@ pub fn run_terminal(srv: Server, token_file: str, root: str, job: TermJob, up: s
     let c = match move connected {
         .Ok(c) => c,
         .Err(b) => {
-            let _ = up.send(.TermRefused { session: job.session.clone(), id: job.id.clone(), why: "the workspace's guest does not answer: ${b.why}" })
+            let _ = up.send(.TermRefused { session: job.session.clone(), id: job.id.clone(), why: "the workspace's guest does not answer: ${b.why}", att: job.att })
             return
         },
     }
@@ -402,18 +404,15 @@ pub fn run_terminal(srv: Server, token_file: str, root: str, job: TermJob, up: s
     let rows = std.num.clamp(job.rows, 1, 500)
     let cols = std.num.clamp(job.cols, 1, 1_000)
     let gen: u64 = 1
+    // An attach's worker takes the record only once its viewer has the connection (`Taken`): until
+    // then the worker before, whose viewer may still be there, stays the record's.
+    let untaken = job.kind == "attach"
     if job.kind == "attach" {
-        // A viewer again, for the shell that runs: the record one generation on, so the worker
-        // before, which may still take its dead connection for open, writes nothing more.
-        let changed = try term_change(root, job.id, .Attach)
-        let refused = match changed {
-            .Ok((.Some(r), "")) => {
-                gen = r.gen
-                ""
-            },
-            .Ok((.Some(_), _)) => "the terminal is being stopped",
-            .Ok((.None, _)) => "the terminal's shell is gone from this machine",
-            .Err(b) => "this machine could not keep the terminal's record: ${b.why}",
+        // A viewer again, for the shell that runs: one not being stopped, whose record is here.
+        let refused = match load_term_record(root, job.id) {
+            .Some(r) if r.stop_why.is_empty() => "",
+            .Some(_) => "the terminal is being stopped",
+            .None => "the terminal's shell is gone from this machine",
         }
         if !refused.is_empty() {
             hang_up(move c)
@@ -421,9 +420,15 @@ pub fn run_terminal(srv: Server, token_file: str, root: str, job: TermJob, up: s
             return
         }
         let replayed = replay_terminal(mut tun, mut c, name)
+        if replayed == "exit" {
+            // Its shell had exited: nobody's viewer has anything to wait for, so the record goes.
+            let taken = try term_change(root, job.id, .Attach)
+            if taken is .Ok((.Some(r), "")) {
+                let _ = try term_change(root, job.id, .Remove { gen: r.gen }) // discard: the sweep has it otherwise
+                let _ = up.send(.TermEnded { session: job.session.clone(), id: job.id.clone(), why: "exit" })
+            }
+        }
         if replayed != "" {
-            let _ = try term_change(root, job.id, if replayed == "exit" { .Remove { gen } } else { .Detach { gen } }) // discard: the sweep has it otherwise
-            if replayed == "exit" { let _ = up.send(.TermEnded { session: job.session.clone(), id: job.id.clone(), why: "exit" }) }
             hang_up(move c)
             tun.close()
             return
@@ -471,7 +476,15 @@ pub fn run_terminal(srv: Server, token_file: str, root: str, job: TermJob, up: s
         }
     }
     if job.kind != "attach" { std.Log.log(.Info, "node.terminal", "terminal started", fields) }
-    let ended = relay_terminal(mut tun, mut c, root, job.id, name, fields)
+    let ended = relay_terminal(mut tun, mut c, root, job.id, name, fields, mut gen, mut untaken)
+    if untaken {
+        // Its viewer never came, or the record was not its to take: nothing of the terminal's is
+        // this worker's to change, and the one before goes on.
+        std.Log.log(.Info, "node.terminal", "an attach's worker never took the terminal, its viewer not come or its record not there to take: the terminal is left as it was", [.Str(telemetry.SESSION_ID, job.session), .Str(telemetry.TERMINAL_ID, job.id), .Str(telemetry.REASON, ended)])
+        hang_up(move c)
+        tun.close()
+        return
+    }
     if ended == "closed" {
         // The viewer went, or the server: the shell keeps running, detached, for the sweep's
         // 10 minutes, and the terminal's place with it.
@@ -514,7 +527,7 @@ pub fn term_in<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, mut hel
             let sent = try c.send(.Resize { name: name.clone(), size: guestproto.Size { rows: rows.to_u16(), cols: cols.to_u16() } })
             (false, sent.is_ok())
         },
-        .Beat => (false, true),
+        .Beat | .Taken => (false, true),
     }
 }
 
@@ -597,8 +610,10 @@ pub const TERM_HELD_MAX: u64 = 1_048_576
 /// output is taken only while the server's connection keeps up (`take_output`). What is typed is
 /// held in order and sent a piece at a time (`guesthost.HeldInput`), so a shell that is not
 /// reading loses none of it and its output still comes; past `TERM_HELD_MAX` the server's
-/// connection is read no more, and its silence is not counted meanwhile.
-priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.Channel>, root: str, id: str, name: str, fields: Vec<std.log.Field>) -> str needs { std.Log, ossl.Sys, std.sys.Clock, std.sys.Net, std.sys.Fs } {
+/// connection is read no more, and its silence is not counted meanwhile. An attach's worker
+/// (`untaken`) takes the record's next generation (`gen`) when the server says its viewer has the
+/// connection (`Taken`), or `refused` when that record is gone or being stopped.
+priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.Channel>, root: str, id: str, name: str, fields: Vec<std.log.Field>, mut gen: u64, mut untaken: bool) -> str needs { std.Log, ossl.Sys, std.sys.Clock, std.sys.Net, std.sys.Fs } {
     let dec = wire.Decoder.new(nodeproto.MAX_FRAME)
     let buf = std.bytes.Bytes.new()
     let held = guesthost.HeldInput.new()
@@ -639,6 +654,16 @@ priv fn relay_terminal(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.C
                 return "failed"
             } }
             if m.problem() is .Some(_) { return "failed" }
+            if m is .Taken {
+                if !untaken { continue }
+                // Its viewer has it: the record one generation on, so the worker before, which may
+                // still take its dead connection for open, writes nothing more.
+                let changed = try term_change(root, id, .Attach)
+                let .Ok((.Some(r), "")) = changed else { return "refused" }
+                gen = r.gen
+                untaken = false
+                continue
+            }
             let (typed, ok) = term_in(mut c, mut held, name, m)
             if !ok { return "failed" }
             if typed { last_key_ms = now }

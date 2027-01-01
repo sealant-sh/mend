@@ -91,7 +91,7 @@ pub enum Up {
     TermDone { id: str }
     /// From a terminal's worker: terminal `id` of the session cannot start, and `why`, said on the
     /// channel before the worker dials anything.
-    TermRefused { session: str, id: str, why: str }
+    TermRefused { session: str, id: str, why: str, att: u64 = 1 }
     /// From a terminal's worker or a slot: a detached terminal's shell was stopped (`why`).
     TermEnded { session: str, id: str, why: str }
 }

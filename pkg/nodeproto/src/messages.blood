@@ -17,7 +17,7 @@ namespace nodeproto
 /// 25: a terminal's life on
 /// its node (`ToNode.TerminalStop`, `ToServer.TerminalEnded`, `TermOut.Ended`, `Hello.terminals`):
 /// a node before it would stop a shell whenever its connection ended. 26: attaching to a running
-/// shell again (`Terminal.attach`, `TermOut.Replay`, `TermOut.Live`): a node before it would start
+/// shell again (`Terminal.attach`, `TermOut.Replay`, `TermOut.Live`, `TermIn.Taken`): a node before it would start
 /// a second shell of the terminal's id, and refuse it.
 pub const VERSION: u8 = 26
 
@@ -195,7 +195,8 @@ pub enum ToServer {
     Refused { session: str, hosts: Vec<RefusedHost>, dropped: u64 = 0 }
     /// The node could not start terminal `id` of the session, and `why`, in a person's words: it
     /// dials no connection for it.
-    TerminalRefused { session: str, id: str, why: str }
+    /// `att`: which of the terminal's attaches, as `ToNode.Terminal` said it.
+    TerminalRefused { session: str, id: str, why: str, att: u64 = 1 }
     /// Terminal `id` of the session ended on this machine with nobody attached (`why`: `unattached`,
     /// `idle`, `stopped`, `exit`): its place is free.
     TerminalEnded { session: str, id: str, why: str }
@@ -283,7 +284,8 @@ pub enum ToNode {
     /// as the agent has them. The node dials `TERMINAL_PATH` with `ticket` (one use, 30 s) and
     /// relays the shell's bytes there; or says `TerminalRefused`. A workspace in another
     /// incarnation here is refused.
-    Terminal { session: str, id: str, inc: u64, rows: u64, cols: u64, ticket: TermTicket, attach: bool = false }
+    /// `att` numbers the terminal's attaches, 1 for its open: a refusal says which it refuses.
+    Terminal { session: str, id: str, inc: u64, rows: u64, cols: u64, ticket: TermTicket, attach: bool = false, att: u64 = 1 }
     /// The repositories this node may keep a copy of, whole (docs/blood-kept-packs.md): each
     /// project and repository address of a session on it whose owner has access. Sent after
     /// `Welcome` and at each change. The node drops every kept one not on it before it takes
@@ -343,6 +345,10 @@ pub enum TermIn {
     /// Nothing but that the server is there: sent when it sent nothing for `BEAT_MS`, and a node
     /// that heard nothing for `QUIET_MS` takes the connection for dead, as on the channel.
     Beat
+    /// The viewer this connection was dialed for has it: sent once, before anything it typed. An
+    /// attach's worker takes the terminal's record only then, so one whose viewer never comes
+    /// leaves the worker before it as it was.
+    Taken
 }
 
 /// From a node to the server, on a terminal's own connection: what the shell wrote, and how it

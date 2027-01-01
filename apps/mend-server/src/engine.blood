@@ -609,10 +609,10 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
             if !e.links[i].hello { fail Broke { why: "a refusal before its hello" } }
             on_refused(mut e, i, session, hosts, dropped)?
         },
-        .TerminalRefused { session, id, why } => {
-            // Only the node the terminal was asked of may refuse it.
+        .TerminalRefused { session, id, why, att } => {
+            // Only the node the terminal was asked of may refuse it, and only the attach it names.
             let node = e.links[i].node.clone()
-            if Hub.terminal_refused(id, node, why) {
+            if Hub.terminal_refused(id, node, att, why) {
                 std.Log.log(.Info, "server.terminal", "a machine could not open a terminal: $why", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.NODE_ID, node), .Str(telemetry.REASON, "refused")])
             }
         },
@@ -1424,15 +1424,15 @@ priv fn was_of(lines: str) -> Vec<str> {
 /// no channel now, or whose variables cannot be read, is refused at once, in words.
 priv fn tell_terminals(mut e: Engine, asks: Vec<(str, nodeproto.ToNode)>) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock } {
     for (node, m) in asks {
-        let .Terminal { session, id, .. } = m else { continue }
+        let .Terminal { session, id, att, .. } = m else { continue }
         let .Some(i) = link_of(e, node) else {
-            let _ = Hub.terminal_refused(id, node, "the machine the workspace runs on is not connected now")
+            let _ = Hub.terminal_refused(id, node, att, "the machine the workspace runs on is not connected now")
             continue
         }
         let sent = try ensure_env(mut e, i, session)
         if sent is .Err(err) {
             std.Log.log(.Error, "server.terminal", "a terminal's project variables could not be read: database error ${std.text.show(err)}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.engine.tell_terminals")])
-            let _ = Hub.terminal_refused(id, node, "the server could not read the project's variables; try again")
+            let _ = Hub.terminal_refused(id, node, att, "the server could not read the project's variables; try again")
             continue
         }
         tell(mut e, i, m)

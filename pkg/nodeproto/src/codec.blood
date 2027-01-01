@@ -213,7 +213,7 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
             .None
         },
         .Image { image, state, why } => if image.len() <= MAX_REPO && (state == "ready" || state == "preparing" || state == "failed") && why.len() <= MAX_REASON { .None } else { .Some("image") },
-        .TerminalRefused { session, id, why } => if is_uuid(session) && is_terminal_id(id) && why.len() <= MAX_REASON { .None } else { .Some("terminal") },
+        .TerminalRefused { session, id, why, att } => if is_uuid(session) && is_terminal_id(id) && why.len() <= MAX_REASON && att >= 1 { .None } else { .Some("terminal") },
         .TerminalEnded { session, id, why } => if is_uuid(session) && is_terminal_id(id) && term_word(why) { .None } else { .Some("terminal") },
         .Beat | .Room { .. } => .None,
     }
@@ -376,7 +376,7 @@ pub fn TermIn.problem(m: TermIn) -> Option<str> {
     match m {
         .Input { data } => if data.len() <= MAX_TERM_BYTES { .None } else { .Some("input") },
         .Resize { rows, cols } => if rows >= 1 && rows <= 500 && cols >= 1 && cols <= 1_000 { .None } else { .Some("size") },
-        .Beat => .None,
+        .Beat | .Taken => .None,
     }
 }
 
