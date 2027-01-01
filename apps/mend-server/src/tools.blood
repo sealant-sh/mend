@@ -43,7 +43,7 @@ pub fn pull_result(l: store.LandingRow, p: store.PullRow, repo: str) -> str {
     let noun = forge.noun(k)
     let where_ = if repo.is_empty() { "the project's repository" } else { repo }
     if p.state == "refused" || p.state == "failed" {
-        let words = "Pushed ${l.branch} to $where_ (commit ${l.commit_id}), but there is no $noun: ${p.why}. The branch is on ${k.words()} for anyone who can read the repository; the person sees why too. Call pull_request again with the same name (and, say, another base): nothing new is pushed, the person is asked again, and one $noun opens."
+        let words = "Pushed ${l.branch} to $where_ (commit ${l.commit_id}), but there is no $noun: ${p.why}. The branch is on ${k.words()} for anyone who can read the repository; the person sees why too. Call pull_request again with the same name (and, say, another base): the person is asked again, and one $noun opens. If the files are as they were pushed, nothing new is pushed; if they changed since, their new commit is pushed first."
         return tools.call_result(words, false, "{\"branch\":${std.json.encode(l.branch)},\"commit\":${std.json.encode(l.commit_id)},\"pull_request\":null,\"why\":${std.json.encode(p.why)}}")
     }
     let n = forge.numbered(k, p.number)

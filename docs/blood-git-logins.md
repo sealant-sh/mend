@@ -446,15 +446,28 @@ by running them with no network:
 
     Anything else is text. What is code is found once, in the text as written: a character reference or an escape decoded never makes code, and nothing inside code is decoded.
   - A name is also listed as a forge may cut it: without a `_` that ends it (emphasis), a GitHub team to the first `.` of its slug, cut where a bare address starts inside it, and with a backslash escape dropped (`@cat/team\#41` reads `cat/team#41`), except in an HTML block, which keeps the backslash.
-  - **Checked against cmark-gfm**, GitHub's own parser, once, on 320,000 random texts of the pieces that fool readers (indented, longer and shorter fences, lists, quotes, `` \` ``, references, HTML, addresses). Every name GitHub's own patterns read in its text nodes, outside code and links, is in the list: before this check the reader missed one in 462 of 120,000 texts, the mask alone in 288; after, in none. Each kind of miss is a row in `notices_tests.blood`. The parser is not in the repository.
+  - These rules were checked against GitHub's own parser: see "The reader checked against cmark-gfm" below.
   - The title and each commit message are read whole, as no Markdown document: nothing of them is left out.
-  - Character references render as what they name, so each text is read a second time with them decoded (`&#64;ada`, `&commat;ada`, `&#x23;41`, `&num;41` …), and both readings are listed.
+  - Character references render as what they name, and a backslash before punctuation as the punctuation alone. So each text is read three ways: as written, with its references decoded (`&#64;ada`, `&commat;ada`, `&#x23;41`, `&num;41` …), and with its escapes dropped too (an HTML block keeps them). A name in any of the three is listed.
   - A closing keyword closes across a line break or a tab too (`Fixes` on one line, `#41` on the next).
   - The ask holds at most 200 of whom it notifies and 100 links, each at most 200 bytes, with their true counts (`notifies_count`, `links_count`). The console and `mend answer` say "and N more". They are bounded before anything else, so no file a forge runs is dropped to make room for them.
   - The reader runs in time linear in the text: brackets, tags, fences and references are each matched in one pass, and a link's destination, a tag or a link's words is read at most so far (`LINK_SCAN_MAX`, `TAG_SCAN_MAX`). Past that it is not taken as one, and a bare address in it is still found. Its tests read the worst text of each kind, at a description's largest size, in well under a second.
 - **A call whose token the server refuses** (403) is posted again up to six times, with the token the node holds by then, before the agent is told it was refused. A server started again with another list of tools makes each session's tools token anew, and gives it to the node when the turn is told again, moments later.
 - **The agent reads of both tools** in the MCP server's instructions: `land` to share work as a branch, or to update the branch of an open pull request; `pull_request` when the work is ready for review.
 - **Audited.** Every call's end writes `agent.tool_called`, for `land` too. The row holds the tool, the outcome in a word of `store.TOOL_OUTCOMES`, the turn, and the landing and pull request by id. It never holds the title, the description or a forge's words. A turn writes at most 20 rows of its own; past them, one row of the turn (`more`) counts the rest.
+
+### The reader checked against cmark-gfm
+
+On 1 January 2027 the reader (`tools.notifies`) was compared with cmark-gfm 0.29.0.gfm.13, GitHub's own Markdown parser, through the `cmarkgfm` Python wheel (2025.10.22). Neither is in the repository.
+
+- **What was compared.** Random texts of 3 to 40 pieces that fool readers: mentions, teams, references and closing keywords; backtick runs of 1 to 4, `~~~`, info strings, indented fences and fences in lists and quotes; `` \` ``; character references; HTML tags, blocks and comments; autolinks and bare addresses; emphasis; table pipes. Each text was rendered as GitHub renders it (GFM, raw HTML kept). The names GitHub would notify were taken from its text nodes outside `pre`, `code`, `a`, `script`, `style` and comments, with GitHub's own patterns (html-pipeline's mention and team mention, and `#N` / `owner/repo#N` references), and a trailing `-` left off as the reader does. Every one of them had to be in the reader's list for the raw text. More in our list is allowed.
+- **The numbers.** Before (9393fd920): a name missed in 462 of 120,000 texts, 288 of them because the mask hid it. After: none in the same 120,000 (97,887 names), nor in 200,000 of another seed (163,504 names). Each kind of miss found is a row in `notices_tests.blood`.
+- **Run it again whenever the reader's rules change** (`notices.blood`), and add a row for each kind of miss before fixing it. The outline:
+  1. In a scratch directory outside the repository, make a Python venv and `pip install cmarkgfm`.
+  2. A generator writes one JSON line per random text: the text (`t`) and the names GitHub reads in it (`gh`). It renders with `cmarkgfm.github_flavored_markdown_to_html(t, options=CMARK_OPT_UNSAFE)`, collects the rendered text nodes outside the tags above with `html.parser`, and runs the patterns on each node by itself.
+  3. A throwaway Blood test in `pkg/tools`, whose tests may read files, reads the lines. For each it lists `notifies([t], Forge.GitHub)`, lowercased, and records every name of `gh` not in that list, with its text.
+  4. Comparing `notifies([], Forge.GitHub, [t])` too (the raw text with no mask) tells a miss the mask caused from one of how a name is cut.
+  5. Delete the test before committing.
 
 ## GitLab: merge requests from a landing, and merging them
 

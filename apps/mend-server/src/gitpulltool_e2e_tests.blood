@@ -168,18 +168,36 @@ test "an agent's pull_request asks once with its text as written, opens it byte 
             let pushed_half = forge_ref(f, "private/app", "refs/heads/mend/half")
             check(mut failures, !pushed_half.is_empty(), "the branch is on the forge")
             let _ = read_until_settled(port, r.key, sid, t3, 300_000)?
-            // Called again with a base that is there: nothing new to push, the person is asked
-            // again, and one pull request opens from the branch as it is.
+            // Called again with the files as they were pushed: the stand-in agent writes each
+            // prompt into changes.txt after its calls, so that line is taken out first. The person
+            // is asked about the commit the branch holds, and nothing new is pushed; the forge
+            // refuses this base too, so it is half done again.
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && sed -i '$$ d' changes.txt")?
+            put_pr_args(r, sid, PrArgs { name: "half", title: "Into another branch that is not there", base: "nor-this-one" })?
+            let t3a = prompt(port, r.key, sid, "pr:half", mut failures)?
+            let q3a = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, q3a is .Some(x) && x.publish is .Some(a) && a.base == "nor-this-one" && a.commit == pushed_half, "the files unchanged: asked again, about the commit the branch holds: ${std.text.show(q3a)}")
+            if q3a is .Some(x) {
+                let _ = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
+            }
+            let got3a = call_answer(r, sid, "half", 2, 300_000)
+            check(mut failures, got3a.contains("but there is no pull request"), "half done again: $got3a")
+            check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/half") == pushed_half, "the files unchanged: the branch is where it was, nothing pushed again")
+            let _ = read_until_settled(port, r.key, sid, t3a, 300_000)?
+            // Called again with a base that is there, the files changed since (this turn's prompt
+            // is in changes.txt now): the person is asked about the new commit, that is what is
+            // pushed, and one pull request opens from it.
             put_pr_args(r, sid, PrArgs { name: "half", title: "Into a branch that is there", base: "main" })?
             let t3b = prompt(port, r.key, sid, "pr:half", mut failures)?
             let q3b = open_publish(port, r.key, sid, 240_000)
-            check(mut failures, q3b is .Some(x) && x.publish is .Some(a) && a.base == "main" && a.commit == pushed_half, "asked again, about the commit the branch holds: ${std.text.show(q3b)}")
+            let asked_b = match q3b { .Some(x) => match x.publish { .Some(a) => a.commit.clone(), .None => "" }, .None => "" }
+            check(mut failures, q3b is .Some(x) && x.publish is .Some(a) && a.base == "main" && !asked_b.is_empty() && asked_b != pushed_half, "the files changed: asked about their new commit: ${std.text.show(q3b)}")
             if q3b is .Some(x) {
                 let _ = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
             }
-            let got3b = call_answer(r, sid, "half", 2, 300_000)
-            check(mut failures, got3b.contains("opened pull request #2"), "the pull request opens, with no second push: $got3b")
-            check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/half") == pushed_half, "the branch is where it was")
+            let got3b = call_answer(r, sid, "half", 3, 300_000)
+            check(mut failures, got3b.contains("opened pull request #2"), "the pull request opens: $got3b")
+            check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/half") == asked_b, "the commit the person was asked about is the one pushed")
             check(mut failures, gh_pull_rows(f).any({ x => x.0 == 2 && x.3 == "main" && x.4 == "mend/half" }) && gh_pull_rows(f).len() == 2, "GitHub has #2 from mend/half into main, and no more: ${gh_pulls(f)}")
             let _ = read_until_settled(port, r.key, sid, t3b, 300_000)?
 
