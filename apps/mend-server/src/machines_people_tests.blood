@@ -123,9 +123,13 @@ priv fn token_and_removal(name: str) -> bool needs { linux.Sys, std.sys.Net, std
         let t = prompt(l.port, l.r.key, sid, "long", mut failures)?
         check(mut failures, wait_running(l, sid, t, 60_000), "the turn runs")
         // The token is replaced while the turn runs.
-        let rot = std.sys.command(l.r.kit.node)
-        rot.args = ["rotate-token"]
-        rot.env = .Some(machine_env(l, m))
+        // As a person types it, `mend node rotate-token`, when the built CLI is here.
+        let mend_bin = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+        let rot = std.sys.command(if mend_bin.is_empty() { l.r.kit.node.clone() } else { mend_bin.clone() })
+        rot.args = if mend_bin.is_empty() { ["rotate-token"] } else { ["node", "rotate-token"] }
+        let renv = machine_env(l, m)
+        renv.push("MEND_NODE_PROGRAM=${l.r.kit.node}")
+        rot.env = .Some(renv)
         let rotated = std.sys.Process.run_status(rot)?
         check(mut failures, rotated.status == (std.sys.Exit.Code { code: 0 }) && rotated.stdout.contains("replaced"), "rotate-token: ${rotated.stdout} ${rotated.stderr}")
         let seen = read_until_settled(l.port, l.r.key, sid, t, 120_000)?

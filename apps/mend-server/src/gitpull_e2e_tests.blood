@@ -182,6 +182,41 @@ test "a pull request on GitHub from a landing: made once with the commit's words
             // Its record says each change, in order: #1 open then closed, #2 open then merged.
             let states = pull_states(port, r.key, sid)?
             check(mut failures, states == ["open", "closed", "open", "merged", "open"], "the session's record says each change in order: ${std.text.show(states)}")
+            // The rows of docs/blood-cli-commands.md that need a forge (rig F), with the built CLI.
+            let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+            if cli.is_empty() {
+                failures.push("MEND_CLI_BIN is not set: the CLI's forge rows did not run")
+            } else {
+                let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+                let login = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+                check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "1: the CLI logs in: ${login.stderr}")
+                let logins = sh_run("$at logins </dev/null")?
+                check(mut failures, logins.status == (std.sys.Exit.Code { code: 0 }) && logins.stdout.contains("github"), "44: mend logins lists the Git login: ${logins.stdout}${logins.stderr}")
+                let listed = sh_run("$at pr $sid --list </dev/null")?
+                check(mut failures, listed.status == (std.sys.Exit.Code { code: 0 }) && listed.stdout.contains("merged"), "68: mend pr --list lists them: ${listed.stdout}${listed.stderr}")
+                let listed_json = sh_run("$at pr $sid --list --json </dev/null")?
+                check(mut failures, listed_json.status == (std.sys.Exit.Code { code: 0 }) && listed_json.stdout.contains("\"state\""), "68: mend pr --list --json: ${listed_json.stdout}${listed_json.stderr}")
+                let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'by the cli\\n' >> landed.txt")?
+                let landed = sh_run("$at land $sid --as first </dev/null")?
+                check(mut failures, landed.status == (std.sys.Exit.Code { code: 0 }), "63: mend land: ${landed.stdout}${landed.stderr}")
+                let before = count_of(gh_pulls(f), "\"number\"")
+                let shown = sh_run("$at pr $sid --show --title 'Shown only' </dev/null")?
+                check(mut failures, shown.status == (std.sys.Exit.Code { code: 0 }) && "${shown.stdout}${shown.stderr}".contains("Shown only") && count_of(gh_pulls(f), "\"number\"") == before, "66: mend pr --show says what it would send, and GitHub gets nothing: ${shown.stdout}${shown.stderr}")
+                let made = sh_run("$at pr $sid --title 'From the CLI' --body 'By mend pr.' </dev/null")?
+                check(mut failures, made.status == (std.sys.Exit.Code { code: 0 }) && gh_pulls(f).contains("\"title\": \"From the CLI\"") && gh_pulls(f).contains("By mend pr."), "65: mend pr asks for one with that title and body: ${made.stdout}${made.stderr} ${gh_pulls(f)}")
+                let merged = sh_run("$at pr $sid --merge --method merge </dev/null")?
+                check(mut failures, merged.status == (std.sys.Exit.Code { code: 0 }), "67: mend pr --merge: ${merged.stdout}${merged.stderr}")
+                let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'landed with --pr\\n' >> landed.txt")?
+                let with_pr = sh_run("$at land $sid --as second --pr --title 'Landed with --pr' </dev/null")?
+                check(mut failures, with_pr.status == (std.sys.Exit.Code { code: 0 }) && gh_pulls(f).contains("\"title\": \"Landed with --pr\""), "64: mend land --pr lands and asks for one: ${with_pr.stdout}${with_pr.stderr}")
+                let connected = sh_run("printf '%s\\n' '$LEND_TOKEN' | $at connect github --host forge.test:${f.https}")?
+                check(mut failures, connected.status == (std.sys.Exit.Code { code: 0 }), "43: mend connect github --host takes a token the forge accepts: ${connected.stdout}${connected.stderr}")
+                let refused = sh_run("printf '%s\\n' 'ghp_not_a_token_of_the_forges_000000' | $at connect github --host forge.test:${f.https}")?
+                check(mut failures, refused.status != (std.sys.Exit.Code { code: 0 }), "43: one the forge refuses is refused: ${refused.stdout}${refused.stderr}")
+                let removed = sh_run("$at logins remove github --host forge.test:${f.https} </dev/null")?
+                let gl = call(port, "GET", "/git-logins", r.key, "")?
+                check(mut failures, removed.status == (std.sys.Exit.Code { code: 0 }) && !gl.body.contains("forge.test"), "45: mend logins remove github --host: ${removed.stdout}${removed.stderr} ${gl.body}")
+            }
         }
         check(mut failures, ran.is_some(), "ran without errors")
         kill_bg(node)
