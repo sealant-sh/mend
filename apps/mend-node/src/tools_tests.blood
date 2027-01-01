@@ -19,6 +19,13 @@ test "Codex's settings name Mend's MCP server only with tools, asked nothing of 
     assert agent_settings("claude", true, true).is_empty()
 }
 
+test "a post the server refused says nothing was done only if no post of it was heard, and 408 and 429 are waits" {
+    assert refused_words(false) == "Mend's server refused the call: nothing was done"
+    assert refused_words(true).contains("whether it was pushed isn't known")
+    assert refusal_status(400) && refusal_status(401) && refusal_status(409)
+    assert !refusal_status(408) && !refusal_status(429) && !refusal_status(500) && !refusal_status(0)
+}
+
 test "Claude Code is given Mend's MCP server by the guest's link, and allowed to call it" {
     let words = claude_tools()
     assert words.len() == 4 && words[0] == "--mcp-config" && words[2] == "--allowedTools" && words[3] == "mcp__mend"

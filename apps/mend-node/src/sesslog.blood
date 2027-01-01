@@ -188,6 +188,8 @@ pub struct ToolOpRec {
     pub state: str
     pub next_ms: u64 = 0
     pub tries: u64 = 0
+    /// A post of it was heard: the server may have acted on it since.
+    pub heard: bool = false
 }
 
 /// The most requests a session keeps once they are done, so a repeated answer is known.

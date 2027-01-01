@@ -42,6 +42,8 @@ pub fn runs(p: str) -> bool {
 pub struct Links {
     at: Map<str, str>
     led: Vec<str>
+    /// A link at or under a run path leads to the repository's root: every path counts.
+    root: bool = false
 }
 
 /// `links` (every symlink of the commit's tree, path and target) read once.
@@ -55,7 +57,7 @@ pub fn links_of(links: Vec<Changed>) -> Links {
     for l in links {
         if !runs(l.path) { continue }
         let t = resolve_in(k, join_link(l.path, l.link))
-        if !t.is_empty() && !k.led.contains(t) { k.led.push(t) }
+        if t.is_empty() { k.root = true } else if !k.led.contains(t) { k.led.push(t) }
     }
     k
 }
@@ -84,6 +86,7 @@ pub fn resolve_in(k: Links, p: str) -> str {
 
 /// Whether `p` (lower-cased and normal) is at or under where a symlink at or under a run path leads.
 priv fn led_to(k: Links, p: str) -> bool {
+    if k.root { return true }
     for t in k.led { if p == t || p.starts_with("$t/") { return true } }
     false
 }

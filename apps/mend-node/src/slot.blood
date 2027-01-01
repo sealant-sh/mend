@@ -163,6 +163,8 @@ priv struct Slot {
     /// for (tools.blood): the calls this node took are in `st.tool_ops`.
     tools: Option<ToolsNow> = .None
     tools_look_ms: u64 = 0
+    /// When a save for tools was last made (`TOOL_MARK_GAP_MS`).
+    tools_mark_ms: u64 = 0
     /// The highest ask delivered to the guest, in this slot, since its last final save: a turn
     /// whose ask is not above it needs no delivery of its own.
     delivered: u64 = 0

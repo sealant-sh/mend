@@ -21,6 +21,21 @@ priv const TOOL_AGAIN_MS: u64 = 2_000
 priv const TOOL_BACKOFF_MS: u64 = 30_000
 /// How long one post may take: it is on the slot's own thread.
 priv const TOOL_POST_MS: u64 = 5_000
+/// The shortest time between two saves for tools: a process that calls and hangs up in a loop
+/// saves the workspace no more often than this, on the slot's own thread.
+pub const TOOL_MARK_GAP_MS: u64 = 10_000
+
+/// What the agent is told of a call while another is taken: the node carries one at a time.
+pub const ONE_AT_A_TIME: str = "one of Mend's tools is already under way in this session: wait for its answer, then call again"
+
+/// What the agent is told when the server will not take a call: whether anything was done is
+/// known only if no post of it was ever heard.
+pub fn refused_words(heard: bool) -> str {
+    if heard { "Mend's server stopped taking the call: whether it was pushed isn't known: check the session's landings or ask the person" } else { "Mend's server refused the call: nothing was done" }
+}
+
+/// Whether a post's 4xx is the server's refusal, not a wait to post again after (408, 429).
+pub fn refusal_status(status: u16) -> bool { status >= 400 && status < 500 && status != 408 && status != 429 }
 
 /// The session's tools token and the tools it may call, as the server sent them: in memory only,
 /// never shown, as a login's files are; it goes out only in the body of a post.
@@ -62,11 +77,21 @@ pub fn tend_tools(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { s
     }
     for k in calls {
         if (s.st.tool_ops.find { r => r.op == k.op }) is .Some(_) { continue }
-        let allowed = match s.tools { .Some(t) => t.tools.contains(k.tool), .None => false }
-        if !allowed {
+        // No token here yet (a node that started again, before the server sent it again): the
+        // call waits in the guest. One a token that came does not name is refused.
+        let .Some(t) = s.tools.clone() else { continue }
+        if !t.tools.contains(k.tool) {
             let _ = try c.tool_done(k.op, refused_call("Mend's tool ${k.tool} is not on for this session: nothing was done")) // discard: a call not answered now is answered at the next look
             continue
         }
+        // One call at a time: another while one is taken is answered at once, with no save.
+        if (s.st.tool_ops.find { r => r.state == "taken" }) is .Some(_) {
+            let _ = try c.tool_done(k.op, refused_call(ONE_AT_A_TIME)) // discard: a call not answered now is answered at the next look
+            continue
+        }
+        // And no more than one save for tools in `TOOL_MARK_GAP_MS`: a later call waits for it.
+        if now < s.tools_mark_ms + TOOL_MARK_GAP_MS { continue }
+        s.tools_mark_ms = now
         // The files as they are now, saved first: what is asked about is the work as the call
         // found it. A save that fails is posted with why, so the server says it and ends the call.
         let (n, why) = if s.st.moved || lease_fenced(s.cfg.ctx.root, s.st.workspace) { (0u64, "another workspace took over") } else { mark_now(mut c) }
@@ -92,6 +117,7 @@ priv fn post_due(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, now: u64) 
         let said = try post_json<nodeproto.ToolWord, nodeproto.ToolState>(s.cfg.reach, "/node/tools", word, TOOL_POST_MS)
         match said {
             .Ok(st) => {
+                s.st.tool_ops[i].heard = true
                 if st.state == "done" {
                     if r.state == "taken" {
                         let result = if st.result.len() > guestproto.MAX_RESULT_BYTES { refused_call("Mend's answer to this call was too long to give: whether it was done isn't known: check the session's landings or ask the person") } else { st.result.clone() }
@@ -108,11 +134,11 @@ priv fn post_due(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, now: u64) 
                 }
             },
             .Err(a) => {
-                if a.status >= 400 && a.status < 500 {
+                if refusal_status(a.status) {
                     // The server's answer: it will not take the call. The agent is told so.
                     std.Log.log(.Warn, "node.tools", "session ${s.st.session}: the server refused a call of ${r.tool}: ${a.status}", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.ERROR_KIND, "refused"), .Str(telemetry.ERROR_PLACE, "node.tools.post")])
                     if r.state == "taken" {
-                        let gave = try c.tool_done(r.op, refused_call("Mend's server refused the call: nothing was done"))
+                        let gave = try c.tool_done(r.op, refused_call(refused_words(r.heard)))
                         if gave is .Err(_) { continue }
                     }
                     done.push(r.op.clone())

@@ -86,6 +86,11 @@ test "a path counts where a symlink at or under a run path leads, and a run dire
     // Followed through a chain of links too.
     let chain: Vec<Changed> = [Changed { path: ".github/workflows", link: "../wf" }, Changed { path: "wf", link: "real/wf" }]
     assert forge_runs([Changed { path: "real/wf/ci.yml" }], chain, [], false) == ["real/wf/ci.yml"]
+    // A link at a run path to the repository's root: every changed path counts.
+    let root: Vec<Changed> = [Changed { path: ".github/workflows", link: ".." }]
+    assert forge_runs([Changed { path: "src/a.ts" }, Changed { path: "README.md" }], root, [], false) == ["src/a.ts", "README.md"]
+    let abs: Vec<Changed> = [Changed { path: ".gitlab/ci", link: "/" }]
+    assert forge_runs([Changed { path: "x/y" }], abs, [], false) == ["x/y"]
     // The rest of the root files, by name.
     for f in ["azure-pipelines.yaml", ".woodpecker.yaml", "cloudbuild.yml", ".appveyor.yml", "AppVeyor.yml", ".cirrus.yml"] { assert runs(f) }
     assert !runs("docs/appveyor.yml")
