@@ -13,7 +13,7 @@ import { Mark, MARKS_DRAWN_IN_LIST, Shown, ShownText } from "#/components/marked
 import type { Landed, PublishAsk, Request } from "#/lib/conversation.ts";
 import { shortCommit } from "#/lib/landing.ts";
 import { pathParts } from "#/lib/marks.ts";
-import { commitsWords, descriptionWords, saysNothingCame, filesCount, firstMarks, forgeRunsCount, forgeRunsWords, linksUnknownWords, noAnswerWords, opensPull, publishOutcome, savedAt, yesWords } from "#/lib/publish.ts";
+import { BASE_DEFAULT_UNREAD, baseDefaultUnread, baseNotDefault, moreWords, commitsWords, descriptionWords, saysNothingCame, filesCount, firstMarks, forgeRunsCount, forgeRunsWords, linksUnknownWords, noAnswerWords, notifiesWords, opensPull, publishOutcome, savedAt, yesWords } from "#/lib/publish.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
 
 /**
@@ -261,7 +261,15 @@ function PublishCard({ sessionId, request, publish: p, landed, owner, ownerName,
       <p className="text-row text-foreground">
         {pull ? (
           <>
-            <strong className="font-semibold">The agent wants to open a pull request</strong> on <bdi dir="ltr">{p.repository}</bdi>, from <Mono><ShownText text={p.branch} ltr limit={MARKS_DRAWN_IN_LIST} /></Mono> into <Mono><ShownText text={p.base ?? ""} ltr limit={MARKS_DRAWN_IN_LIST} /></Mono>, {login}
+            <strong className="font-semibold">The agent wants to open a pull request</strong> on <bdi dir="ltr">{p.repository}</bdi>, from <Mono><ShownText text={p.branch} ltr limit={MARKS_DRAWN_IN_LIST} /></Mono> into <Mono><ShownText text={p.base ?? ""} ltr limit={MARKS_DRAWN_IN_LIST} /></Mono>
+            {baseDefaultUnread(p) ? <strong className="font-semibold"> ({BASE_DEFAULT_UNREAD})</strong> : null}
+            {baseNotDefault(p) ? (
+              <strong className="font-semibold">
+                {" "}
+                (not the default branch, <Mono><ShownText text={p.base_default ?? ""} ltr limit={MARKS_DRAWN_IN_LIST} /></Mono>)
+              </strong>
+            ) : null}
+            , {login}
             {saved}
           </>
         ) : (
@@ -325,8 +333,9 @@ function PublishCard({ sessionId, request, publish: p, landed, owner, ownerName,
             {(p.body ?? "") === "" ? <p className="text-row text-foreground-2">None.</p> : <Raw label="The description" text={p.body ?? ""} />}
           </div>
           {notifies.length === 0 ? null : (
+            // Whom what goes out would notify, or what it would close: a pull request's text and, for either, the pushed commits' messages.
             <p className="text-row text-foreground">
-              <span className="font-semibold">It would notify:</span>{" "}
+              <span className="font-semibold">{notifiesWords(p)}</span>{" "}
               {notifies.map((n, i) => (
                 // oxlint-disable-next-line no-array-index-key -- the ask doesn't change while it is shown
                 <span key={i}>
@@ -334,6 +343,7 @@ function PublishCard({ sessionId, request, publish: p, landed, owner, ownerName,
                   <ShownText text={n} limit={MARKS_DRAWN_IN_LIST} />
                 </span>
               ))}
+              {moreWords(p.notifies_count, notifies.length)}
             </p>
           )}
           {links.length === 0 ? null : (
@@ -349,11 +359,26 @@ function PublishCard({ sessionId, request, publish: p, landed, owner, ownerName,
                     </span>
                   </li>
                 ))}
+                {moreWords(p.links_count, links.length) === "" ? null : <li>{moreWords(p.links_count, links.length).replace(/^, /, "")}</li>}
               </ul>
             </div>
           )}
         </>
       ) : null}
+      {pull || notifies.length === 0 ? null : (
+        // Whom what goes out would notify, or what it would close: a pull request's text and, for either, the pushed commits' messages.
+        <p className="text-row text-foreground">
+          <span className="font-semibold">{notifiesWords(p)}</span>{" "}
+          {notifies.map((n, i) => (
+            // oxlint-disable-next-line no-array-index-key -- the ask doesn't change while it is shown
+            <span key={i}>
+              {i === 0 ? null : ", "}
+              <ShownText text={n} limit={MARKS_DRAWN_IN_LIST} />
+            </span>
+          ))}
+          {moreWords(p.notifies_count, notifies.length)}
+        </p>
+      )}
       <FileList files={p.files} total={filesCount(p)} cut={p.cut === true} checkpoint={p.checkpoint} at={p.saved_at} onSeeChange={onSeeChange} />
       {marks.char === null && marks.byte === null ? null : (
         // What a mark is, by one this ask holds: never one that sends a person looking for it.

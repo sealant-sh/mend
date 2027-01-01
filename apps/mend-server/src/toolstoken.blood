@@ -8,7 +8,7 @@ namespace mend.server
 // now, so a session that ended or an owner who left stops it.
 
 /// The tools an agent is given.
-pub const AGENT_TOOLS: [str; 1] = ["land"]
+pub const AGENT_TOOLS: [str; 2] = ["land", "pull_request"]
 
 /// The token of session `session` of organization `org` for `tools`, in hex.
 pub fn tools_token(k: LoginKey, org: str, session: str, tools: Vec<str>) -> std.Redacted<str> needs { ossl.Sys } {

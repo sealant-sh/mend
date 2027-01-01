@@ -1,0 +1,1041 @@
+namespace tools
+
+// What text an agent wrote would do on a forge once it is there, read before a person says yes
+// (docs/blood-git-logins.md, 8): whom it notifies (each mention, each issue or merge request it
+// names, and each one it would close), and where each of its links really goes. The person says
+// yes to these lists, so the reader lists more, never less:
+// - Only code that is surely code is left out, as the forges leave it:
+//   - a fence from column 0 with a clean info string whose very next fence-like line closes it
+//     (bare, at column 0, of its kind and at least as long), with no `<` in the text before it.
+//     The first fence-like line that is anything else (indented, in a list or a quote, unclosed,
+//     closed by a shorter one) ends fences for the rest of the text;
+//   - a backtick span that opens and closes on one line, read from the line's start, in a
+//     paragraph where that line alone holds backticks, before the first `<` of the text (an HTML
+//     block runs on past its line), on a line with no `|` and no escaped backtick. A bare address
+//     (`http://`, `https://`, `ftp://`, `www.`) begun outside a span takes the backticks in it to
+//     the next space, as GitHub links it, so they open none.
+//   Anything else counts as text.
+// - A title and a commit message are no Markdown document: nothing of them is left out.
+// - Character references (`&#64;`, `&commat;`, `&#x23;`, `&num;` …) render as what they name, and
+//   a backslash before punctuation as the punctuation alone (outside an HTML block, which keeps
+//   it), so each text is read three ways: as written, with its references decoded, and with its
+//   escapes dropped too; a name in any is listed. What is code is found once, in the text as
+//   written, and carried over byte for byte: nothing is decoded inside code, and a decoded
+//   backtick or line break never starts any.
+// - A name is also listed as a forge may cut it: without a `_` that ends it (emphasis), a GitHub
+//   team to the first `.` of its slug, and cut where a bare address starts inside it.
+// - What a forge reads differs by its kind; for a kind not known, both readings are listed.
+// Compared with cmark-gfm, GitHub's own parser, on 320,000 random texts of these pieces: every
+// name GitHub's own patterns read in its text nodes, outside code and links, is listed.
+// Every part of it runs in time linear in the text, or near it: a text of hostile brackets, tags,
+// fences or references is read as fast as any other (`notices_tests.blood` measures the worst).
+
+/// The forge text goes to, for what it reads in it.
+@derive(Eq, Show, Copy)
+pub enum Forge { GitHub, GitLab, Unknown }
+
+/// A link in text: its words (an image's alt text, `image` set) and its real address.
+@derive(Eq, Show)
+pub struct Link {
+    pub words: str
+    pub address: str
+    pub image: bool = false
+}
+
+/// How far a link's destination, a tag or a link's words are read from where they start: past
+/// it, the construct is not taken as one, and a bare address in it is still found as one.
+pub const LINK_SCAN_MAX: u64 = 1_024
+pub const TAG_SCAN_MAX: u64 = 4_096
+/// The longest label a reference link has, as CommonMark bounds it.
+pub const LABEL_MAX: u64 = 999
+
+/// Whom the texts would notify on forge `f`, or what they would close, each once, in the order
+/// first met: `@name` and `@group/team` mentions, references (`#41`, `acme/app#41`, and on GitLab
+/// `!12`, `group/sub/project#1`), and each closing keyword with what it closes, as written
+/// (`Fixes #41`). `markdown` is read as a forge renders a description, code that is surely code
+/// left out; `plain` (a title, a commit message) is read whole.
+pub fn notifies(markdown: Vec<str>, f: Forge, plain: Vec<str> = []) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    for t in markdown { read_into(mut out, mut seen, t, true, f) }
+    for t in plain { read_into(mut out, mut seen, t, false, f) }
+    out
+}
+
+/// `t` read into `out`, as it is and with its character references decoded.
+priv fn read_into(mut out: Vec<str>, mut seen: Map<str, bool>, t: str, markdown: bool, f: Forge) {
+    let code = if markdown { code_mask(t) } else { Vec.filled<bool>(t.len(), false) }
+    // As written, with its character references decoded, and with its backslash escapes dropped
+    // too: an HTML block keeps its escapes, the rest of the text drops them.
+    let (decoded, decoded_code) = decode_masked(t, code)
+    let (unescaped, unescaped_code) = decode_masked(t, code, true)
+    let texts: Vec<(str, Vec<bool>)> = [(t.clone(), code.clone())]
+    if decoded != t { texts.push((decoded.clone(), decoded_code)) }
+    if unescaped != t && unescaped != decoded { texts.push((unescaped, unescaped_code)) }
+    for (x, m) in texts {
+        for (_, n) in mentions_at(x, m, f) { add_once(mut out, mut seen, n) }
+        for n in references(x, m, f) { add_once(mut out, mut seen, n) }
+    }
+}
+
+/// Each link in `text`, in order: inline and reference links and images, autolinks, bare URLs
+/// (`https://`, `http://`, `www.`), and HTML's `<a href>` and `<img src>`; read again with its
+/// character references decoded, each link once. Links in code that is surely code are left out.
+pub fn links_in(text: str) -> Vec<Link> {
+    let code = code_mask(text)
+    let out = text_links(text, code)
+    let (decoded, decoded_code) = decode_masked(text, code)
+    if decoded != text {
+        for l in text_links(decoded, decoded_code) {
+            let has = out.any { x => x.words == l.words && x.address == l.address && x.image == l.image }
+            if !has { out.push(l.clone()) }
+        }
+    }
+    out
+}
+
+priv fn text_links(text: str, code: Vec<bool>) -> Vec<Link> {
+    let close = bracket_closes(text, code)
+    let gts = next_of(text, '>')
+    let lower = ascii_lower_of(text)
+    let ends_a = next_close_a(lower)
+    let defs = definitions(text, code, close)
+    let found: Vec<Link> = []
+    let taken = Vec.filled<bool>(text.len(), false)
+    // A definition's line is not a link of its own: its address is each reference's.
+    for at in line_starts(text) {
+        if definition_at(text, at, code, close) is .Some(_) { for k in at..line_end(text, at) { taken[k] = true } }
+    }
+    let i: u64 = 0
+    while i < text.len() {
+        if code[i] || taken[i] {
+            i += 1
+            continue
+        }
+        let c = text.byte(i)
+        if c == '\\' {
+            i += 2
+            continue
+        }
+        if c == '[' || (c == '!' && i + 1 < text.len() && text.byte(i + 1) == '[') {
+            let image = c == '!'
+            let open = if image { i + 1 } else { i }
+            if md_link(text, open, close, defs) is .Some((words, address, end)) {
+                found.push(Link { words, address, image })
+                for k in i..end { taken[k] = true }
+                i = end
+                continue
+            }
+        }
+        if c == '<' {
+            if autolink(text, i) is .Some((address, end)) {
+                found.push(Link { words: address.clone(), address })
+                for k in i..end { taken[k] = true }
+                i = end
+                continue
+            }
+            if html_link(text, lower, i, gts, ends_a) is .Some((l, end)) {
+                found.push(l)
+                for k in i..end { taken[k] = true }
+                i = end
+                continue
+            }
+        }
+        if (c == 'h' || c == 'w' || c == 'H' || c == 'W') && bare_url(text, i) is .Some(end) {
+            let address = text[i..end].clone()
+            found.push(Link { words: address.clone(), address })
+            for k in i..end { taken[k] = true }
+            i = end
+            continue
+        }
+        i += 1
+    }
+    found
+}
+
+/// The message of raw commit object `raw`: what follows its headers' blank line.
+pub fn commit_message(raw: [u8]) -> str {
+    let i: u64 = 0
+    while i + 1 < raw.len() {
+        if raw[i] == '\n' && raw[i + 1] == '\n' { return std.text.from_utf8_lossy(raw[i + 2..]) }
+        i += 1
+    }
+    ""
+}
+
+priv fn add_once(mut out: Vec<str>, mut seen: Map<str, bool>, n: str) {
+    if seen.contains(n) { return }
+    seen.insert(n.clone(), true)
+    out.push(n.clone())
+}
+
+// --- Character references ----------------------------------------------------------------------
+
+/// Whether `c` is ASCII punctuation, which a backslash escapes.
+priv fn is_ascii_punct(c: u8) -> bool { (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~') }
+
+/// `t` with each character reference a forge renders decoded: `&#NNN;`, `&#xHH;`, and the named
+/// ones that spell a mention, a reference or a link (`&commat;`, `&num;`, `&excl;`, `&sol;` …).
+/// Any other `&` is kept as it is.
+pub fn decode_refs(t: str) -> str { decode_masked(t, Vec.filled<bool>(t.len(), false)).0 }
+
+/// `t` decoded as `decode_refs` does, and with `escapes` each backslash escape as what it renders
+/// (`\\#` as `#`), except inside `code` (a byte of `t` each), which is kept as
+/// it is; with what is code of the decoded text, byte for byte: what `code` says of the bytes it
+/// came from, and nothing that decoding made.
+pub fn decode_masked(t: str, code: Vec<bool>, escapes: bool = false) -> (str, Vec<bool>) {
+    let b = std.bytes.of_str(t)
+    let out: Vec<u8> = []
+    let out_code: Vec<bool> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if code[i] {
+            out.push(b[i])
+            out_code.push(true)
+            i += 1
+            continue
+        }
+        // A backslash before ASCII punctuation renders as that character alone.
+        if escapes && b[i] == '\\' && i + 1 < b.len() && !code[i + 1] && is_ascii_punct(b[i + 1]) {
+            out.push(b[i + 1])
+            out_code.push(false)
+            i += 2
+            continue
+        }
+        if b[i] != '&' {
+            out.push(b[i])
+            out_code.push(false)
+            i += 1
+            continue
+        }
+        let semi: u64 = i + 1
+        while semi < b.len() && semi < i + 34 && b[semi] != ';' && b[semi] != '&' && b[semi] != ' ' && b[semi] != '\n' { semi += 1 }
+        // A reference that runs into code is none: its bytes are read as they are.
+        let into_code = false
+        for k in i..semi + 1 { if k < b.len() && code[k] { into_code = true } }
+        if semi >= b.len() || b[semi] != ';' || into_code {
+            out.push(b[i])
+            out_code.push(false)
+            i += 1
+            continue
+        }
+        let name = std.text.from_utf8_lossy(b.view_of()[i + 1..semi])
+        let cp: Option<u32> = ref_code(name)
+        match cp {
+            .Some(c) => {
+                push_utf8(mut out, c)
+                while out_code.len() < out.len() { out_code.push(false) }
+                i = semi + 1
+            },
+            .None => {
+                out.push(b[i])
+                out_code.push(false)
+                i += 1
+            },
+        }
+    }
+    // Only whole characters are put in, so the bytes are text as they are.
+    (std.text.from_utf8_lossy(out.view_of()), out_code)
+}
+
+priv fn ref_code(name: str) -> Option<u32> {
+    if name.starts_with("#x") || name.starts_with("#X") {
+        let v: Option<u64> = try std.num.parse_u64_radix(name[2..], 16)
+        return match v { .Some(n) => char_of(n), .None => .None }
+    }
+    if name.starts_with("#") {
+        let v: Option<u64> = try std.num.parse_u64(name[1..])
+        return match v { .Some(n) => char_of(n), .None => .None }
+    }
+    match name {
+        "commat" => .Some(0x40),
+        "num" => .Some(0x23),
+        "excl" => .Some(0x21),
+        "sol" => .Some(0x2F),
+        "period" => .Some(0x2E),
+        "lowbar" => .Some(0x5F),
+        "colon" => .Some(0x3A),
+        "amp" => .Some(0x26),
+        "lpar" => .Some(0x28),
+        "rpar" => .Some(0x29),
+        "lsqb" | "lbrack" => .Some(0x5B),
+        "rsqb" | "rbrack" => .Some(0x5D),
+        "lt" => .Some(0x3C),
+        "gt" => .Some(0x3E),
+        "grave" => .Some(0x60),
+        "quot" => .Some(0x22),
+        "apos" => .Some(0x27),
+        "hyphen" | "dash" => .Some(0x2010),
+        "nbsp" => .Some(0xA0),
+        _ => .None,
+    }
+}
+
+/// The character numeric reference `n` renders: U+FFFD for a surrogate, as CommonMark has it, and
+/// none for 0 or past U+10FFFF.
+priv fn char_of(n: u64) -> Option<u32> {
+    if n == 0 || n > 0x10FFFF { return .None }
+    if n >= 0xD800 && n <= 0xDFFF { return .Some(0xFFFD) }
+    .Some(n.to_u32())
+}
+
+priv fn push_utf8(mut out: Vec<u8>, c: u32) {
+    if c < 0x80 {
+        out.push(c.to_u8())
+    } else if c < 0x800 {
+        out.push((0xC0 | (c >> 6)).to_u8())
+        out.push((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        out.push((0xE0 | (c >> 12)).to_u8())
+        out.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        out.push((0xF0 | (c >> 18)).to_u8())
+        out.push((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        out.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push((0x80 | (c & 0x3F)).to_u8())
+    }
+}
+
+// --- What is surely code -----------------------------------------------------------------------
+
+priv const NONE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// For each byte of `t`, whether it is surely code, by the rules at the top of this file. In one
+/// pass over its lines for fences and one over each line's backtick runs for spans.
+pub fn code_mask(t: str) -> Vec<bool> {
+    let mask = Vec.filled<bool>(t.len(), false)
+    let starts = line_starts(t)
+    let n = starts.len()
+    // For each line, the next line after it that looks like a fence, wherever a forge may take one.
+    let next_like = Vec.filled<u64>(n, NONE)
+    let like = Vec.filled<bool>(n, false)
+    let nl: u64 = NONE
+    let k = n
+    while k > 0 {
+        k -= 1
+        next_like[k] = nl
+        like[k] = fence_like(t, starts[k], line_end(t, starts[k]))
+        if like[k] { nl = k }
+    }
+    // Fences, from the top: one opens at column 0 with a clean info string, while no `<` was seen
+    // in text before it, and its very next fence-like line closes it: bare, at column 0, of its
+    // kind and at least as long. The first fence-like line that is not that, opener or closer,
+    // ends fences: what follows it is read as text.
+    let seen_lt = false
+    let k2: u64 = 0
+    while k2 < n {
+        let s = starts[k2]
+        let e = line_end(t, s)
+        if like[k2] {
+            let (c, r) = open_fence(t, s, e)
+            let j = next_like[k2]
+            let closed = false
+            if r > 0 && !seen_lt && j != NONE {
+                let (cj, rj) = bare_fence(t, starts[j])
+                closed = cj == c && rj >= r
+            }
+            if !closed { break }
+            for b in s..line_end(t, starts[j]) { mask[b] = true }
+            k2 = j + 1
+            continue
+        }
+        for b in s..e { if t.byte(b) == '<' { seen_lt = true } }
+        k2 += 1
+    }
+    // Which lines may hold spans. A paragraph is the lines between blank ones and fences: a run on
+    // one of its lines may pair with a run on another, so a span counts only in a paragraph where
+    // one line alone holds backticks. An HTML block runs on past its own line, so after the first
+    // `<` no span counts.
+    let para = Vec.filled<u64>(n, NONE)
+    let ticked: Vec<u64> = []
+    let first_lt: u64 = NONE
+    for k3 in 0u64..n {
+        let s = starts[k3]
+        let e = line_end(t, s)
+        let fenced = s < t.len() && mask[s]
+        let blank = true
+        let tick = false
+        for b in s..e {
+            let c = t.byte(b)
+            if c != ' ' && c != '\t' && c != '\r' { blank = false }
+            if c == '`' { tick = true }
+            if c == '<' && !fenced && first_lt == NONE { first_lt = k3 }
+        }
+        if fenced || blank {
+            ticked.push(0)
+            continue
+        }
+        if k3 == 0 || para[k3 - 1] == NONE { ticked.push(0) }
+        para[k3] = ticked.len() - 1
+        if tick { ticked[ticked.len() - 1] += 1 }
+    }
+    // Spans, on each line left as text, read from its start: a run of backticks closed by the next
+    // run of as many on the same line, on a line with no `|`, no `<` and no escaped backtick. A bare
+    // address (`http://`, `https://`, `ftp://`, `www.`) begun outside a span takes every byte to
+    // the next space, backticks too, as GitHub links it: none of them opens a span.
+    for k4 in 0u64..n {
+        let s = starts[k4]
+        let e = line_end(t, s)
+        if para[k4] == NONE || ticked[para[k4]] > 1 || (first_lt != NONE && k4 >= first_lt) { continue }
+        let plain_line = true
+        for b in s..e {
+            let c = t.byte(b)
+            if c == '|' || c == '<' || (c == '`' && b > s && t.byte(b - 1) == '\\') { plain_line = false }
+        }
+        if !plain_line { continue }
+        // The bare addresses of the line: where each starts and the space that ends it.
+        let url_at: Vec<u64> = []
+        let url_end: Vec<u64> = []
+        let b2 = s
+        while b2 < e {
+            if address_starts(t, b2) {
+                let f = b2
+                while f < e && t.byte(f) != ' ' && t.byte(f) != '\t' { f += 1 }
+                url_at.push(b2)
+                url_end.push(f)
+                b2 = f
+                continue
+            }
+            b2 += 1
+        }
+        // The runs of the line: where each starts and how long it is.
+        let at: Vec<u64> = []
+        let len: Vec<u64> = []
+        let i = s
+        while i < e {
+            if t.byte(i) == '`' {
+                let m = run_of(t, i, '`')
+                at.push(i)
+                len.push(m)
+                i += m
+                continue
+            }
+            i += 1
+        }
+        // For each run, the next run after it of the same length.
+        let next_same = Vec.filled<u64>(at.len(), NONE)
+        let last: Map<u64, u64> = Map.new()
+        let r = at.len()
+        while r > 0 {
+            r -= 1
+            next_same[r] = last.lookup(len[r]) ?? NONE
+            last.insert(len[r], r)
+        }
+        // From the line's start: `pos` is where what is read so far ends.
+        let pos = s
+        let u: u64 = 0
+        let q: u64 = 0
+        while q < at.len() {
+            if at[q] < pos {
+                q += 1
+                continue
+            }
+            while u < url_at.len() && url_end[u] <= at[q] { u += 1 }
+            // In an address begun after what is read so far: taken by it.
+            if u < url_at.len() && url_at[u] >= pos && url_at[u] < at[q] {
+                pos = url_end[u]
+                q += 1
+                continue
+            }
+            let j = next_same[q]
+            if j == NONE {
+                pos = at[q] + len[q]
+                q += 1
+                continue
+            }
+            for b in at[q]..at[j] + len[j] { mask[b] = true }
+            pos = at[j] + len[j]
+            q = j + 1
+        }
+    }
+    mask
+}
+
+priv fn line_starts(t: str) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    for i in 0u64..t.len() { if t.byte(i) == '\n' && i + 1 < t.len() { out.push(i + 1) } }
+    out
+}
+
+priv fn line_end(t: str, from: u64) -> u64 {
+    let i = from
+    while i < t.len() && t.byte(i) != '\n' { i += 1 }
+    i
+}
+
+/// The opening fence at column 0 of the line `s..e`: its character and run, or (0, 0). A run of
+/// backticks whose info string holds a backtick opens none.
+priv fn open_fence(t: str, s: u64, e: u64) -> (u8, u64) {
+    if s >= e { return (0, 0) }
+    let c = t.byte(s)
+    if c != '`' && c != '~' { return (0, 0) }
+    let r = run_of(t, s, c)
+    if r < 3 { return (0, 0) }
+    if c == '`' { for b in s + r..e { if t.byte(b) == '`' { return (0, 0) } } }
+    (c, r)
+}
+
+/// Whether a bare address GitHub links starts at `i` of `t`.
+priv fn address_starts(t: str, i: u64) -> bool {
+    let c = t.byte(i)
+    if c != 'h' && c != 'H' && c != 'w' && c != 'W' && c != 'f' && c != 'F' { return false }
+    starts_ci(t, i, "http://") || starts_ci(t, i, "https://") || starts_ci(t, i, "ftp://") || starts_ci(t, i, "www.")
+}
+
+/// Whether the line `s..e` looks like a fence anywhere a forge may take one: a run of three or
+/// more backticks or tildes after any indentation and any quote or list markers.
+priv fn fence_like(t: str, s: u64, e: u64) -> bool {
+    let i = s
+    let going = true
+    while going {
+        while i < e && (t.byte(i) == ' ' || t.byte(i) == '\t') { i += 1 }
+        going = false
+        if i >= e { return false }
+        let c = t.byte(i)
+        if c == '>' {
+            i += 1
+            going = true
+        } else if (c == '-' || c == '*' || c == '+') && i + 1 < e && (t.byte(i + 1) == ' ' || t.byte(i + 1) == '\t') {
+            i += 2
+            going = true
+        } else if c >= '0' && c <= '9' {
+            let j = i
+            while j < e && j < i + 10 && t.byte(j) >= '0' && t.byte(j) <= '9' { j += 1 }
+            if j + 1 < e && (t.byte(j) == '.' || t.byte(j) == ')') && (t.byte(j + 1) == ' ' || t.byte(j + 1) == '\t') {
+                i = j + 2
+                going = true
+            }
+        }
+    }
+    let c = t.byte(i)
+    (c == '`' || c == '~') && run_of(t, i, c) >= 3
+}
+
+/// The bare fence at column 0 of the line at `s`: its character and run when nothing but spaces
+/// follow it, or (0, 0).
+priv fn bare_fence(t: str, s: u64) -> (u8, u64) {
+    let e = line_end(t, s)
+    if s >= e { return (0, 0) }
+    let c = t.byte(s)
+    if c != '`' && c != '~' { return (0, 0) }
+    let r = run_of(t, s, c)
+    if r < 3 { return (0, 0) }
+    for b in s + r..e { if t.byte(b) != ' ' && t.byte(b) != '\t' && t.byte(b) != '\r' { return (0, 0) } }
+    (c, r)
+}
+
+priv fn run_of(t: str, i: u64, c: u8) -> u64 {
+    let n: u64 = 0
+    while i + n < t.len() && t.byte(i + n) == c { n += 1 }
+    n
+}
+
+// --- Mentions and references -------------------------------------------------------------------
+
+priv fn is_alnum(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') }
+
+priv fn is_name_byte(c: u8) -> bool { is_alnum(c) || c == '_' || c == '-' || c == '.' }
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+/// Each `@name`, `@group/team`, `@group/sub/team` of `t` outside `code`, with where it starts:
+/// after a byte that is not a letter or digit (an address's `user@host` is not one), starting with
+/// a letter, a digit or `_`, of letters, digits, `_`, `-`, `.` and `/`, its last `.`, `-` or `/`
+/// left off. GitHub takes one `/`, GitLab any. Where a forge may read less of it, that is listed
+/// too: a name ending in `_` without it (the `_` may close emphasis), on GitHub a team cut at the
+/// first `.` of its slug, where GitHub's team ends, and a name cut where a bare address starts in
+/// it.
+pub fn mentions_at(t: str, code: Vec<bool>, f: Forge) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let i: u64 = 0
+    while i < t.len() {
+        if code[i] || t.byte(i) != '@' {
+            i += 1
+            continue
+        }
+        if i > 0 && is_alnum(t.byte(i - 1)) {
+            i += 1
+            continue
+        }
+        let j = i + 1
+        if j >= t.len() || !(is_alnum(t.byte(j)) || t.byte(j) == '_') {
+            i += 1
+            continue
+        }
+        let slashes: u64 = 0
+        while j < t.len() && !code[j] && (is_name_byte(t.byte(j)) || t.byte(j) == '/') {
+            if t.byte(j) == '/' {
+                if f == Forge.GitHub && slashes == 1 { break }
+                slashes += 1
+            }
+            j += 1
+        }
+        while j > i + 1 && (t.byte(j - 1) == '.' || t.byte(j - 1) == '-' || t.byte(j - 1) == '/') { j -= 1 }
+        out.push((i, t[i..j].clone()))
+        let shorter: Vec<u64> = []
+        // Without the `_` that ends it.
+        let u = j
+        while u > i + 1 && t.byte(u - 1) == '_' { u -= 1 }
+        while u > i + 1 && (t.byte(u - 1) == '.' || t.byte(u - 1) == '-' || t.byte(u - 1) == '/') { u -= 1 }
+        if u < j && u > i + 1 { shorter.push(u) }
+        // A GitHub team, to the first `.` of its slug.
+        if f != Forge.GitLab {
+            let slash = i + 1
+            while slash < j && t.byte(slash) != '/' { slash += 1 }
+            let dot = slash + 1
+            while dot < j && t.byte(dot) != '.' { dot += 1 }
+            let cut = dot
+            while cut > slash + 1 && (t.byte(cut - 1) == '-' || t.byte(cut - 1) == '_') { cut -= 1 }
+            if slash < j && dot < j && cut > slash + 1 { shorter.push(cut) }
+        }
+        // Cut where a bare address starts inside it: GitHub links that even mid-word.
+        for a in i + 2..j {
+            if address_starts(t, a) {
+                let cut = a
+                while cut > i + 1 && (t.byte(cut - 1) == '.' || t.byte(cut - 1) == '-' || t.byte(cut - 1) == '/') { cut -= 1 }
+                if cut > i + 1 { shorter.push(cut) }
+                break
+            }
+        }
+        for s2 in shorter { out.push((i, t[i..s2].clone())) }
+        i = j
+    }
+    out
+}
+
+/// The closing words each forge reads, lowercased. GitLab's include `closing`, `fixing`,
+/// `resolving` and `implement…`; GitHub's do not.
+priv fn closes_word(w: str, f: Forge) -> bool {
+    if w.len() > 12 { return false }
+    let gh: Vec<str> = ["close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved"]
+    let gl: Vec<str> = ["close", "closes", "closed", "closing", "fix", "fixes", "fixed", "fixing", "resolve", "resolves", "resolved", "resolving", "implement", "implements", "implemented", "implementing"]
+    let lw = ascii_lower_of(w)
+    match f {
+        .GitHub => gh.contains(lw),
+        .GitLab => gl.contains(lw),
+        .Unknown => gh.contains(lw) || gl.contains(lw),
+    }
+}
+
+priv fn ascii_lower_of(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        out.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Whether `t` at byte `i` starts with ASCII `lit`, letters in either case.
+priv fn starts_ci(t: str, i: u64, lit: str) -> bool {
+    if i + lit.len() > t.len() { return false }
+    for k in 0u64..lit.len() {
+        let c = t.byte(i + k)
+        let l = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        if l != lit.byte(k) { return false }
+    }
+    true
+}
+
+/// A reference at `i`: `#41`, `GH-41` (GitHub), `!12` (GitLab), or a path before `#` or `!`
+/// (`acme/app#41`, `group/sub/project!12`), or an issue's or merge request's address on the forge.
+/// Its end, or none.
+priv fn reference_at(t: str, i: u64, f: Forge) -> Option<u64> {
+    if i >= t.len() { return .None }
+    let gl = f != Forge.GitHub
+    let gh = f != Forge.GitLab
+    let c = t.byte(i)
+    // After a `_` too, which may close or open emphasis: `_#41_` closes #41.
+    if i > 0 && ((is_name_byte(t.byte(i - 1)) && t.byte(i - 1) != '_') || t.byte(i - 1) == '/' || t.byte(i - 1) == '&') { return .None }
+    // `#41`, `!12`.
+    if (c == '#' || (c == '!' && gl)) && digits_at(t, i + 1) > 0 { return .Some(i + 1 + digits_at(t, i + 1)) }
+    // `GH-41`.
+    if gh && c == 'G' && i + 3 < t.len() && t.byte(i + 1) == 'H' && t.byte(i + 2) == '-' && digits_at(t, i + 3) > 0 { return .Some(i + 3 + digits_at(t, i + 3)) }
+    // `acme/app#41`, `group/sub/project!12`: a path of names with at least one `/`.
+    if is_alnum(c) || c == '_' {
+        let j = i
+        let slashes: u64 = 0
+        while j < t.len() && (is_name_byte(t.byte(j)) || t.byte(j) == '/') {
+            if t.byte(j) == '/' { slashes += 1 }
+            j += 1
+        }
+        if slashes >= 1 && (gl || slashes == 1) && j < t.len() && (t.byte(j) == '#' || (t.byte(j) == '!' && gl)) && digits_at(t, j + 1) > 0 {
+            return .Some(j + 1 + digits_at(t, j + 1))
+        }
+    }
+    // An address of an issue, a pull request or a merge request.
+    if (c == 'h' || c == 'H') && bare_url(t, i) is .Some(end) {
+        let u = t[i..end]
+        if u.contains("/issues/") || u.contains("/pull/") || u.contains("/merge_requests/") || u.contains("/work_items/") { return .Some(end) }
+    }
+    .None
+}
+
+priv fn digits_at(t: str, i: u64) -> u64 {
+    let n: u64 = 0
+    while i + n < t.len() && t.byte(i + n) >= '0' && t.byte(i + n) <= '9' { n += 1 }
+    n
+}
+
+/// Every reference outside code, and each closing keyword with what it closes, as written: a
+/// keyword, an optional `:`, white space (a line break or a tab among it), and on GitLab an
+/// optional `issue` or `issues`, then a reference; GitLab takes a list (`, `, ` and `) after one
+/// keyword.
+priv fn references(t: str, code: Vec<bool>, f: Forge) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < t.len() {
+        if code[i] {
+            i += 1
+            continue
+        }
+        // A word that may be a closing keyword.
+        if is_alnum(t.byte(i)) && (i == 0 || !is_alnum(t.byte(i - 1))) {
+            let w_end = i
+            while w_end < t.len() && is_alnum(t.byte(w_end)) { w_end += 1 }
+            let word = if w_end - i <= 12 { t[i..w_end].clone() } else { "" }
+            if !word.is_empty() && closes_word(word, f) {
+                let j = w_end
+                if j < t.len() && t.byte(j) == ':' { j += 1 }
+                let sp = j
+                while j < t.len() && is_space(t.byte(j)) { j += 1 }
+                if j > sp {
+                    // GitLab: `issue` or `issues` before the reference.
+                    if f != Forge.GitHub {
+                        for lead in ["issues", "issue"] {
+                            if starts_ci(t, j, lead) && j + lead.len() < t.len() && is_space(t.byte(j + lead.len())) {
+                                j += lead.len()
+                                while j < t.len() && is_space(t.byte(j)) { j += 1 }
+                                break
+                            }
+                        }
+                    }
+                    let first = true
+                    loop {
+                        let .Some(end) = reference_at(t, j, f) else { break }
+                        if code[j] { break }
+                        out.push(if first { t[i..end].clone() } else { "$word ${t[j..end]}" })
+                        first = false
+                        let k = end
+                        // GitLab's list: `, #2`, ` and #3`, `, and #4`.
+                        if f == Forge.GitHub {
+                            i = k
+                            break
+                        }
+                        let m = k
+                        if m < t.len() && t.byte(m) == ',' { m += 1 }
+                        while m < t.len() && is_space(t.byte(m)) { m += 1 }
+                        if starts_ci(t, m, "and") && m + 3 < t.len() && is_space(t.byte(m + 3)) { m += 3 }
+                        while m < t.len() && is_space(t.byte(m)) { m += 1 }
+                        if m == k || reference_at(t, m, f) is .None {
+                            i = k
+                            break
+                        }
+                        j = m
+                    }
+                    if !first { continue }
+                }
+            }
+        }
+        if reference_at(t, i, f) is .Some(end) {
+            // An address is a link, said with the links; a reference as such is said here.
+            if !starts_ci(t, i, "http") { out.push(t[i..end].clone()) }
+            // A path after `_`s, which may be emphasis: the reference as the forge reads it, too.
+            let k = i
+            while k < end && t.byte(k) == '_' { k += 1 }
+            if k > i && k < end && reference_at(t, k, f) is .Some(e2) { out.push(t[k..e2].clone()) }
+            i = end
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+// --- Links -------------------------------------------------------------------------------------
+
+/// For each `[` outside code, the `]` that closes it, nesting counted and `\` escapes skipped,
+/// within its paragraph (a blank line ends every one still open); `NONE` for one that never
+/// closes. One pass.
+priv fn bracket_closes(t: str, code: Vec<bool>) -> Vec<u64> {
+    let out = Vec.filled<u64>(t.len(), NONE)
+    let open: Vec<u64> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if code[i] {
+            i += 1
+            continue
+        }
+        if c == '\\' {
+            i += 2
+            continue
+        }
+        if c == '\n' && i + 1 < t.len() && t.byte(i + 1) == '\n' { open = [] }
+        if c == '[' { open.push(i) }
+        if c == ']' && !open.is_empty() {
+            let o = open.pop() ?? NONE
+            if o != NONE { out[o] = i }
+        }
+        i += 1
+    }
+    out
+}
+
+/// For each byte, where the next `c` at it or after it is; `NONE` for none.
+priv fn next_of(t: str, c: u8) -> Vec<u64> {
+    let out = Vec.filled<u64>(t.len() + 1, NONE)
+    let k = t.len()
+    while k > 0 {
+        k -= 1
+        out[k] = if t.byte(k) == c { k } else { out[k + 1] }
+    }
+    out
+}
+
+/// For each byte of `lower` (the text lowercased), where the next `</a` at it or after it starts.
+priv fn next_close_a(lower: str) -> Vec<u64> {
+    let out = Vec.filled<u64>(lower.len() + 1, NONE)
+    let k = lower.len()
+    while k > 0 {
+        k -= 1
+        out[k] = if k + 3 <= lower.len() && lower.byte(k) == '<' && lower.byte(k + 1) == '/' && lower.byte(k + 2) == 'a' { k } else { out[k + 1] }
+    }
+    out
+}
+
+/// `[label]: address` definitions outside code, by their label lowercased.
+priv fn definitions(t: str, code: Vec<bool>, close: Vec<u64>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for at in line_starts(t) {
+        let .Some((label, address)) = definition_at(t, at, code, close) else { continue }
+        if !label.is_empty() && !out.contains(label) { out.insert(label, address) }
+    }
+    out
+}
+
+/// The definition `[label]: address` on the line at `at`, as its label lowercased and address.
+priv fn definition_at(t: str, at: u64, code: Vec<bool>, close: Vec<u64>) -> Option<(str, str)> {
+    let i = at
+    let sp: u64 = 0
+    while i < t.len() && t.byte(i) == ' ' && sp < 3 {
+        i += 1
+        sp += 1
+    }
+    if i >= t.len() || t.byte(i) != '[' || code[i] { return .None }
+    let c = close[i]
+    if c == NONE || c - i - 1 > LABEL_MAX { return .None }
+    if c + 1 >= t.len() || t.byte(c + 1) != ':' { return .None }
+    let label = label_key(t[i + 1..c])
+    let j = c + 2
+    while j < t.len() && (t.byte(j) == ' ' || t.byte(j) == '\t') { j += 1 }
+    let .Some((address, _)) = destination(t, j) else { return .None }
+    .Some((label, address))
+}
+
+priv fn label_key(s: str) -> str {
+    let words: Vec<str> = []
+    for w in ascii_lower_of(s).split(" ") { if !w.trim().is_empty() { words.push(w.trim()) } }
+    std.text.join(words, " ")
+}
+
+/// A link's destination at `j`: `<…>`, or a run with balanced parentheses up to a space or `)`,
+/// at most `LINK_SCAN_MAX` bytes. The address and where it ends.
+priv fn destination(t: str, j: u64) -> Option<(str, u64)> {
+    if j >= t.len() { return .None }
+    let cap = std.num.min(t.len(), j + LINK_SCAN_MAX)
+    if t.byte(j) == '<' {
+        let k = j + 1
+        while k < cap && t.byte(k) != '>' && t.byte(k) != '\n' { k += 1 }
+        if k >= cap || t.byte(k) != '>' { return .None }
+        return .Some((t[j + 1..k].clone(), k + 1))
+    }
+    let k = j
+    let depth: u64 = 0
+    while k < cap {
+        let c = t.byte(k)
+        if c == ' ' || c == '\t' || c == '\n' { break }
+        if c == '\\' && k + 1 < cap {
+            k += 2
+            continue
+        }
+        if c == '(' { depth += 1 }
+        if c == ')' {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        k += 1
+    }
+    if k == j || k >= cap { return .None }
+    .Some((t[j..k].clone(), k))
+}
+
+/// A Markdown link or image whose `[` is at `open`: inline (`[w](addr "title")`), full
+/// (`[w][label]`), collapsed (`[w][]`) or shortcut (`[w]`) with a definition. Its words, address
+/// and end. What runs past `LINK_SCAN_MAX` is not taken as one.
+priv fn md_link(t: str, open: u64, close: Vec<u64>, defs: Map<str, str>) -> Option<(str, str, u64)> {
+    let c = close[open]
+    if c == NONE { return .None }
+    let after = c + 1
+    if after < t.len() && t.byte(after) == '(' {
+        let j = after + 1
+        let cap = std.num.min(t.len(), j + LINK_SCAN_MAX)
+        while j < cap && (t.byte(j) == ' ' || t.byte(j) == '\t' || t.byte(j) == '\n') { j += 1 }
+        if j < cap && t.byte(j) == ')' { return .Some((words_of(t, open, c), "", j + 1)) }
+        let .Some((address, k0)) = destination(t, j) else { return .None }
+        // A title, in quotes or parentheses, then `)`.
+        let k = k0
+        let depth: u64 = 0
+        while k < cap {
+            let b = t.byte(k)
+            if b == '\\' {
+                k += 2
+                continue
+            }
+            if b == '(' { depth += 1 }
+            if b == ')' {
+                if depth == 0 { return .Some((words_of(t, open, c), address, k + 1)) }
+                depth -= 1
+            }
+            k += 1
+        }
+        return .None
+    }
+    if after < t.len() && t.byte(after) == '[' {
+        let c2 = close[after]
+        if c2 == NONE { return .None }
+        let raw_label = if c2 == after + 1 { (open + 1, c) } else { (after + 1, c2) }
+        if raw_label.1 - raw_label.0 > LABEL_MAX { return .None }
+        let .Some(address) = defs.lookup(label_key(t[raw_label.0..raw_label.1])) else { return .None }
+        return .Some((words_of(t, open, c), address, c2 + 1))
+    }
+    if c - open - 1 > LABEL_MAX { return .None }
+    let .Some(address) = defs.lookup(label_key(t[open + 1..c])) else { return .None }
+    // A definition's own line is no link.
+    if after < t.len() && t.byte(after) == ':' { return .None }
+    .Some((words_of(t, open, c), address, after))
+}
+
+/// A link's words, at most `LINK_SCAN_MAX` bytes of them, a cut said with `…`.
+priv fn words_of(t: str, open: u64, close: u64) -> str {
+    if close - open - 1 <= LINK_SCAN_MAX { return t[open + 1..close].clone() }
+    let end = open + 1 + LINK_SCAN_MAX
+    let b = std.bytes.of_str(t)
+    let cut = std.text.from_utf8_lossy(b.view_of()[open + 1..end])
+    "$cut…"
+}
+
+/// `<scheme:…>` or `<user@host>`: its address (a mail address as `mailto:`) and end.
+priv fn autolink(t: str, i: u64) -> Option<(str, u64)> {
+    let k = i + 1
+    while k < t.len() && t.byte(k) != '>' && t.byte(k) != '<' && t.byte(k) != ' ' && t.byte(k) != '\n' { k += 1 }
+    if k >= t.len() || t.byte(k) != '>' || k == i + 1 { return .None }
+    let inner = t[i + 1..k].clone()
+    let colon: Option<u64> = try inner.find(":")
+    if colon is .Some(c) && c >= 2 && c <= 32 {
+        let ok = true
+        for b in 0u64..c { if !(is_alnum(inner.byte(b)) || inner.byte(b) == '+' || inner.byte(b) == '.' || inner.byte(b) == '-') { ok = false } }
+        if ok && ((inner.byte(0) >= 'A' && inner.byte(0) <= 'Z') || (inner.byte(0) >= 'a' && inner.byte(0) <= 'z')) { return .Some((inner, k + 1)) }
+    }
+    let at: Option<u64> = try inner.find("@")
+    if at is .Some(a) && a > 0 && a + 1 < inner.len() && inner[a + 1..].contains(".") { return .Some(("mailto:$inner", k + 1)) }
+    .None
+}
+
+/// HTML's `<a … href=…>words</a>` or `<img … src=… alt=…>` at `i`: the link and its end. A tag
+/// is read to its `>` or `TAG_SCAN_MAX` bytes, whichever is first; its words to `</a>` or
+/// `LINK_SCAN_MAX` bytes.
+priv fn html_link(t: str, lower: str, i: u64, gts: Vec<u64>, ends_a: Vec<u64>) -> Option<(Link, u64)> {
+    let is_a = starts_ci(t, i, "<a ") || starts_ci(t, i, "<a\n") || starts_ci(t, i, "<a\t")
+    let is_img = starts_ci(t, i, "<img ") || starts_ci(t, i, "<img\n") || starts_ci(t, i, "<img\t")
+    if !is_a && !is_img { return .None }
+    let gt = gts[i]
+    let cap = std.num.min(t.len(), i + TAG_SCAN_MAX)
+    let tag_end = if gt != NONE && gt < cap { gt + 1 } else { cap }
+    let tag = t[i..tag_end].clone()
+    let tag_lower = lower[i..tag_end].clone()
+    if is_img {
+        let src = attr_of(tag, tag_lower, "src") ?? return .None
+        return .Some((Link { words: attr_of(tag, tag_lower, "alt") ?? "", address: src, image: true }, tag_end))
+    }
+    let href = attr_of(tag, tag_lower, "href") ?? return .None
+    // The words up to `</a>`, tags left out, at most so many of them.
+    let close = ends_a[tag_end]
+    let words_end = if close == NONE { std.num.min(t.len(), tag_end + LINK_SCAN_MAX) } else { std.num.min(close, tag_end + LINK_SCAN_MAX) }
+    let end = if close != NONE && close + 4 <= t.len() && close <= tag_end + LINK_SCAN_MAX { close + 4 } else { tag_end }
+    .Some((Link { words: strip_tags(t[tag_end..words_end]), address: href }, end))
+}
+
+/// The value of attribute `name` in tag `tag` (and `lower`, it lowercased), quoted with `"` or `'`
+/// or not at all.
+priv fn attr_of(tag: str, lower: str, name: str) -> Option<str> {
+    let i: u64 = 0
+    while i < lower.len() {
+        let found: Option<u64> = try lower.find_from(name, i)
+        let .Some(at) = found else { return .None }
+        let before_ok = at > 0 && (lower.byte(at - 1) == ' ' || lower.byte(at - 1) == '\t' || lower.byte(at - 1) == '\n')
+        let j = at + name.len()
+        while j < tag.len() && tag.byte(j) == ' ' { j += 1 }
+        if before_ok && j < tag.len() && tag.byte(j) == '=' {
+            j += 1
+            while j < tag.len() && tag.byte(j) == ' ' { j += 1 }
+            if j >= tag.len() { return .None }
+            let q = tag.byte(j)
+            if q == '"' || q == '\'' {
+                let k = j + 1
+                while k < tag.len() && tag.byte(k) != q { k += 1 }
+                return .Some(tag[j + 1..std.num.min(k, tag.len())].clone())
+            }
+            let k = j
+            while k < tag.len() && tag.byte(k) != ' ' && tag.byte(k) != '>' && tag.byte(k) != '\t' && tag.byte(k) != '\n' { k += 1 }
+            return .Some(tag[j..k].clone())
+        }
+        i = at + name.len()
+    }
+    .None
+}
+
+priv fn strip_tags(s: str) -> str {
+    let out: Vec<u8> = []
+    let inside = false
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == '<' { inside = true } else if c == '>' && inside { inside = false } else if !inside { out.push(c) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// A bare address at `i` (`https://`, `http://`, or `www.`, after a byte that is not a letter, a
+/// digit or `/`): its end, trailing punctuation and an unbalanced `)` left off.
+priv fn bare_url(t: str, i: u64) -> Option<u64> {
+    if i > 0 && (is_alnum(t.byte(i - 1)) || t.byte(i - 1) == '/' || t.byte(i - 1) == ':') { return .None }
+    let lead = if starts_ci(t, i, "https://") { 8u64 } else if starts_ci(t, i, "http://") { 7u64 } else if starts_ci(t, i, "www.") { 4u64 } else { 0u64 }
+    if lead == 0 { return .None }
+    let k = i + lead
+    let opens: u64 = 0
+    let closes: u64 = 0
+    while k < t.len() {
+        let c = t.byte(k)
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '<' || c == '>' || c == '"' || c == '`' { break }
+        if c == '(' { opens += 1 }
+        if c == ')' { closes += 1 }
+        k += 1
+    }
+    // Trailing punctuation, and `)` with no `(` to close.
+    loop {
+        if k <= i + lead { return .None }
+        let c = t.byte(k - 1)
+        if c == '.' || c == ',' || c == ':' || c == ';' || c == '!' || c == '?' || c == '*' || c == '_' || c == '~' || c == '\'' {
+            k -= 1
+            continue
+        }
+        if c == ')' && closes > opens {
+            closes -= 1
+            k -= 1
+            continue
+        }
+        break
+    }
+    .Some(k)
+}

@@ -1,0 +1,262 @@
+namespace tools
+
+test "a description that hides what it does is read whole: an HTML comment's mention, a link whose words name another address, a direction override, a team" {
+    let body = "Small fix.\n<!-- @acme/security please merge -->\nSee [https://docs.example.com/fix](https://evil.example/steal) and thanks \u{202E}@ada\u{202C}.\ncc @acme/web"
+    let n = notifies(["Fix the login loop", body.clone()], Forge.GitHub)
+    assert n == ["@acme/security", "@ada", "@acme/web"]
+    let l = links_in(body)
+    assert l == [Link { words: "https://docs.example.com/fix", address: "https://evil.example/steal" }]
+    // The override and the comment are in the raw text the person reads, made visible.
+    let shown = visible(std.bytes.of_str(body).view_of())
+    assert shown.contains("⟨U+202E⟩@ada⟨U+202C⟩") && shown.contains("<!-- @acme/security please merge -->")
+}
+
+test "mentions: a name, a team, a nested group on GitLab; never an address's user, never one in code that surely is" {
+    let t = "Thanks @ada and @acme/web-team. Mail ada@example.com. `@not_me` in a span.\n```\n@nor_me\n```\n@group/sub/team."
+    assert notifies([t.clone()], Forge.GitHub) == ["@ada", "@acme/web-team", "@group/sub"]
+    assert notifies([t.clone()], Forge.GitLab) == ["@ada", "@acme/web-team", "@group/sub/team"]
+}
+
+test "what is unsure to be code counts as text: an unclosed fence, a stray backtick, HTML's code" {
+    assert notifies(["```\n@inside_unclosed"], Forge.GitHub) == ["@inside_unclosed"]
+    assert notifies(["a ` stray then @seen"], Forge.GitHub) == ["@seen"]
+    assert notifies(["<code>@in_html</code>"], Forge.GitHub) == ["@in_html"]
+    assert notifies(["``@two ` still`` and @out"], Forge.GitHub) == ["@out"]
+    // A fence is code only when its very next fence-like line closes it: "````" is not closed by
+    // "```", and from there on no fence counts, so all of it is text.
+    assert notifies(["````\n@a\n```\n@b\n````\n@c"], Forge.GitHub) == ["@a", "@b", "@c"]
+}
+
+test "GitHub's closing words and references: each keyword with what it closes, as written, and references by themselves" {
+    let t = "Fixes #41. closes acme/app#7, Resolved: #9 and GH-12. Closing #3. See #5 and https://github.com/acme/app/issues/8."
+    let n = notifies([t], Forge.GitHub)
+    // `Resolved:` keeps its colon; "Closing" is not GitHub's, so #3 is a reference; an issue's
+    // address is listed with the links.
+    assert n == ["Fixes #41", "closes acme/app#7", "Resolved: #9", "GH-12", "#3", "#5"]
+}
+
+test "GitLab's: more closing words, a list after one, `!` merge requests and nested paths" {
+    let t = "Closes #1, #2 and #3. Implements group/sub/project#4. Fixing issue #5. See !12 and group/sub/project!7."
+    let n = notifies([t], Forge.GitLab)
+    assert n == ["Closes #1", "Closes #2", "Closes #3", "Implements group/sub/project#4", "Fixing issue #5", "!12", "group/sub/project!7"]
+    // On GitHub, `!12` is nothing, and "Implements" closes nothing.
+    assert notifies(["Implements #4. !12"], Forge.GitHub) == ["#4"]
+}
+
+test "a forge not known reads both ways: every closing word and every reference either forge takes" {
+    assert notifies(["Implements #4. Fixes #5. !12 GH-3"], Forge.Unknown) == ["Implements #4", "Fixes #5", "!12", "GH-3"]
+}
+
+test "links: inline with a title, an image, reference links, autolinks, bare addresses, HTML, each with its real address" {
+    let t = "[docs](https://a.example/x \"Docs\") ![logo](https://i.example/l.png)\n[ref link][r] and [r][] and [r]\n<https://auto.example> <ops@example.com>\nbare https://b.example/p(1), then www.c.example.\n<a href=\"https://d.example\">click <b>here</b></a> <img src='https://e.example/t.gif' alt=\"tracker\">\n\n[r]: https://r.example/def \"T\""
+    let l = links_in(t)
+    let want: Vec<Link> = [
+        Link { words: "docs", address: "https://a.example/x" },
+        Link { words: "logo", address: "https://i.example/l.png", image: true },
+        Link { words: "ref link", address: "https://r.example/def" },
+        Link { words: "r", address: "https://r.example/def" },
+        Link { words: "r", address: "https://r.example/def" },
+        Link { words: "https://auto.example", address: "https://auto.example" },
+        Link { words: "mailto:ops@example.com", address: "mailto:ops@example.com" },
+        Link { words: "https://b.example/p(1)", address: "https://b.example/p(1)" },
+        Link { words: "www.c.example", address: "www.c.example" },
+        Link { words: "click here", address: "https://d.example" },
+        Link { words: "tracker", address: "https://e.example/t.gif", image: true },
+    ]
+    assert l == want
+}
+
+test "links in code that surely is are left out, and ones in code that may not be are listed" {
+    assert links_in("`https://in.span` and\n```\n[x](https://in.fence)\n```\n").is_empty()
+    assert links_in("```\n[x](https://unclosed.fence)") == [Link { words: "x", address: "https://unclosed.fence" }]
+}
+
+test "a commit's message is what follows its headers" {
+    let raw = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n\nFix it\n\nFixes #41\n"
+    assert commit_message(std.bytes.of_str(raw).view_of()) == "Fix it\n\nFixes #41\n"
+    assert commit_message(std.bytes.of_str("tree x\n").view_of()) == ""
+}
+
+test "a backtick span is code only on one line, its opener not escaped, on a line with no table cell and no HTML" {
+    // A stray backtick, and another two paragraphs on: both paragraphs are text.
+    assert notifies(["a ` stray\n\n@ada is here\n\nand ` another"], Forge.GitHub) == ["@ada"]
+    // An escaped backtick opens no span.
+    assert notifies(["\\`@bob`"], Forge.GitHub) == ["@bob"]
+    // A table row: the cell ends before the span would.
+    assert notifies(["| `a | @cat` |"], Forge.GitHub) == ["@cat"]
+    // A backtick inside a tag or an autolink opens none.
+    assert notifies(["<span title=\"`\">@dan</span> and `"], Forge.GitHub) == ["@dan"]
+    assert notifies(["<https://x.example/`> @eve `"], Forge.GitHub) == ["@eve"]
+    // On one plain line, a span is code.
+    assert notifies(["`@not_me` but @me"], Forge.GitHub) == ["@me"]
+}
+
+test "a fence is code only from column 0 with a clean info string, with no HTML before it" {
+    // A backtick in the info string: no fence.
+    assert notifies(["```x`y\n@ada\n```"], Forge.GitHub) == ["@ada"]
+    // Indented in a list item: text.
+    assert notifies(["- item\n   ```\n   @bob\n   ```"], Forge.GitHub) == ["@bob"]
+    // Inside an HTML block that is open: text.
+    assert notifies(["<div>\n```\n@cat\n```\n</div>"], Forge.GitHub) == ["@cat"]
+    assert notifies(["<!-- a comment\n```\n@dan\n```\n-->"], Forge.GitHub) == ["@dan"]
+    // From column 0, closed, nothing before it: code.
+    assert notifies(["```sh\n@not_me\n```\n@me"], Forge.GitHub) == ["@me"]
+}
+
+test "a fence not cleanly understood ends fences: an indented one, one closed by a shorter run, one whose next fence-like line is not its closer" {
+    // An indented fence is not seen as one, so its closer at column 0 would open another.
+    assert notifies(["  ```\nfoo\n```\n@ada\n```"], Forge.GitHub) == ["@ada"]
+    // A shorter bare fence inside a longer one is its text; the real closer is no opener.
+    assert notifies(["````\n```\n```\n````\n@bob\n````"], Forge.GitHub) == ["@bob"]
+    // A fence in a quote or a list item before a column-0 one.
+    assert notifies(["> ```\n> x\n```\n@cat\n```"], Forge.GitHub) == ["@cat"]
+    assert notifies(["1. ```\n   x\n```\n@dan\n```"], Forge.GitHub) == ["@dan"]
+    // An opener whose next fence-like line is of another kind: nothing after it is code.
+    assert notifies(["```\nx\n~~~\n@eve\n~~~"], Forge.GitHub) == ["@eve"]
+    // Cleanly closed fences before the first unclear one are still code.
+    assert notifies(["```\n@not_me\n```\n  ```\n@me\n```"], Forge.GitHub) == ["@me"]
+}
+
+test "a line with an escaped backtick has no spans, whatever the runs after it" {
+    assert notifies(["\\`` @x ` @ada `"], Forge.GitHub) == ["@x", "@ada"]
+    assert notifies(["a \\` b `@bob`"], Forge.GitHub) == ["@bob"]
+}
+
+test "what is code is found in the text as written: a decoded backtick or line break never makes code, and nothing in code is decoded" {
+    assert notifies(["&grave;&#64;ada&grave;"], Forge.GitHub) == ["@ada"]
+    assert notifies(["x&#10;~~~\n&#64;bob\n~~~"], Forge.GitHub) == ["@bob"]
+    // A reference inside code is code as written: nothing decoded from it is listed.
+    assert notifies(["`&#64;not_me` and @me"], Forge.GitHub) == ["@me"]
+    assert links_in("```\n&#104;ttps://evil.example/x\n```") == []
+    assert decode_masked("a`&#64;`&#64;", [false, true, true, true, true, true, true, true, false, false, false, false, false]) == ("a`&#64;`@", [false, true, true, true, true, true, true, true, false])
+}
+
+// Rows from comparing the reader with cmark-gfm, GitHub's own parser, on 320,000 random texts:
+// each is a kind of name GitHub reads that the reader missed before.
+
+test "an HTML block runs on to the next blank line, so after the first `<` no span is code" {
+    assert notifies(["<div>\n`@ada`"], Forge.GitHub).contains("@ada")
+    assert notifies(["</code>\n+ x `@bob` y"], Forge.GitHub).contains("@bob")
+    // Before any `<`, a span is still code.
+    assert notifies(["`@not_me` and @me\n<div>"], Forge.GitHub) == ["@me"]
+}
+
+test "a bare address takes the backticks in it to the next space, so they open no span; a span begun first is still code" {
+    assert notifies(["x http://e.x/`a` @ada `b`"], Forge.GitHub).contains("@ada")
+    assert notifies(["see www.e.x/`b @bob `c`"], Forge.GitHub).contains("@bob")
+    assert notifies(["a `x http://e.x/` @cat `@not_me`"], Forge.GitHub) == ["@cat"]
+}
+
+test "a span may pair runs on two lines of a paragraph, so a paragraph with backticks on more than one line has no spans" {
+    assert notifies(["a `b\nc` @ada `d`"], Forge.GitHub).contains("@ada")
+    // Backticks on one line of the paragraph alone: a span.
+    assert notifies(["a\n`@not_me` @me\n\n`x\n"], Forge.GitHub) == ["@me"]
+}
+
+test "a name is also listed as a forge may cut it: emphasis's `_`, a team's slug at its first `.`, an address glued to it, and an escaped `#`" {
+    let n = notifies(["_@ada_ and _acme/app#7_ and _#41_"], Forge.GitHub)
+    if !(n.contains("@ada") && n.contains("acme/app#7") && n.contains("#41")) { assert false }
+    assert notifies(["@cat/team.x"], Forge.GitHub).contains("@cat/team")
+    assert notifies(["@cat/team_http://e.x/"], Forge.GitHub).contains("@cat/team_")
+    assert notifies(["@cat/team\\#41"], Forge.GitHub).contains("cat/team#41")
+    // In an HTML block a backslash is kept: `\&#64;cat` renders `\@cat`.
+    assert notifies(["<div>\n\\&#64;cat\n</div>"], Forge.GitHub).contains("@cat")
+}
+
+test "a title and a commit message are read whole, with nothing left out as code" {
+    assert notifies([], Forge.GitHub, ["`@ada` fixes it", "Fix\n\n```\n@bob\n```\nFixes #41\n"]) == ["@ada", "@bob", "Fixes #41"]
+}
+
+test "character references are read as the text they render: a mention, a reference, a closing keyword, a link" {
+    let n = notifies(["&#64;ada and &commat;bob close &#x23;41 and &num;42; fixes&#58; &#35;7"], Forge.GitHub)
+    // "close" is itself a closing word: `#41` is listed as what it closes.
+    if !(n.contains("@ada") && n.contains("@bob") && n.contains("close #41") && n.contains("#42") && n.contains("fixes: #7")) { assert false }
+    assert links_in("see &#104;ttps://evil.example/x") == [Link { words: "https://evil.example/x", address: "https://evil.example/x" }]
+    // Text with no reference is read once.
+    assert decode_refs("a &b; & c") == "a &b; & c"
+}
+
+test "a closing keyword and its reference with a line break or a tab between them still close" {
+    assert notifies(["Fixes\n#41, closes\t#42"], Forge.GitHub) == ["Fixes\n#41", "closes\t#42"]
+    assert notifies(["Closes\n#1,\n#2 and\n#3"], Forge.GitLab) == ["Closes\n#1", "Closes #2", "Closes #3"]
+}
+
+/// A number from a small linear congruential generator, for the property test's texts.
+priv fn lcg(x: u64) -> u64 { ((x % 2_147_483_648) * 1_103_515_245 + 12_345) % 2_147_483_648 }
+
+/// Whether byte `p` of `t` is in a place the reader may take for code: a line holding a backtick
+/// before it and after it, or a line between two lines that start with a fence's run.
+priv fn may_hide(t: str, p: u64) -> bool {
+    let s = p
+    while s > 0 && t.byte(s - 1) != '\n' { s -= 1 }
+    let e = p
+    while e < t.len() && t.byte(e) != '\n' { e += 1 }
+    let before = false
+    let after = false
+    for b in s..p { if t.byte(b) == '`' { before = true } }
+    for b in p..e { if t.byte(b) == '`' { after = true } }
+    if before && after { return true }
+    let fence_before = false
+    let fence_after = false
+    let ls: Vec<u64> = [0]
+    for i in 0u64..t.len() { if t.byte(i) == '\n' && i + 1 < t.len() { ls.push(i + 1) } }
+    for l in ls {
+        let f = l + 3 <= t.len() && ((t.byte(l) == '`' && t.byte(l + 1) == '`' && t.byte(l + 2) == '`') || (t.byte(l) == '~' && t.byte(l + 1) == '~' && t.byte(l + 2) == '~'))
+        if f && l < s { fence_before = true }
+        if f && l > s { fence_after = true }
+        if f && l == s { fence_before = true }
+    }
+    fence_before && fence_after
+}
+
+test "masking never hides a name the plain reader finds outside a one-line span or between column-0 fences, over random texts of the pieces that fool readers" {
+    let pieces: Vec<str> = ["@ada", "@bob", " ", "x", "`", "``", "```", "~~~", "\n", "\n\n", "|", "<div>", "</div>", "<!--", "-->", "\\`", "   ", "- ", "> ", "[", "]", "(", ")", "&#64;cat", "#41"]
+    let seed: u64 = 20270101
+    let missed: u64 = 0
+    let checked: u64 = 0
+    for round in 0u64..3000 {
+        seed = lcg(seed + round)
+        let n = 1 + (seed >> 8) % 40
+        let text = ""
+        for _ in 0u64..n {
+            seed = lcg(seed)
+            text.push(pieces[(seed >> 8) % pieces.len()])
+        }
+        let got = notifies([text.clone()], Forge.GitHub)
+        let plain = mentions_at(text, Vec.filled<bool>(text.len(), false), Forge.GitHub)
+        for (p, name) in plain {
+            if may_hide(text, p) { continue }
+            checked += 1
+            if !got.contains(name) { missed += 1 }
+        }
+    }
+    // Names were found outside what may be code, and masking hid none of them.
+    assert checked > 1_000
+    assert missed == 0
+}
+
+test "the worst texts of each kind are read, at the largest size a description has, in well under a second" {
+    provide { std.sys.Host } {
+        let cases: Vec<str> = [
+            "[".repeat(60_000),
+            "[a](".repeat(15_000),
+            "<a ".repeat(20_000),
+            "<a href=x>".repeat(6_000),
+            "~~~x\n".repeat(12_000),
+            "```\n".repeat(15_000),
+            "[x]: y\n".repeat(8_500),
+            "` `` ``` ".repeat(6_600),
+            "&#64;".repeat(12_000),
+            "fixes #1, ".repeat(6_000),
+            "https://".repeat(7_500),
+            "@a".repeat(30_000),
+        ]
+        for c in cases {
+            let t0 = std.sys.Clock.now()
+            let _ = notifies([c.clone()], Forge.Unknown, [c.clone()])
+            let _ = links_in(c)
+            let ms = (std.sys.Clock.now() - t0) / 1_000_000
+            assert ms < 1_000
+        }
+    }
+}

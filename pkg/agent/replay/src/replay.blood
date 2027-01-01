@@ -86,18 +86,28 @@ stream() {
   # the node wrote in the home's config.toml, started as this process's child. Each `land:` of the
   # prompt is one call, in order, and waits for its answer; the answer, whole, is the k-th line of
   # ~/land-results/<name>, outside the repository, so it is never part of what lands.
+  # `pr:<name>` calls `pull_request` the same way, with the arguments in ~/pr-args/<name>.json
+  # exactly as that file holds them: a test writes the title and description there, byte for byte.
   local w k=0
   for w in $$x; do
     case "$$w" in
-      land:*)
+      land:*|pr:*)
         k=$$((k+1))
-        local name="$${w#land:}" cmd out
+        local name="$${w#*:}" cmd out tool args
+        if [ "$${w%%:*}" = pr ]; then
+          tool=pull_request
+          args=$$(cat "$$HOME/pr-args/$$name.json" 2>/dev/null)
+          [ -n "$$args" ] || args='{}'
+        else
+          tool=land
+          args='{"name":"'"$$name"'"}'
+        fi
         mkdir -p "$$HOME/land-results"
         cmd=$$(grep -A1 'mcp_servers.mend' "$$HOME/.codex/config.toml" 2>/dev/null | grep '^command = ' | head -1 | cut -d'"' -f2)
         if [ -z "$$cmd" ]; then echo '{"error":"no mend server in config.toml"}' >> "$$HOME/land-results/$$name"; continue; fi
         out="/tmp/fake-codex.land-$$u-$$k"
         : > "$$out"
-        { printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fake-codex","version":"1"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"land","arguments":{"name":"'"$$name"'"}}}'
+        { printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fake-codex","version":"1"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"'"$$tool"'","arguments":'"$$args"'}}'
           # The answer is kept from inside the pipeline: an interrupted turn ends this function, not
           # the call, whose answer still comes.
           # `/workspace/repo/codex-die` ends the whole agent while it waits, as an agent that dies

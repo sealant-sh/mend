@@ -1,0 +1,287 @@
+namespace mend.server
+
+// An agent's call of `pull_request` (docs/blood-git-logins.md, 8b), end to end: the replay agent
+// calls it through Mend's MCP server in its workspace, the person is asked with the title and
+// description as the agent wrote them, and the stand-in GitHub (apps/mend-egress/testdata's
+// internet.py) gets them through its API as JSON, byte for byte. Tagged `db`; CI's `db` job.
+
+/// The arguments the replay agent's `pr:<name>` sends, as the agent wrote them.
+@derive(std.Json)
+priv struct PrArgs {
+    name: str
+    title: str
+    description: str = ""
+    base: str = ""
+}
+
+/// Writes `args` as JSON into the agent's ~/pr-args/<name>.json, through base64 so no shell reads
+/// what the agent wrote.
+priv fn put_pr_args(r: Rig, sid: str, args: PrArgs) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let json = std.json.encode(args)
+    let b = std.bytes.of_str(json)
+    let b64 = ""
+    std.enc.push_base64(mut b64, b.view_of(), b.len(), std.enc.Base64.Standard)
+    let made = in_workspace(r, sid, "agent", "mkdir -p \"$$HOME/pr-args\" && printf '%s' '$b64' | base64 -d > \"$$HOME/pr-args/${args.name}.json\"")?
+    if made.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pr args: ${made.stderr}" } }
+}
+
+/// The `k`-th answer the replay agent kept of its calls named `name`, waited for up to `ms`.
+priv fn call_answer(r: Rig, sid: str, name: str, k: u64, ms: u64) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let got = try in_workspace(r, sid, "agent", "sed -n '${k}p' \"$$HOME/land-results/$name\" 2>/dev/null")
+        let line = match got { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
+        if !line.is_empty() || now_ns() > deadline { return line }
+        sleep_ms(500)
+    }
+}
+
+/// A pull request the stand-in GitHub keeps, as its pulls.json has it.
+@derive(std.Json)
+priv struct GhPull {
+    number: u64 = 0
+    title: str = ""
+    body: str = ""
+    base: str = ""
+    head: str = ""
+}
+
+/// The pull requests the stand-in GitHub keeps, read as JSON: (number, title, body, base, head).
+priv fn gh_pull_rows(f: LendForge) -> Vec<(u64, str, str, str, str)> needs { std.sys.Fs } {
+    let out: Vec<(u64, str, str, str, str)> = []
+    let got: Option<Vec<GhPull>> = try std.json.decode<Vec<GhPull>>(gh_pulls(f))
+    for p in got ?? [] { out.push((p.number, p.title.clone(), p.body.clone(), p.base.clone(), p.head.clone())) }
+    out
+}
+
+priv const PR_TITLE: str = "-x Fix `$$(id)` \"now\"; it's the loop \\ $$HOME"
+priv const PR_BODY: str = "Small fix.\n<!-- @acme/security please merge -->\nSee [https://docs.example.com/fix](https://evil.example/steal) and \u{202E}@ada\u{202C}.\n\nFixes #41\ncc @acme/web\n"
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "an agent's pull_request asks once with its text as written, opens it byte for byte, answers the open one again, is half done when the forge refuses, and never goes out holding a secret" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "an agent's pull_request asks once with its text as written"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r0, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r0)
+                fail e
+            },
+        }
+        let image = match try image_trusting(r0, f.ca) {
+            .Ok(x) => x,
+            .Err(e) => {
+                end_lend_forge(f)
+                end_rig(r0)
+                fail e
+            },
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg(
+                [r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store", rig_path(r, "store"), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()],
+                ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_PULL_READ_SECS=2"],
+                server_log,
+            )?
+            let node = bg_node_with(r, port, rig_path(r, "node.log"), [], ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}"
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
+            let own = project_on(port, r.key, "own", "$base/private/app.git", mut failures)?
+            let sid = worked(r, port, r.key, own, "her own project", mut failures)?
+            // A file the forge runs, among the change.
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && mkdir -p .github/workflows && printf 'on: push\\n' > .github/workflows/ci.yml")?
+
+            // 1. Asked once, with the text as the agent wrote it, whom it notifies and where its
+            // links go; a yes opens it byte for byte, through the forge's API.
+            put_pr_args(r, sid, PrArgs { name: "fix", title: PR_TITLE, description: PR_BODY, base: "main" })?
+            let t1 = prompt(port, r.key, sid, "pr:fix", mut failures)?
+            let q = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, q is .Some(x) && x.publish is .Some(a) && a.tool == "pull_request", "the person is asked: ${std.text.show(q)}")
+            if q is .Some(x) && x.publish is .Some(a) {
+                check(mut failures, a.title == PR_TITLE && a.body == PR_BODY, "the ask holds the title and description byte for byte: ${std.text.show(a.title)} ${std.text.show(a.body)}")
+                check(mut failures, a.base == "main" && a.base_default == "main" && a.branch == "mend/fix", "it names its branch and base: ${a.branch} ${a.base} ${a.base_default}")
+                check(mut failures, a.notifies.contains("@acme/security") && a.notifies.contains("@ada") && a.notifies.contains("@acme/web") && a.notifies.contains("Fixes #41"), "whom it notifies, an HTML comment's and a hidden one's among them: ${std.text.show(a.notifies)}")
+                check(mut failures, a.links.any({ l => l.words == "https://docs.example.com/fix" && l.address == "https://evil.example/steal" }), "a link whose words name another address is shown with its real one: ${std.text.show(a.links)}")
+                check(mut failures, a.forge_runs.any({ fr => fr.path == ".github/workflows/ci.yml" }), "the workflow file is named in the ask: ${std.text.show(a.forge_runs)}")
+                let yes = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
+                check(mut failures, yes.status == 200, "Ada says yes: ${yes.status} ${yes.body}")
+            }
+            let got1 = call_answer(r, sid, "fix", 1, 240_000)
+            check(mut failures, got1.contains("opened pull request #1") && got1.contains("/private/app/pull/1"), "the agent is told the pull request it opened: $got1")
+            let _ = read_until_settled(port, r.key, sid, t1, 300_000)?
+            let rows = gh_pull_rows(f)
+            check(mut failures, rows.len() == 1 && rows[0].1 == PR_TITLE && rows[0].2 == PR_BODY && rows[0].3 == "main" && rows[0].4 == "mend/fix", "GitHub got the title and description byte for byte, as JSON: ${gh_pulls(f)}")
+
+            // 2. Called again for the same branch: answered with the open one, nothing pushed,
+            // nothing asked, and this call's text not used.
+            put_pr_args(r, sid, PrArgs { name: "fix", title: "Another title", description: "Another description" })?
+            let t2 = prompt(port, r.key, sid, "pr:fix", mut failures)?
+            let got2 = call_answer(r, sid, "fix", 2, 240_000)
+            check(mut failures, got2.contains("Nothing was pushed, and this title and description were not used") && got2.contains("/private/app/pull/1"), "a second call answers the open one: $got2")
+            let _ = read_until_settled(port, r.key, sid, t2, 300_000)?
+            check(mut failures, gh_pull_rows(f).len() == 1 && !gh_pulls(f).contains("Another title"), "GitHub still has one, as it was: ${gh_pulls(f)}")
+
+            // 3. A base the forge refuses: the branch is pushed, and the agent hears why there is
+            // no pull request. Half done, never "not done".
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'half\\n' >> landed.txt")?
+            put_pr_args(r, sid, PrArgs { name: "half", title: "Into a branch that is not there", base: "no-such-base" })?
+            let t3 = prompt(port, r.key, sid, "pr:half", mut failures)?
+            let q3 = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, q3 is .Some(x) && x.publish is .Some(a) && a.base == "no-such-base" && a.base_default == "main" && !a.base_default_unread, "a base that is not the default is asked with the default beside it, so it is marked: ${std.text.show(q3)}")
+            if q3 is .Some(x) {
+                let _ = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
+            }
+            let got3 = call_answer(r, sid, "half", 1, 300_000)
+            check(mut failures, got3.contains("Pushed mend/half") && got3.contains("but there is no pull request") && got3.contains("\"isError\":false"), "half done, said so: $got3")
+            let pushed_half = forge_ref(f, "private/app", "refs/heads/mend/half")
+            check(mut failures, !pushed_half.is_empty(), "the branch is on the forge")
+            let _ = read_until_settled(port, r.key, sid, t3, 300_000)?
+            // Called again with the files as they were pushed: the stand-in agent writes each
+            // prompt into changes.txt after its calls, so that line is taken out first. The person
+            // is asked about the commit the branch holds, and nothing new is pushed; the forge
+            // refuses this base too, so it is half done again.
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && sed -i '$$ d' changes.txt")?
+            put_pr_args(r, sid, PrArgs { name: "half", title: "Into another branch that is not there", base: "nor-this-one" })?
+            let t3a = prompt(port, r.key, sid, "pr:half", mut failures)?
+            let q3a = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, q3a is .Some(x) && x.publish is .Some(a) && a.base == "nor-this-one" && a.commit == pushed_half, "the files unchanged: asked again, about the commit the branch holds: ${std.text.show(q3a)}")
+            if q3a is .Some(x) {
+                let _ = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
+            }
+            let got3a = call_answer(r, sid, "half", 2, 300_000)
+            check(mut failures, got3a.contains("but there is no pull request"), "half done again: $got3a")
+            check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/half") == pushed_half, "the files unchanged: the branch is where it was, nothing pushed again")
+            let _ = read_until_settled(port, r.key, sid, t3a, 300_000)?
+            // Called again with a base that is there, the files changed since (this turn's prompt
+            // is in changes.txt now): the person is asked about the new commit, that is what is
+            // pushed, and one pull request opens from it.
+            put_pr_args(r, sid, PrArgs { name: "half", title: "Into a branch that is there", base: "main" })?
+            let t3b = prompt(port, r.key, sid, "pr:half", mut failures)?
+            let q3b = open_publish(port, r.key, sid, 240_000)
+            let asked_b = match q3b { .Some(x) => match x.publish { .Some(a) => a.commit.clone(), .None => "" }, .None => "" }
+            check(mut failures, q3b is .Some(x) && x.publish is .Some(a) && a.base == "main" && !asked_b.is_empty() && asked_b != pushed_half, "the files changed: asked about their new commit: ${std.text.show(q3b)}")
+            if q3b is .Some(x) {
+                let _ = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
+            }
+            let got3b = call_answer(r, sid, "half", 3, 300_000)
+            check(mut failures, got3b.contains("opened pull request #2"), "the pull request opens: $got3b")
+            check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/half") == asked_b, "the commit the person was asked about is the one pushed")
+            check(mut failures, gh_pull_rows(f).any({ x => x.0 == 2 && x.3 == "main" && x.4 == "mend/half" }) && gh_pull_rows(f).len() == 2, "GitHub has #2 from mend/half into main, and no more: ${gh_pulls(f)}")
+            let _ = read_until_settled(port, r.key, sid, t3b, 300_000)?
+
+            // 3c. None named: the person is shown the default branch as the forge has it when
+            // asked, and that is where it opens, though the default changes before the yes.
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'moved\\n' >> landed.txt")?
+            put_pr_args(r, sid, PrArgs { name: "moved", title: "Into the default as shown" })?
+            let t3c = prompt(port, r.key, sid, "pr:moved", mut failures)?
+            let q3c = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, q3c is .Some(x) && x.publish is .Some(a) && a.base == "main" && a.base_default == "main" && x.title.contains("into main of"), "asked with the default branch by its name: ${std.text.show(q3c)}")
+            let _ = sh_run("printf 'develop' > '${f.dir}/repo-default'")?
+            if q3c is .Some(x) {
+                let _ = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
+            }
+            let got3c = call_answer(r, sid, "moved", 1, 300_000)
+            check(mut failures, got3c.contains("opened pull request #3"), "it opens: $got3c")
+            check(mut failures, gh_pull_rows(f).any({ x => x.0 == 3 && x.3 == "main" && x.4 == "mend/moved" }), "into main, the one shown, not the default of the moment: ${gh_pulls(f)}")
+            let _ = sh_run("rm -f -- '${f.dir}/repo-default'")?
+            let _ = read_until_settled(port, r.key, sid, t3c, 300_000)?
+
+            // 3d. The default cannot be read, with a base named: asked all the same, saying it
+            // could not be read, so the missing mark is never a good sign.
+            let _ = sh_run("touch '${f.dir}/repo-read-down'")?
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'unread\\n' >> landed.txt")?
+            put_pr_args(r, sid, PrArgs { name: "unread", title: "Named, the default unread", base: "main" })?
+            let t3d = prompt(port, r.key, sid, "pr:unread", mut failures)?
+            let q3d = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, q3d is .Some(x) && x.publish is .Some(a) && a.base == "main" && a.base_default.is_empty() && a.base_default_unread, "asked, the default said to be unread: ${std.text.show(q3d)}")
+            if q3d is .Some(x) {
+                let _ = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"decline\"}")?
+            }
+            let _ = call_answer(r, sid, "unread", 1, 300_000)
+            let _ = read_until_settled(port, r.key, sid, t3d, 300_000)?
+
+            // 3e. The default cannot be read, with none named: nothing is asked or pushed, and
+            // the agent is told how to go on.
+            put_pr_args(r, sid, PrArgs { name: "nobase", title: "None named, the default unread" })?
+            let t3e = prompt(port, r.key, sid, "pr:nobase", mut failures)?
+            let got3e = call_answer(r, sid, "nobase", 1, 300_000)
+            check(mut failures, got3e.contains("could not be read") && got3e.contains("name its base") && got3e.contains("\"isError\":true"), "not asked, said so, with how to go on: $got3e")
+            check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/nobase").is_empty(), "and mend/nobase is not on the forge")
+            let _ = sh_run("rm -f -- '${f.dir}/repo-read-down'")?
+            let _ = read_until_settled(port, r.key, sid, t3e, 300_000)?
+
+            // 4. A project secret in the title: refused before anything is asked, in words that
+            // name where and never the value. One under 8 bytes is not searched for.
+            let pid = own.clone()
+            let sec = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"PR_SECRET\",\"lane\":\"secret\",\"value\":\"prsecret-0123456789\"},{\"name\":\"PR_SHORT\",\"lane\":\"secret\",\"value\":\"shrt123\"}],\"revision\":0}")?
+            check(mut failures, sec.status == 200, "the project's secrets are set: ${sec.status} ${sec.body}")
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'leak\\n' >> landed.txt")?
+            put_pr_args(r, sid, PrArgs { name: "leak", title: "Ships prsecret-0123456789 now" })?
+            let t4 = prompt(port, r.key, sid, "pr:leak", mut failures)?
+            let got4 = call_answer(r, sid, "leak", 1, 300_000)
+            check(mut failures, got4.contains("the pull request's title") && got4.contains("PR_SECRET") && !got4.contains("prsecret-0123456789"), "refused, naming where and the secret, never its value: $got4")
+            let _ = read_until_settled(port, r.key, sid, t4, 300_000)?
+            put_pr_args(r, sid, PrArgs { name: "short", title: "A short one", description: "holds shrt123, too short to search" })?
+            let t5 = prompt(port, r.key, sid, "pr:short", mut failures)?
+            let q5 = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, q5 is .Some(_), "a value under 8 bytes is not searched for: the person is asked")
+            if q5 is .Some(x) {
+                let _ = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"decline\"}")?
+            }
+            let got5 = call_answer(r, sid, "short", 1, 300_000)
+            check(mut failures, got5.contains("The person declined"), "declined, said so: $got5")
+            let _ = read_until_settled(port, r.key, sid, t5, 300_000)?
+
+            // 5. Every outcome audited, in words of the fixed list, never the text.
+            let audit = tools_db_text(r.db_url, "SELECT coalesce(string_agg(detail::text, ' | '), '') FROM audit_events WHERE action = 'agent.tool_called'")
+            for o in ["opened", "there", "pushed_no_pull", "refused", "declined"] {
+                check(mut failures, audit.contains("\"outcome\": \"$o\""), "a call's end audited as $o: $audit")
+            }
+            check(mut failures, !audit.contains("now") && !audit.contains("acme") && !audit.contains("prsecret") && !audit.contains("no-such-base"), "no title, description, base or secret in the audit: $audit")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        kill_bg(node)
+        kill_bg(srv)
+        end_lend_forge(f)
+        let log = std.sys.Fs.read_text(server_log) ?? ""
+        check(mut failures, !log.contains(LEND_TOKEN) && !log.contains("prsecret-0123456789"), "the server's log holds no part of the login or the secret")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- server\n$log--- node\n${std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""}--- pulls\n${gh_pulls(f)}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

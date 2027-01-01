@@ -11882,7 +11882,16 @@
                     "base": {
                       "type": "string",
                       "default": "",
-                      "description": "For `pull_request`: the base it goes into, and the title and description as the forge is\nsent them."
+                      "description": "For `pull_request`: the base it goes into, and the title and description as the forge is\nsent them. `base_default` is the repository's default branch as the server knows it: a base\nthat is not it is shown marked."
+                    },
+                    "base_default": {
+                      "type": "string",
+                      "default": ""
+                    },
+                    "base_default_unread": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "The repository's default branch could not be read when this was asked: `base` is the one\nthe agent named, and whether it is the default is not known."
                     },
                     "title": {
                       "type": "string",
@@ -11897,7 +11906,7 @@
                       "items": {
                         "type": "string"
                       },
-                      "description": "For `pull_request`, read from the title and description by the server: whom it would\nnotify (each `@name`, `@org/team`, and each issue or pull request it would close, as\n`Fixes #41`), and each link as its words and its real address."
+                      "description": "Read by the server from the title and description (`pull_request`) and from every commit\nmessage the push sends (either tool): whom it would notify, by the forge's reading (each\n`@name` and `@group/team`, each reference such as `#41` or GitLab's `!12`, and each closing\nkeyword with what it would close, as written: `Fixes #41`); and, for `pull_request`, each\nlink of the title and description as its words and its real address."
                     },
                     "links": {
                       "type": "array",
@@ -11921,6 +11930,17 @@
                         ],
                         "description": "A link in text an agent wrote: its words and where it really goes. An image's words are its\nalt text, and `image` is set."
                       }
+                    },
+                    "notifies_count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "default": 0,
+                      "description": "How many of each there are in all; more than the ask holds when it is bounded (at most\n200 notified and 100 links, each entry at most 200 bytes): \"and N more\"."
+                    },
+                    "links_count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "default": 0
                     }
                   },
                   "required": [
@@ -16347,7 +16367,16 @@
                   "base": {
                     "type": "string",
                     "default": "",
-                    "description": "For `pull_request`: the base it goes into, and the title and description as the forge is\nsent them."
+                    "description": "For `pull_request`: the base it goes into, and the title and description as the forge is\nsent them. `base_default` is the repository's default branch as the server knows it: a base\nthat is not it is shown marked."
+                  },
+                  "base_default": {
+                    "type": "string",
+                    "default": ""
+                  },
+                  "base_default_unread": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "The repository's default branch could not be read when this was asked: `base` is the one\nthe agent named, and whether it is the default is not known."
                   },
                   "title": {
                     "type": "string",
@@ -16362,7 +16391,7 @@
                     "items": {
                       "type": "string"
                     },
-                    "description": "For `pull_request`, read from the title and description by the server: whom it would\nnotify (each `@name`, `@org/team`, and each issue or pull request it would close, as\n`Fixes #41`), and each link as its words and its real address."
+                    "description": "Read by the server from the title and description (`pull_request`) and from every commit\nmessage the push sends (either tool): whom it would notify, by the forge's reading (each\n`@name` and `@group/team`, each reference such as `#41` or GitLab's `!12`, and each closing\nkeyword with what it would close, as written: `Fixes #41`); and, for `pull_request`, each\nlink of the title and description as its words and its real address."
                   },
                   "links": {
                     "type": "array",
@@ -16386,6 +16415,17 @@
                       ],
                       "description": "A link in text an agent wrote: its words and where it really goes. An image's words are its\nalt text, and `image` is set."
                     }
+                  },
+                  "notifies_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "How many of each there are in all; more than the ask holds when it is bounded (at most\n200 notified and 100 links, each entry at most 200 bytes): \"and N more\"."
+                  },
+                  "links_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0
                   }
                 },
                 "required": [
@@ -17136,6 +17176,7 @@
     "machine.removed",
     "machine.cut_off",
     "terminal.opened",
-    "terminal.closed"
+    "terminal.closed",
+    "agent.tool_called"
   ]
 }

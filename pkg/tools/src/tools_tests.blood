@@ -27,7 +27,31 @@ test "land's arguments are a name, or words that say what it takes" {
     assert land_args(std.json.Value.Null) is .Err(w) && w.contains("{\"name\": \"fix-login\"}")
     let no_name = land_args((try std.json.decode_value_bytes(std.bytes.of_str("{\"name\":3}").view_of(), 8)).ok() ?? std.json.Value.Null)
     assert no_name is .Err(_)
-    assert tool_named("land") == .Some(Tool.Land) && tool_named("pull_request") is .None
+    assert tool_named("land") == .Some(Tool.Land) && tool_named("pull_request") == .Some(Tool.PullRequest) && tool_named("merge") is .None
+}
+
+priv fn args_of(text: str) -> std.json.Value { (try std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), 8)).ok() ?? std.json.Value.Null }
+
+test "pull_request's arguments: a name and a title, a description and a base if given, each byte for byte; refused in words otherwise" {
+    let got = pull_args(args_of("{\"name\":\"fix-login\",\"title\":\"Fix `$(rm -rf /)` \\\"now\\\" -x\",\"description\":\"<!-- hi -->\\n\\u202e@team\",\"base\":\"release/1.2\"}"))
+    assert got == .Ok(PullArgs { name: "fix-login", title: "Fix `$(rm -rf /)` \"now\" -x", body: "<!-- hi -->\n\u{202E}@team", base: "release/1.2" })
+    assert pull_args(args_of("{\"name\":\"x\",\"title\":\"T\"}")) == .Ok(PullArgs { name: "x", title: "T" })
+    assert pull_args(args_of("{\"name\":\"x\",\"title\":\"T\",\"description\":null}")) == .Ok(PullArgs { name: "x", title: "T" })
+    assert pull_args(args_of("{\"name\":\"x\"}")) is .Err(w) && w.contains("\"title\"")
+    assert pull_args(args_of("{\"name\":\"x\",\"title\":\"  \"}")) is .Err(w) && w.contains("needs a title")
+    // A line break, a tab, a control, a separator: refused, never marked.
+    for t in ["a\\nb", "a\\tb", "a\\u0007b", "a\\u2028b", "a\\u0085b"] {
+        assert pull_args(args_of("{\"name\":\"x\",\"title\":\"$t\"}")) is .Err(w) && w.contains("line break or a control character")
+    }
+    // A direction override is shown marked, not refused.
+    assert pull_args(args_of("{\"name\":\"x\",\"title\":\"a\\u202eb\"}")) is .Ok(_)
+    let long_title = "t".repeat(PULL_TITLE_MAX + 1)
+    assert pull_args(args_of("{\"name\":\"x\",\"title\":\"$long_title\"}")) is .Err(w) && w.contains("over the 256")
+    let long_body = "b".repeat(PULL_BODY_MAX + 1)
+    assert pull_args(args_of("{\"name\":\"x\",\"title\":\"T\",\"description\":\"$long_body\"}")) is .Err(w) && w.contains("over the 60000")
+    assert pull_args(args_of("{\"name\":\"x\",\"title\":\"T\",\"base\":3}")) is .Err(w) && w.contains("base is a branch")
+    // What the longest description is in JSON, every byte escaped, fits what a call takes.
+    assert PULL_BODY_MAX * 6 + PULL_TITLE_MAX * 6 + 1_024 <= Tool.PullRequest.max_arguments()
 }
 
 test "each character that hides what text is or where it goes is shown as its code point, in place" {

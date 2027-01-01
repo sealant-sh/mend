@@ -351,12 +351,33 @@ pub struct LandingRow {
     /// An agent's call of `land` asked for it, in turn `turn_id` (docs/blood-git-logins.md, 8).
     pub by_tool: bool = false
     pub turn_id: str = ""
+    /// An agent's call of `pull_request` asked for it: what its pull request is to be, as JSON
+    /// (`PullAsk`); "" for every other landing.
+    pub pull_ask: str = ""
+}
+
+/// What an agent's call of `pull_request` asks its pull request to be: the title and the
+/// description byte for byte as the agent wrote them, the base ("" for the default branch), and the
+/// repository and forge it goes to, as the call found them.
+@derive(std.Json, Eq, Show)
+pub struct PullAsk {
+    pub title: str
+    pub body: str
+    pub base: str
+    pub repository: str
+    pub forge: str
+}
+
+/// `l`'s pull request ask, or none for a landing of `land` or a person's.
+pub fn LandingRow.pull(l: LandingRow) -> Option<PullAsk> {
+    if l.pull_ask.is_empty() { return .None }
+    (try std.json.decode<PullAsk>(l.pull_ask)).ok()
 }
 
 priv fn landing_select() -> str {
     let asked = iso("l.asked_at")
     let done = iso("l.done_at")
-    "SELECT l.id::text AS id, l.seq, l.session_id::text AS session_id, l.by_id::text AS by_id, l.branch, l.named, l.state, l.why, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit, l.when_secs, $asked AS asked_at, coalesce($done, '') AS done_at, coalesce(extract(epoch FROM now() - l.mark_asked_at)::bigint, -1) AS mark_secs, extract(epoch FROM now() - l.asked_at)::bigint AS age_secs, l.by_tool, coalesce(l.turn_id::text, '') AS turn_id FROM landings l"
+    "SELECT l.id::text AS id, l.seq, l.session_id::text AS session_id, l.by_id::text AS by_id, l.branch, l.named, l.state, l.why, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit, l.when_secs, $asked AS asked_at, coalesce($done, '') AS done_at, coalesce(extract(epoch FROM now() - l.mark_asked_at)::bigint, -1) AS mark_secs, extract(epoch FROM now() - l.asked_at)::bigint AS age_secs, l.by_tool, coalesce(l.turn_id::text, '') AS turn_id, coalesce(l.pull_ask::text, '') AS pull_ask FROM landings l"
 }
 
 /// Why a landing did not start.
@@ -414,14 +435,18 @@ pub enum ToolStart {
 /// time, and a call that finds another under way is answered `busy` in the same transaction. A
 /// landing still asking whose turn is over is not under way: it ends first, with `over` or `gone`
 /// (`end_asks_of_ended_turns`), so a person who stops the agent and says "now push it" is asked.
-pub fn start_tool_call(g: access.Grant, id: str, op: str, turn: str, branch: str, when: i64, mark_n: i64, busy: str, over: str, gone: str) -> ToolStart needs { sql.Db } fails { sql.Error } {
+pub fn start_tool_call(g: access.Grant, id: str, op: str, turn: str, branch: str, when: i64, mark_n: i64, busy: str, over: str, gone: str, pull: Option<PullAsk> = .None) -> ToolStart needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.UseTool || g.subject() != id || mark_n <= 0 { return ToolStart.Gone }
     let by = g.person()
     let b = without_nul(busy)
+    let tool = if pull.is_some() { "pull_request" } else { "land" }
+    // The title and description are the agent's bytes, kept as they are: a NUL, which text in
+    // Postgres cannot hold, is refused at the call (`tools.pull_args`).
+    let ask_json: Option<str> = match pull { .Some(p) => .Some(std.json.encode(p)), .None => .None }
     sql.tx({ mut tx =>
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return ToolStart.Gone }
         if !hold(tx, g)? { return ToolStart.Gone }
-        let took = tx.scalar_opt<str>(sql"INSERT INTO tool_calls (session_id, op, tool, turn_id, state) VALUES ($id::uuid, $op, 'land', $turn::uuid, 'working') ON CONFLICT DO NOTHING RETURNING op")?
+        let took = tx.scalar_opt<str>(sql"INSERT INTO tool_calls (session_id, op, tool, turn_id, state) VALUES ($id::uuid, $op, $tool, $turn::uuid, 'working') ON CONFLICT DO NOTHING RETURNING op")?
         if took.is_none() { return ToolStart.Repeat }
         end_asks_of_ended_turns(tx, id, over, gone)?
         let select = landing_select()
@@ -432,7 +457,7 @@ pub fn start_tool_call(g: access.Grant, id: str, op: str, turn: str, branch: str
         let .Some(w) = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")? else { return ToolStart.Gone }
         add_checkpoint(tx, w, mark_n)?
         let _ = tx.exec(sql"UPDATE checkpoints SET by_tool = true WHERE worktree_id = $w::uuid AND n = $mark_n")?
-        let made = tx.scalar<str>(sql"INSERT INTO landings (session_id, by_id, branch, named, when_secs, state, mark_n, checkpoint_n, by_tool, turn_id) VALUES ($id::uuid, $by::uuid, $branch, true, $when, 'deriving', $mark_n, $mark_n, true, $turn::uuid) RETURNING id::text")?
+        let made = tx.scalar<str>(sql"INSERT INTO landings (session_id, by_id, branch, named, when_secs, state, mark_n, checkpoint_n, by_tool, turn_id, pull_ask) VALUES ($id::uuid, $by::uuid, $branch, true, $when, 'deriving', $mark_n, $mark_n, true, $turn::uuid, $ask_json::jsonb) RETURNING id::text")?
         let _ = tx.exec(sql"UPDATE tool_calls SET landing_id = $made::uuid WHERE session_id = $id::uuid AND op = $op")?
         let _ = append_event(tx, id, turn, "landing.started", sql"jsonb_build_object('landing', $made::text, 'branch', $branch::text)")?
         ToolStart.Started(tx.query_one<LandingRow>(sql"${sql.frag(select)} WHERE l.id = $made::uuid")?)
@@ -506,8 +531,12 @@ pub fn landing_step(id: str, from: str, to: str, why: str, mark_n: i64, checkpoi
         // record's sequence is the session's.
         let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM landings WHERE id = $id::uuid")? else { return false }
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
-        let .Some(moved) = tx.query_opt<LandingMoved>(sql"UPDATE landings SET state = $to, why = $words, mark_n = $mark_n, checkpoint_n = $checkpoint_n, commit_id = $commit, mend_commit = $mend_commit, done_at = CASE WHEN $done THEN now() ELSE done_at END WHERE id = $id::uuid AND state = $from RETURNING session_id::text AS session_id, branch")? else { return false }
+        let .Some(moved) = tx.query_opt<LandingMoved>(sql"UPDATE landings SET state = $to, why = $words, mark_n = $mark_n, checkpoint_n = $checkpoint_n, commit_id = $commit, mend_commit = $mend_commit, done_at = CASE WHEN $done THEN now() ELSE done_at END WHERE id = $id::uuid AND state = $from RETURNING session_id::text AS session_id, branch, by_id::text AS by_id, coalesce(pull_ask::text, '') AS pull_ask")? else { return false }
         if done { landing_ended(tx, moved.session_id, id, moved.branch, to, commit, words)? }
+        // An agent's call of `pull_request` that the person said yes to, pushed: its pull request
+        // is asked for now, in this transaction, as the person who said yes saw it. One open for
+        // the branch already is the one there (`pull_requests_live`).
+        if to == "pushed" && !moved.pull_ask.is_empty() { ask_tool_pull(tx, moved, id)? }
         true
     })?
 }
@@ -516,7 +545,22 @@ pub fn landing_step(id: str, from: str, to: str, why: str, mark_n: i64, checkpoi
 pub fn landing_done(s: str) -> bool { s == "pushed" || s == "nothing" || s == "refused" || s == "declined" || s == "failed" }
 
 @derive(sql.Row)
-priv struct LandingMoved { session_id: str, branch: str }
+priv struct LandingMoved { session_id: str, branch: str, by_id: str = "", pull_ask: str = "" }
+
+/// The pull request landing `lid`, pushed, asks for, in `tx`: made by a pusher at its next tick
+/// (`push_pull`), with its landing's owner's login.
+priv fn ask_tool_pull(tx: sql.Tx, moved: LandingMoved, lid: str) needs { sql.Db } fails { sql.Error } {
+    let .Ok(p) = try std.json.decode<PullAsk>(moved.pull_ask) else { return }
+    let sid = moved.session_id.clone()
+    let by = moved.by_id.clone()
+    let head = moved.branch.clone()
+    // The base the person was shown: the one the agent named, or the default branch as it was
+    // when they were asked, never whatever the default is by the time the pull request is made.
+    let shown = tx.scalar_opt<str>(sql"SELECT data FROM agent_requests WHERE landing_id = $lid::uuid")? ?? ""
+    let asked: Option<api.PublishAsk> = (try std.json.decode<api.PublishAsk>(shown)).ok()
+    let base = match asked { .Some(a) => if a.base.is_empty() { p.base.clone() } else { a.base.clone() }, .None => p.base.clone() }
+    let _ = tx.exec(sql"INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id, forge) VALUES ($sid::uuid, $lid::uuid, ${p.repository}, $head, $base, ${p.title}, ${p.body}, $by::uuid, ${p.forge}) ON CONFLICT DO NOTHING")?
+}
 
 /// `landing.ended` for landing `lid` of session `sid` to `branch`, now `state`, in `tx`, which
 /// ended it: every way a landing ends moves its row once, from the state it was read in, so this is

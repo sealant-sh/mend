@@ -212,7 +212,14 @@ replaces the old, and `mend connect` says so. A server started without `--store-
   sequence, so it ranks above every version the workspace was given. The node stops the agent that runs with the login, so its turn
   ends as interrupted. It blanks each login file it wrote (`login_paths`: the Codex copy) and puts
   the proxy at the new revision with no secrets. That happens even in an idle workspace: the slot
-  opens it once for the withdrawal. A new login reaches an idle workspace the same way: its files
+  opens it once for the withdrawal. One its final save froze is not opened (it would thaw, nothing
+  would save it again, and its removal waits for that save): its proxy stops lending at once, and
+  a turn sent to it ends with the login's words, unopened. Its files stay until the workspace is
+  removed. For every login but a Codex subscription they are placeholders. A Codex subscription's
+  copy holds a real access token, which lapses within days, and a refresh token no provider
+  accepts. No save holds a login file
+  (`pkg/capture/disk/src/select.blood`). A saved workspace is removed ten minutes after its saved
+  evidence stands with nothing asked of it; one never saved stays, with no limit. A new login reaches an idle workspace the same way: its files
   and its proxy are replaced with nothing running. The refresher claims only the logins of people
   who belong to an organization and are not disabled. A login that turns unusable for any other
   reason (the provider refused it) is withdrawn the same way. A server or a node that starts again

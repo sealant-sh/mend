@@ -18,7 +18,7 @@ pub const ASK_EARLIER_MAX: u64 = 200
 
 /// One look of the askers: one landing of an agent's call whose commit is made and that has asked
 /// nothing yet, asked. Whether it did one.
-pub fn asker_once(r: Repos, logins: Option<LoginKey>) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+pub fn asker_once(r: Repos, logins: Option<LoginKey>) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let due = store.asks_due()?
     first_taken(due) { l =>
         let slot = "ask:${l.id}"
@@ -29,7 +29,7 @@ pub fn asker_once(r: Repos, logins: Option<LoginKey>) -> bool needs { std.Log, s
     }?
 }
 
-priv fn ask_one(r: Repos, logins: Option<LoginKey>, l: store.LandingRow) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+priv fn ask_one(r: Repos, logins: Option<LoginKey>, l: store.LandingRow) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     // Another asker, or the lander, may have moved it on since the read.
     let .Some(now) = store.landing(l.id)? else { return false }
     if now.state != "asking" || store.publish_request_of(l.id)? is .Some(_) { return false }
@@ -51,7 +51,7 @@ priv fn end_asking(l: store.LandingRow, to: str, why: str) needs { std.Log, sql.
 
 /// Asks the person about landing `l`, or refuses it without asking: one the search finds a secret
 /// in, or cannot search, or that the person declined before in the turn.
-pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return end_asking(l, "failed", "its checkpoint is gone")? }
     if store.declined_in_turn(l.session_id, l.turn_id, l.branch, cp.tree_id)? { return end_asking(l, "refused", DECLINED_AGAIN)? }
     let ends = match move ask_ends(c, r, l.checkpoint_n)? {
@@ -87,28 +87,105 @@ pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: sto
         .Ok(n) => n,
         .Err(why) => return end_asking(l, "refused", "nothing was pushed: $why")?,
     }
+    let pull = l.pull()
     let places: Vec<(str, Vec<u8>)> = [("the branch's name", std.bytes.of_str(l.branch))]
+    if pull is .Some(p) {
+        places.push(("the pull request's title", std.bytes.of_str(p.title)))
+        places.push(("the pull request's description", std.bytes.of_str(p.body)))
+    }
     for (what, bytes) in pushed.places { places.push((what.clone(), bytes.clone())) }
     let found = tools.find_secrets(places, needles)
     std.Log.log(if found.is_empty() { .Info } else { .Warn }, "server.tools", "landing ${l.id}: searched ${pushed.objects} objects for ${needles.len()} secrets and logins before asking: ${found.len()} found", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Uint(telemetry.COUNT, found.len()), .Str(telemetry.OUTCOME, if found.is_empty() { "clean" } else { "refused" })])
     if !found.is_empty() { return end_asking(l, "refused", tools.found_words(found))? }
     let (forge_runs, earlier, earlier_cut) = ask_lists(all, runs, ends.files, pushed.paths)
-    let login = if gitrepo.is_url(c.repo) { match push_decision(l.by_id, l.session_id, c.repo)?.login { .Some(gl) => gl.account.clone(), .None => "" } } else { "" }
+    let login = ""
+    let kind = tools.Forge.Unknown
+    let decision: Option<PushDecision> = if gitrepo.is_url(c.repo) { .Some(push_decision(l.by_id, l.session_id, c.repo)?) } else { .None }
+    if decision is .Some(d) && d.login is .Some(gl) {
+        login = gl.account.clone()
+        kind = match forge.Kind.parse(gl.forge) { .Some(k) => if k == forge.Kind.GitLab { tools.Forge.GitLab } else { tools.Forge.GitHub }, .None => tools.Forge.Unknown }
+    }
+    // A pull request's base as the person is shown it, and as it opens: the one the agent named,
+    // or the repository's default branch read from its forge now, never a default found later.
+    let shown = BaseShown {}
+    if pull is .Some(p) {
+        let read: Result<str, str> = match decision { .Some(d) => default_branch_of(logins, d, l.session_id), .None => .Err("the project's repository is not reached over HTTPS") }
+        match ask_base(p.base, read) {
+            .Shown(b) => { shown = b },
+            .Unread(why) => return end_asking(l, "refused", base_unread_words(c.repo, why))?,
+        }
+    }
+    // Whom the text that goes out notifies: a pull request's description as the forge renders
+    // it, and its title and every commit message the push sends (the agent's own; Mend's names no
+    // one) read whole, as no Markdown document.
+    let markdown: Vec<str> = []
+    let plain: Vec<str> = []
+    if pull is .Some(p) {
+        markdown.push(p.body.clone())
+        plain.push(p.title.clone())
+    }
+    for m in pushed.messages { plain.push(m.clone()) }
+    let links: Vec<api.AskLink> = []
+    if pull is .Some(p) {
+        for t in [p.title.clone(), p.body.clone()] {
+            for x in tools.links_in(t) { links.push(api.AskLink { words: x.words.clone(), address: x.address.clone(), image: x.image }) }
+        }
+    }
     let ask = api.PublishAsk {
-        tool: "land", landing: l.id.clone(), branch: l.branch.clone(), repository: c.repo.clone(), login,
+        tool: if pull.is_some() { "pull_request" } else { "land" }, landing: l.id.clone(), branch: l.branch.clone(), repository: c.repo.clone(), login,
         checkpoint: if l.checkpoint_n > 0 { l.checkpoint_n.to_u64() } else { 0 }, commit: l.commit_id.clone(), saved_at: cp.registered_at.clone(),
         files: ends.files.clone(), cut: ends.cut, files_count: all.len(),
         forge_runs_count: forge_runs.len(), forge_runs, forge_runs_unknown: unknown,
         commits: pushed.commits, earlier, earlier_cut,
+        base: shown.base.clone(), base_default: shown.base_default.clone(), base_default_unread: shown.unread,
+        title: match pull { .Some(p) => p.title.clone(), .None => "" },
+        body: match pull { .Some(p) => p.body.clone(), .None => "" },
+        notifies: tools.notifies(markdown, kind, plain), links,
     }
-    let data = bounded_ask(ask)
-    let title = "The agent wants to push ${l.branch} to ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}"
+    let data = bounded_ask(bounded_lists(ask))
+    let title = match pull {
+        .Some(_) => "The agent wants to open a pull request from ${l.branch} into ${shown.base} of ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}",
+        .None => "The agent wants to push ${l.branch} to ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}",
+    }
     if !store.open_publish_request(l.session_id, l.turn_id, l.id, "publish-${l.id}", title, data, store.REQUEST_WAIT_S)? {
         return end_asking(l, "declined", DECLINED_TURN_OVER)?
     }
     std.Log.log(.Info, "server.tools", "session ${l.session_id}: landing ${l.id} asks the person, ${all.len()} files, ${pushed.commits} commits", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "asked")])
     Hub.changed(l.session_id)
     Hub.kick()
+}
+
+/// The base an ask for a pull request shows and opens into (`base`), the repository's default
+/// branch shown beside it (`base_default`), and whether that default could not be read
+/// (`unread`), so that a missing mark is never taken for a good sign.
+pub struct BaseShown {
+    pub base: str = ""
+    pub base_default: str = ""
+    pub unread: bool = false
+}
+
+/// What an ask for a pull request does with its base, once the repository's default branch was
+/// read, or not.
+pub enum AskBase {
+    Shown(BaseShown)
+    /// None was named and the default could not be read: nothing is asked, in these words.
+    Unread(str)
+}
+
+/// The base shown for one the agent named (`named`, "" for none), with the default branch as it
+/// was read (`read`): always a name, and that name is what opens. With none named and no default,
+/// there is nothing to show.
+pub fn ask_base(named: str, read: Result<str, str>) -> AskBase {
+    match read {
+        .Ok(d) => .Shown(BaseShown { base: if named.is_empty() { d.clone() } else { named.clone() }, base_default: d.clone(), unread: false }),
+        .Err(why) => if named.is_empty() { .Unread(why.clone()) } else { .Shown(BaseShown { base: named.clone(), base_default: "", unread: true }) },
+    }
+}
+
+/// What the agent is told when none was named and the default branch could not be read: so it can
+/// call again, or name a base.
+pub fn base_unread_words(repo: str, why: str) -> str {
+    "the default branch of ${if repo.is_empty() { "the project's repository" } else { repo }} could not be read ($why), so the person could not be shown a base; call pull_request again, or name its base with `base`"
 }
 
 /// The files a forge runs, as `files` (the change's list as shown) has each, and the paths earlier
@@ -138,11 +215,43 @@ pub fn ask_lists(all: Vec<str>, runs: Vec<str>, files: Vec<api.ChangedFile>, pus
     (forge_runs, earlier, earlier_cut)
 }
 
-/// `ask` as JSON, at most `ASK_BYTES_MAX`: files shown last go first, then the forge-run files,
-/// each cut said (`cut`, `forge_runs_cut`), their true counts kept.
+/// How many of whom an ask notifies and of its links it holds, and how long each entry is at most:
+/// past them the ask says how many more there are (`notifies_count`, `links_count`).
+pub const ASK_NOTIFIED_SHOWN: u64 = 200
+pub const ASK_LINKS_SHOWN: u64 = 100
+pub const ASK_ENTRY_MAX: u64 = 200
+
+/// `s`, at most `ASK_ENTRY_MAX` bytes of it, a cut said with `…`.
+priv fn ask_entry(s: str) -> str {
+    if s.len() <= ASK_ENTRY_MAX { return s.clone() }
+    "${s[0..s.floor_char_boundary(ASK_ENTRY_MAX)]}…"
+}
+
+/// `ask` with whom it notifies and its links bounded, by count and by each entry's length, and
+/// their true counts kept: bounded first, so no file a forge runs is dropped to make room for them.
+pub fn bounded_lists(ask: api.PublishAsk) -> api.PublishAsk {
+    let a = ask.clone()
+    a.notifies_count = a.notifies.len()
+    a.links_count = a.links.len()
+    let n: Vec<str> = []
+    for x in a.notifies { if n.len() < ASK_NOTIFIED_SHOWN { n.push(ask_entry(x)) } }
+    a.notifies = n
+    let l: Vec<api.AskLink> = []
+    for x in a.links { if l.len() < ASK_LINKS_SHOWN { l.push(api.AskLink { words: ask_entry(x.words), address: ask_entry(x.address), image: x.image }) } }
+    a.links = l
+    a
+}
+
+/// `ask` as JSON, at most `ASK_BYTES_MAX`: whom it notifies and its links go first (`bounded_lists`
+/// bounds them already), then the files shown last, then the forge-run files, each cut said
+/// (`cut`, `forge_runs_cut`), their true counts kept.
 pub fn bounded_ask(ask: api.PublishAsk) -> str {
     let a = ask.clone()
     let text = std.json.encode(a)
+    while text.len() > ASK_BYTES_MAX && (!a.notifies.is_empty() || !a.links.is_empty()) {
+        if a.notifies.len() >= a.links.len() { let _ = try a.notifies.pop() } else { let _ = try a.links.pop() } // discard: said by `notifies_count` and `links_count`, which keep how many there were
+        text = std.json.encode(a)
+    }
     while text.len() > ASK_BYTES_MAX && !a.files.is_empty() {
         let drop = std.num.max(1, a.files.len() / 8)
         for _ in 0..drop { let _ = try a.files.pop() } // discard: the files the ask no longer holds, said by `cut` and `files_count`
@@ -247,6 +356,8 @@ pub struct Pushed {
     pub paths: Vec<str>
     pub commits: u64
     pub objects: u64
+    /// Each commit's message, for whom it notifies.
+    pub messages: Vec<str> = []
 }
 
 pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Result<Pushed, str> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
@@ -268,6 +379,7 @@ pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Resul
         if sp is .Some(i) { path_of.insert(id, line[i + 1..].clone()) }
     }
     if ids.is_empty() { return .Ok(Pushed { places: [], paths: [], commits: 0, objects: 0 }) }
+    let messages: Vec<str> = []
     let .Some(objs) = batch_read(g, dir, ids) else { return .Err("what the push sends is more than the server searches (${ASK_READ_MAX / 1_048_576} MiB), or could not be read whole") }
     let places: Vec<(str, Vec<u8>)> = []
     let paths: Vec<str> = []
@@ -279,6 +391,7 @@ pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Resul
         if kind == "commit" {
             commits += 1
             places.push(("a commit", body.clone()))
+            messages.push(tools.commit_message(body.view_of()))
         } else if kind == "blob" {
             places.push(("the file ${if path.is_empty() { "with no name" } else { path }}", body.clone()))
             if !path.is_empty() && !named.contains(path) {
@@ -290,7 +403,7 @@ pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Resul
         }
     }
     places.push(("the files' names", std.bytes.of_str(std.text.join(paths, "\n"))))
-    .Ok(Pushed { places, paths, commits, objects: ids.len() })
+    .Ok(Pushed { places, paths, commits, objects: ids.len(), messages })
 }
 
 /// What the push is searched for: each of the project's secrets, every Git login the server keeps,

@@ -210,6 +210,48 @@ test "a call of the next turn is taken once the turn of a landing still asking i
 }
 
 @tag("db")
+test "asks waiting on their people never fill the lander's look: 65 of them, and the newest landing still comes" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("sixty-five waiting asks") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                // More waiting asks than one look of the lander reads (64), each the oldest, each
+                // its own session's (one live landing a session).
+                let (ada, first, _) = a_session()?
+                let project_id = (worktree_of(first)? ?? fail sql.Error.NotFound).project_id
+                let waiting: Vec<str> = []
+                for i in 0u64..65 {
+                    let sid = (p_create_session(ada, project_id, "")? ?? fail sql.Error.NotFound).id
+                    let _ = worktree_of(sid)? ?? fail sql.Error.NotFound
+                    let .Some(g) = grant_as(ada, .UseTool, sid)? else { fail sql.Error.Decode }
+                    let .Some(t) = p_queue_prompt(ada, sid, "land:w$i")? else { fail sql.Error.NotFound }
+                    let _ = sql"UPDATE turns SET phase = 'running' WHERE id = ${t.id}::uuid".exec()?
+                    let .Started(l) = start_tool_call(g, sid, "tool-waiting${i}00000000000000000", t.id, "mend/w$i", 1_700_000_000, 3, "busy", "over", "gone")? else { fail sql.Error.Decode }
+                    assert landing_step(l.id, "deriving", "committing", "", 3, 3, "", false)?
+                    assert landing_step(l.id, "committing", "asking", "", 3, 3, "c".repeat(40), true)?
+                    let ask = std.json.encode(api.PublishAsk { tool: "land", landing: l.id.clone(), branch: "mend/w$i", repository: "/tmp/repo", login: "", checkpoint: 3, commit: "c".repeat(40), saved_at: "2027-01-01T00:00:00Z", files: [] })
+                    assert open_publish_request(sid, t.id, l.id, "publish-${l.id}", "asks", ask, 3_600)?
+                    waiting.push(l.id.clone())
+                }
+                // A person's landing, the newest of all: the lander's to move now.
+                let other = (p_create_session(ada, project_id, "")? ?? fail sql.Error.NotFound).id
+                let .Started(mine) = p_start_landing(other, ada, "mend/mine", false, 1_700_000_000, 0)? else { fail sql.Error.Decode }
+                let look = open_landings()?
+                assert (look.find { x => x.id == mine.id }) is .Some(_)
+                for id in waiting { assert (look.find { x => x.id == id }) is .None }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
 test "a landing that asks is a live one: the database keeps one of a session at a time" {
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("one asking") else {
@@ -226,6 +268,72 @@ test "a landing that asks is a live one: the database keeps one of a session at 
                 let by = ada.clone()
                 let second = try sql"INSERT INTO landings (session_id, by_id, branch, when_secs, state) VALUES ($sid::uuid, $by::uuid, 'mend/y', 1, 'marking')".exec()
                 assert second is .Err(_)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a call of pull_request carries its title and description byte for byte to one pull request, asked once its landing pushed, and each call's end is audited at most twenty a turn" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("pull tool") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let .Some(turn) = p_queue_prompt(ada, sid, "open it")? else { fail sql.Error.NotFound }
+                let tid = turn.id.clone()
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
+                let .Some(g) = grant_as(ada, .UseTool, sid)? else { fail sql.Error.Decode }
+                // What a shell would take apart, and a forge must get as it is.
+                let title = "Fix `$$(id)` \"now\"; -rf ' --base=x"
+                let body = "<!-- @acme/security -->\n\u{202E}@team \\ $$HOME\n"
+                let ask = PullAsk { title: title.clone(), body: body.clone(), base: "", repository: "https://github.com/acme/app", forge: "github" }
+                let op = "tool-pull0123456789abcdef0000"
+                let .Started(l) = start_tool_call(g, sid, op, tid, "mend/fix", 1_700_000_000, 3, "busy", "over", "gone", .Some(ask))? else { fail sql.Error.Decode }
+                assert (tool_call(sid, op)? ?? fail sql.Error.NotFound).tool == "pull_request"
+                let kept = (landing(l.id)? ?? fail sql.Error.NotFound).pull() ?? fail sql.Error.Decode
+                assert kept.title == title && kept.body == body
+                // No pull request before the push; one once it pushed, with the agent's bytes.
+                let commit = "c".repeat(40)
+                assert landing_step(l.id, "deriving", "committing", "", 3, 3, "", false)?
+                assert landing_step(l.id, "committing", "asking", "", 3, 3, commit, false)?
+                // The person is shown the default branch as it is now, "trunk": that is the base
+                // the pull request goes into, whatever the default is by the time it is made.
+                let shown = std.json.encode(api.PublishAsk { tool: "pull_request", landing: l.id.clone(), branch: "mend/fix", repository: "https://github.com/acme/app", login: "ada-gh", checkpoint: 3, commit: commit.clone(), saved_at: "2027-01-01T00:00:00Z", files: [], base: "trunk", base_default: "trunk", title: title.clone(), body: body.clone() })
+                assert open_publish_request(sid, tid, l.id, "publish-${l.id}", "The agent wants to open a pull request", shown, 3_600)?
+                assert landing_step(l.id, "asking", "pushing", "", 3, 3, commit, false)?
+                assert pull_of_landing(l.id)? is .None && live_pull_of(sid, "mend/fix")? is .None
+                assert landing_step(l.id, "pushing", "pushed", "", 3, 3, commit, false)?
+                let p = pull_of_landing(l.id)? ?? fail sql.Error.NotFound
+                assert p.state == "asked" && p.title == title && p.body == body && p.head == "mend/fix" && p.by_id == ada && p.forge == "github" && p.base == "trunk"
+                assert (live_pull_of(sid, "mend/fix")? ?? fail sql.Error.NotFound).id == p.id
+                // A landing moved twice does not move, and asks for no second one.
+                assert !landing_step(l.id, "pushing", "pushed", "", 3, 3, commit, false)?
+                assert sql"SELECT count(*)::bigint FROM pull_requests WHERE session_id = $sid::uuid".scalar<i64>()? == 1
+                // A land call's landing asks for none.
+                assert finish_tool_call(sid, op, "{}", "opened", p.id)?
+                // Each end audited in a word of the list, with ids and never its text.
+                let audited = sql"SELECT detail::text FROM audit_events WHERE action = 'agent.tool_called' AND subject = $sid".scalar<str>()?
+                assert audited.contains("\"outcome\": \"opened\"") && audited.contains(p.id) && !audited.contains("now") && !audited.contains("acme/security")
+                // A call stuck refusing: twenty rows a turn, then one that counts the rest.
+                for i in 0u64..45 {
+                    let rop = "tool-refused-${1_000_000_000_000_000 + i}"
+                    assert tool_call_done(sid, rop, "pull_request", tid, "{}", "refused")?
+                }
+                let rows = sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'agent.tool_called' AND subject = $sid".scalar<i64>()?
+                let more = sql"SELECT coalesce((detail->>'count')::bigint, 0) FROM audit_events WHERE action = 'agent.tool_called' AND subject = $sid AND detail->>'outcome' = 'more'".scalar<i64>()?
+                assert rows == TOOL_AUDIT_PER_TURN + 1
+                // One was the finished call's; of the 45 refusals, 19 have rows of their own.
+                assert more == 45 - (TOOL_AUDIT_PER_TURN - 1)
+                // An outcome not of the list is written as failed.
+                assert TOOL_OUTCOMES.any({ o => o == "refused" }) && !TOOL_OUTCOMES.any({ o => o == "GitHub said no" })
             }
         }
         provide { tls.Disabled } { pool.close() }

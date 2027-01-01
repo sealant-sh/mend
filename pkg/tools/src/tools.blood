@@ -1,28 +1,98 @@
 namespace tools
 
 // The tools themselves: their names, what `tools/list` says of each, and their arguments read
-// from a call. 8a has one, `land`; `pull_request` is 8b's.
+// from a call: `land` (8a) and `pull_request` (8b).
 
 /// A tool's name.
 @derive(Eq, Show, Copy)
-pub enum Tool { Land }
+pub enum Tool { Land, PullRequest }
 
-pub fn Tool.name(t: Tool) -> str { match t { .Land => "land" } }
+pub fn Tool.name(t: Tool) -> str { match t { .Land => "land", .PullRequest => "pull_request" } }
 
-/// The most bytes of arguments, as JSON, a call of `t` takes: a name, for `land`.
-pub fn Tool.max_arguments(t: Tool) -> u64 { match t { .Land => 65_536 } }
+/// The most bytes of arguments, as JSON, a call of `t` takes: a name, for `land`; a description
+/// too, for `pull_request`, each of its bytes at most six in JSON.
+pub fn Tool.max_arguments(t: Tool) -> u64 { match t { .Land => 65_536, .PullRequest => 393_216 } }
 
 /// The tool named `name`, or `None`.
-pub fn tool_named(name: str) -> Option<Tool> { if name == "land" { .Some(.Land) } else { .None } }
+pub fn tool_named(name: str) -> Option<Tool> {
+    if name == "land" { return .Some(.Land) }
+    if name == "pull_request" { return .Some(.PullRequest) }
+    .None
+}
+
+/// The longest title and description a pull request takes, in bytes: what the forges take, as
+/// `forge.TITLE_MAX` and `forge.BODY_MAX` say (the server's tests hold them equal). Longer is
+/// refused at the call, never cut, so what the person is shown is what the forge is sent.
+pub const PULL_TITLE_MAX: u64 = 256
+pub const PULL_BODY_MAX: u64 = 60_000
 
 /// What `tools/list` answers.
 pub fn list_result() -> str {
-    "{\"tools\":[{\"name\":\"land\",\"description\":${std.json.encode(LAND_WORDS)},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":${std.json.encode(NAME_WORDS)}}},\"required\":[\"name\"],\"additionalProperties\":false},\"annotations\":{\"title\":\"Land the work as a branch\",\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}]}"
+    let land = "{\"name\":\"land\",\"description\":${std.json.encode(LAND_WORDS)},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":${std.json.encode(NAME_WORDS)}}},\"required\":[\"name\"],\"additionalProperties\":false},\"annotations\":{\"title\":\"Land the work as a branch\",\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}"
+    let props = "{\"name\":{\"type\":\"string\",\"description\":${std.json.encode(NAME_WORDS)}},\"title\":{\"type\":\"string\",\"maxLength\":$PULL_TITLE_MAX,\"description\":${std.json.encode(TITLE_WORDS)}},\"description\":{\"type\":\"string\",\"description\":${std.json.encode(DESCRIPTION_WORDS)}},\"base\":{\"type\":\"string\",\"description\":${std.json.encode(BASE_WORDS)}}}"
+    let pull = "{\"name\":\"pull_request\",\"description\":${std.json.encode(PULL_WORDS)},\"inputSchema\":{\"type\":\"object\",\"properties\":$props,\"required\":[\"name\",\"title\"],\"additionalProperties\":false},\"annotations\":{\"title\":\"Open a pull request\",\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}"
+    "{\"tools\":[$land,$pull]}"
 }
+
+pub const PULL_WORDS: str = "Saves the workspace's files as they are now, pushes them to the project's repository as the branch mend/<name>, and opens a pull request from it (a merge request on GitLab) with your title and description, under the session owner's Git login. The owner is asked first, and sees the change, the title and the description exactly as you wrote them, with whom they would notify and where their links go; the call waits for their answer. Nothing is pushed or opened if they say no, or if nobody answers before the turn ends. If the session already has an open pull request from mend/<name>, the call answers with it at once and changes nothing: to update what it holds, call land with the same name."
+
+pub const TITLE_WORDS: str = "The pull request's title: one line, with no control characters."
+
+pub const DESCRIPTION_WORDS: str = "The pull request's description, in the forge's Markdown. Optional."
+
+pub const BASE_WORDS: str = "The branch it goes into. Optional: the repository's default branch when left out."
 
 pub const LAND_WORDS: str = "Saves the workspace's files as they are now and pushes them to the project's repository as the branch mend/<name>, under the session owner's Git login. The owner is asked first, and sees the change; the call waits for their answer. Nothing is pushed if they say no, or if nobody answers before the turn ends. Use it when the work is ready for others to see. The commit lands on the commit this session started from; the repository's default branch is never touched."
 
 pub const NAME_WORDS: str = "The branch's name after mend/: a short lowercase name like fix-login, of letters, digits, '.', '_' and '-'."
+
+/// A `pull_request` call's arguments, read: the branch's name after mend/, the title and the
+/// description as the agent wrote them, byte for byte, and the base ("" for the default branch).
+@derive(Eq, Show)
+pub struct PullArgs {
+    pub name: str
+    pub title: str
+    pub body: str = ""
+    pub base: str = ""
+}
+
+/// Whether `title` is one line a person can read as it is: no control character (a tab or a line
+/// break among them), and no line or paragraph separator.
+pub fn title_ok(title: str) -> bool {
+    let b = std.bytes.of_str(title)
+    let i: u64 = 0
+    while i < b.len() {
+        let (c, n) = decode_at(b.view_of(), i)
+        if n == 0 { return false }
+        if c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F) || c == 0x2028 || c == 0x2029 { return false }
+        i += n
+    }
+    true
+}
+
+/// The arguments of a `pull_request` call, or why they are not, in words for the agent.
+pub fn pull_args(args: std.json.Value) -> Result<PullArgs, str> {
+    let shape = "pull_request takes an object: {\"name\": \"fix-login\", \"title\": \"Fix the login redirect loop\", \"description\": \"…\", \"base\": \"main\"}"
+    let .Object { .. } = args else { return .Err(shape) }
+    let name = match try args.get("name") { .Ok(.Str { value }) => value, _ => return .Err(shape) }
+    let title = match try args.get("title") { .Ok(.Str { value }) => value, _ => return .Err(shape) }
+    let body = match try args.get("description") {
+        .Ok(.Str { value }) => value,
+        .Ok(.Null) | .Err(_) => "",
+        _ => return .Err("description is text: $shape"),
+    }
+    let base = match try args.get("base") {
+        .Ok(.Str { value }) => value,
+        .Ok(.Null) | .Err(_) => "",
+        _ => return .Err("base is a branch's name: $shape"),
+    }
+    if title.trim().is_empty() { return .Err("a pull request needs a title: nothing was done") }
+    if title.len() > PULL_TITLE_MAX { return .Err("the title is ${title.len()} bytes, over the $PULL_TITLE_MAX a pull request takes: nothing was done; shorten it") }
+    if !title_ok(title) { return .Err("the title holds a line break or a control character: nothing was done; give it as one line") }
+    if body.len() > PULL_BODY_MAX { return .Err("the description is ${body.len()} bytes, over the $PULL_BODY_MAX a pull request takes: nothing was done; shorten it") }
+    if body.contains("\u{0}") { return .Err("the description holds a NUL byte, which no forge keeps: nothing was done") }
+    .Ok(PullArgs { name, title, body, base })
+}
 
 /// A call's arguments, read: for `land`, the name.
 @derive(Eq, Show)

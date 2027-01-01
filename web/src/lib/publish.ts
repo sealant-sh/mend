@@ -14,6 +14,18 @@ export const opensPull = (p: PublishAsk): boolean => p.tool === "pull_request";
 /** The yes, in the words of what it does. */
 export const yesWords = (p: PublishAsk): string => (opensPull(p) ? "Open it" : "Push it");
 
+/** A pull request into a branch that is not the repository's default, which the card marks. */
+/** The repository's default branch could not be read when the person was asked: a base left unmarked is no good sign then. */
+export const baseDefaultUnread = (p: PublishAsk): boolean => opensPull(p) && p.base_default_unread === true;
+export const BASE_DEFAULT_UNREAD = "the repository's default branch could not be read, so whether this is it is not known";
+export const baseNotDefault = (p: PublishAsk): boolean => opensPull(p) && (p.base ?? "") !== "" && (p.base_default ?? "") !== "" && p.base !== p.base_default;
+
+/** ", and N more" when a list the ask holds is cut (its count in all is more than it shows), or "". */
+export const moreWords = (count: number | undefined, shown: number): string => ((count ?? 0) > shown ? `, and ${((count ?? 0) - shown).toLocaleString("en")} more` : "");
+
+/** What the list of whom an ask would notify is called: a pull request's text and its commits, or a push's commits alone. */
+export const notifiesWords = (p: PublishAsk): string => (opensPull(p) ? "It would notify, or close:" : "Its commits' messages would notify, or close:");
+
 /**
  * When the change was saved, on the reader's own clock: "14:02" today, "2 Jan, 14:02" another day
  * this year, "2 Jan 2026, 14:02" before. A time that cannot be read is said as it came.

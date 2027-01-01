@@ -9,8 +9,44 @@ namespace mend.server
 // one there. Its title and body are the agent's own commits' words (`pull_words_for`), which a
 // person sees before asking (`PullRequestPreview`).
 
+/// Why a pull request an agent's call asked for was not made: what its person was shown changed.
+pub const PULL_LOGIN_CHANGED: str = "the Git login changed since this was asked, so no pull request was opened: the branch is pushed; the agent can call pull_request again, and its person is asked again"
+pub const PULL_REPOSITORY_CHANGED: str = "the project's repository changed since this was asked, so no pull request was opened; the agent can call pull_request again, and its person is asked again"
+
 /// How often an open pull request is read again from its forge, at most, when someone looks.
 pub const PULL_READ_SECS: i64 = 60
+/// The most time an agent's ask for a pull request waits on its forge for the repository's
+/// default branch: the person is asked nothing until it is read, or this has passed.
+pub const ASK_FACTS_MS: u64 = 5_000
+
+/// The default branch of the repository `d` pushes to, read from its forge with `d`'s Git login as
+/// a pusher reads the repository (`push_pull`), within `ASK_FACTS_MS`: the branch, or in words why
+/// it could not be read.
+pub fn default_branch_of(logins: Option<LoginKey>, d: PushDecision, session: str) -> Result<str, str> needs { std.Log, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let .Some(k) = logins else { return .Err("this server keeps no Git logins") }
+    let .Some(u) = d.url else { return .Err("the project's repository is not reached over HTTPS") }
+    let .Some(row) = d.login else { return .Err("there is no Git login for its host") }
+    let kind = forge.kind_named(row.forge)
+    let .Some(r) = forge.repo_ref(kind, u) else { return .Err("the project's repository is not one ${kind.words()} names by its path") }
+    let place = (try forge.place(kind, row.host)).ok() ?? return .Err("the Git login's host is not ${kind.words()}'s")
+    let opened = try open_git_login(k, row)
+    let token = match move opened {
+        .Ok(t) => t,
+        .Err(e) => {
+            std.Log.log(.Warn, "server.pulls", "a Git login cannot be opened, so the default branch is not read: ${e.why}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "login.unopened"), .Str(telemetry.ERROR_PLACE, "server.pulls.default_branch_of")])
+            return .Err("your Git login could not be opened on this server")
+        },
+    }
+    let got = gh_send(k, forge.facts_ask(place, r, token.expose().to_owned()), "", kind, ASK_FACTS_MS)
+    let read: Result<forge.ForgeFacts, forge.Said> = match got { .Ok((s, h, b)) => forge.read_facts(kind, s, h, b.view_of()), .Err(s) => .Err(s) }
+    match read {
+        .Ok(f) => if f.default_branch.is_empty() { .Err("${kind.words()} names no default branch for it") } else { .Ok(f.default_branch.clone()) },
+        .Err(s) => {
+            std.Log.log(.Warn, "server.pulls", "the repository's default branch could not be read for an ask: ${s.detail}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "forge.unread"), .Str(telemetry.ERROR_PLACE, "server.pulls.default_branch_of")])
+            .Err(s.words.clone())
+        },
+    }
+}
 
 /// How long an asked pull request is tried before it fails, saying to ask again: an hour, and
 /// never before a rate limit's own time, for a row is not tried before that.
@@ -267,10 +303,10 @@ priv fn answer_merge(route: api.Route, req: http.Request, g: access.Grant, c: st
 
 /// Asks the forge (`kind`) `ask` with `body`, through the server's address guard: the status, headers and
 /// body, or the words when it could not be asked.
-priv fn gh_send(k: LoginKey, ask: forge.Ask, body: str, kind: forge.Kind = forge.Kind.GitHub) -> Result<(u16, Vec<(str, str)>, Vec<u8>), forge.Said> needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+priv fn gh_send(k: LoginKey, ask: forge.Ask, body: str, kind: forge.Kind = forge.Kind.GitHub, ms: u64 = FORGE_MS) -> Result<(u16, Vec<(str, str)>, Vec<u8>), forge.Said> needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
     let Ok(u) = try objstore.parse_url(ask.url) else { return .Err(forge.Said { words: "${kind.words()}'s API is not a URL the server reaches", again: false, detail: "bad url" }) }
     u.dial = forge_dial(k.forges)
-    let got = try objstore.fetch(ask.method, u, ask.headers, std.bytes.of_str(body).view_of(), forge.ANSWER_MAX, FORGE_MS)
+    let got = try objstore.fetch(ask.method, u, ask.headers, std.bytes.of_str(body).view_of(), forge.ANSWER_MAX, ms)
     match move got {
         .Ok(r) => .Ok((r.status, r.headers.clone(), r.body.clone())),
         .Err(e) => .Err(forge.Said { words: "the server could not reach ${kind.words()}", again: true, detail: std.text.show(e) }),
@@ -292,6 +328,19 @@ pub fn push_pull(logins: Option<LoginKey>, p: store.PullRow) -> bool needs { std
     }
     let d = push_decision(p.by_id, p.session_id, p.repository)?
     let usable = d.plan == .Push && d.url.is_some() && d.login.is_some()
+    // One an agent's call asked for opens only as the person was shown: under the same Git
+    // login, on the same repository. What changed is said, and none is made.
+    if p.state == "asked" && !p.landing_id.is_empty() {
+        if store.publish_request_of(p.landing_id)? is .Some(q) && (try std.json.decode<api.PublishAsk>(q.data)).ok() is .Some(a) {
+            let now = match d.login { .Some(gl) => gl.account.clone(), .None => "" }
+            let repo_now = match store.change_by_id(p.session_id)? { .Some(c) => c.repo.clone(), .None => "" }
+            match shown_now(a.login, a.repository, now, repo_now) {
+                .LoginChanged => return end_pull(p, "refused", PULL_LOGIN_CHANGED)?,
+                .RepositoryChanged => return end_pull(p, "refused", PULL_REPOSITORY_CHANGED)?,
+                .Holds => {},
+            }
+        }
+    }
     if !usable {
         if p.state == "asked" { return end_pull(p, "refused", d.words)? }
         store.pull_read(p.id, "its Git login is gone, so it is not read again: ${d.words}")?

@@ -96,7 +96,9 @@ export interface PublishAskOf {
   readonly title?: string;
   readonly body?: string;
   readonly notifies?: ReadonlyArray<string>;
+  readonly notifies_count?: number;
   readonly links?: ReadonlyArray<{ words: string; address: string; image?: boolean }>;
+  readonly links_count?: number;
 }
 
 /**

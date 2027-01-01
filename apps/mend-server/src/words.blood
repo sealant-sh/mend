@@ -86,6 +86,7 @@ pub fn words() -> Vec<str> {
         "export.push",
         "server.pulls",
         "server.pulls.push_pull",
+        "server.pulls.default_branch_of",
         "server.pulls.step",
         "server.pulls.merge_pull",
         "pull_request",

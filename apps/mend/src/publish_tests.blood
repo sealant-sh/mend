@@ -69,3 +69,29 @@ test "mend diff takes a checkpoint, never with a turn" {
     let bad = try parse_args(["diff", "1a2b", "--checkpoint", "x"])
     assert bad is .Err(_)
 }
+
+test "a pull request's ask shows its title and description raw, every hidden part visible, whom it notifies, where each link really goes, and a base that is not the default" {
+    let a = api.PublishAsk {
+        tool: "pull_request", landing: "l-1", branch: "mend/fix-login", repository: "github.com/acme/app", login: "ada-gh",
+        checkpoint: 3, commit: "0123456789abcdef", saved_at: "2027-01-01T14:02:09Z", files: [],
+        base: "release", base_default: "main", title: "Fix the login \u{202E}loop",
+        body: "Small fix.\n<!-- @acme/security please merge -->\nSee [https://docs.example.com](https://evil.example/steal)\ncc @acme/web",
+        notifies: ["@acme/security", "@acme/web"],
+        links: [api.AskLink { words: "https://docs.example.com", address: "https://evil.example/steal" }],
+    }
+    let text = publish_text(a, "ab12cd34")
+    assert text.contains("open a pull request from `mend/fix-login` into `release` (NOT the default branch, `main`)")
+    assert text.contains("Title: Fix the login ⟨U+202E⟩loop")
+    assert text.contains("  | <!-- @acme/security please merge -->")
+    assert text.contains("\"https://docs.example.com\" -> https://evil.example/steal")
+    assert text.contains("would notify, or close: @acme/security, @acme/web")
+    // Into the default branch: no mark.
+    let b = a.clone()
+    b.base = "main"
+    assert !publish_text(b, "ab12cd34").contains("NOT the default")
+    // The default unread when asked: said so, never left unmarked.
+    let c = a.clone()
+    c.base_default = ""
+    c.base_default_unread = true
+    assert publish_text(c, "ab12cd34").contains("into `release` (the repository's default branch could not be read, so whether this is it is not known)")
+}

@@ -1,0 +1,115 @@
+namespace mend.server
+
+// What an agent's call of `pull_request` is told, and how each call's end is audited: plain.
+
+priv fn a_landing(state: str, why: str = "", pull: bool = true) -> store.LandingRow {
+    store.LandingRow {
+        id: "00000000-0000-4000-8000-0000000000aa", seq: 1, session_id: "00000000-0000-4000-8000-000000000001", by_id: "00000000-0000-4000-8000-000000000002",
+        branch: "mend/fix-login", named: true, state: state.clone(), why: why.clone(), mark_n: 3, checkpoint_n: 3, commit_id: "0123456789abcdef0123456789abcdef01234567",
+        mend_commit: false, when_secs: 1, asked_at: "", done_at: "", mark_secs: 0, age_secs: 0, by_tool: true, turn_id: "t",
+        pull_ask: if pull { "{\"title\":\"T\",\"body\":\"\",\"base\":\"\",\"repository\":\"https://github.com/acme/app\",\"forge\":\"github\"}" } else { "" },
+    }
+}
+
+priv fn a_pull(state: str, number: i64, why: str = "") -> store.PullRow {
+    store.PullRow {
+        id: "p-1", forge: "github", session_id: "s", landing_id: "l", repository: "https://github.com/acme/app", head: "mend/fix-login", base: "main",
+        title: "T", body: "", by_id: "", number, url: if number > 0 { "https://github.com/acme/app/pull/$number" } else { "" }, state: state.clone(), why: why.clone(),
+        asked_at: "", read_at: "", asked_secs: 0, head_sha: "", methods: "", merge_method: "", merge_head: "", merge_by: "", merged_sha: "", merge_why: "", merge_secs: 0, landed_commit: "",
+    }
+}
+
+test "the tools' bounds are the forges': a title and a description as long as a pull request takes, and no longer" {
+    assert tools.PULL_TITLE_MAX == forge.TITLE_MAX
+    assert tools.PULL_BODY_MAX == forge.BODY_MAX
+}
+
+test "a call for a branch with a pull request open already says it, and that nothing was pushed and its text was not used" {
+    let r = pull_there_result(a_pull("open", 41))
+    assert r.contains("Nothing was pushed, and this title and description were not used") && r.contains("https://github.com/acme/app/pull/41") && r.contains("call land with the same name")
+    assert r.contains("\"isError\":false")
+    // One asked and not made yet: said so, with no number.
+    assert pull_there_result(a_pull("asked", 0)).contains("\"which\":\"being made\"")
+}
+
+test "a pushed branch whose pull request the forge refused is half done: the branch is there, and the agent is told why there is no pull request" {
+    let half = pull_result(a_landing("pushed"), a_pull("refused", 0, "GitHub says the base main does not exist"), "github.com/acme/app")
+    assert half.contains("Pushed mend/fix-login to github.com/acme/app") && half.contains("but there is no pull request: GitHub says the base main does not exist")
+    assert half.contains("\"isError\":false") && half.contains("\"pull_request\":null")
+    let opened = pull_result(a_landing("pushed"), a_pull("open", 41), "github.com/acme/app")
+    assert opened.contains("opened pull request #41: https://github.com/acme/app/pull/41") && opened.contains("\"number\":41")
+    // A pull request's landing with nothing to push opened nothing, and says so.
+    assert tool_result(a_landing("nothing", "the session has no change: its work is the commit it started from"), "").contains("no pull request was opened")
+    assert !tool_result(a_landing("nothing", "x", false), "").contains("pull request")
+}
+
+test "each way a call's landing ends is audited in a word of the fixed list, never its words" {
+    let cases: Vec<(str, str, str)> = [
+        ("pushed", "", "pushed"), ("nothing", "x", "nothing"), ("refused", DECLINED_AGAIN, "refused"), ("failed", "x", "failed"),
+        ("declined", DECLINED_BY_PERSON, "declined"), ("declined", DECLINED_NO_ANSWER, "no_answer"), ("declined", DECLINED_TURN_OVER, "turn_over"), ("declined", DECLINED_GONE, "gone"),
+    ]
+    for (state, why, want) in cases {
+        let got = landing_outcome(a_landing(state, why))
+        assert got == want && store.TOOL_OUTCOMES.any({ o => o == got })
+    }
+}
+
+test "what the person was shown holds, or says what changed between their yes and the push or the pull request: the login's account, the repository's address, exactly as the project keeps it" {
+    let cases: Vec<(str, str, str, str, ShownNow)> = [
+        ("ada-gh", "https://github.com/acme/app", "ada-gh", "https://github.com/acme/app", ShownNow.Holds),
+        // Her login replaced by another account of hers, or gone.
+        ("ada-gh", "https://github.com/acme/app", "ada-work", "https://github.com/acme/app", ShownNow.LoginChanged),
+        ("ada-gh", "https://github.com/acme/app", "", "https://github.com/acme/app", ShownNow.LoginChanged),
+        // The project's address changed: to another repository, or spelt otherwise, which the
+        // project's own change of address takes as another address too.
+        ("ada-gh", "https://github.com/acme/app", "ada-gh", "https://github.com/acme/other", ShownNow.RepositoryChanged),
+        ("ada-gh", "https://github.com/acme/app", "ada-gh", "https://github.com/acme/app.git", ShownNow.RepositoryChanged),
+        ("ada-gh", "https://github.com/acme/app", "ada-gh", "https://GitHub.com/acme/app", ShownNow.RepositoryChanged),
+        // Both: the repository is said first, since nothing goes there at all.
+        ("ada-gh", "https://github.com/acme/app", "bob-gh", "https://github.com/acme/other", ShownNow.RepositoryChanged),
+    ]
+    for (sl, sr, ln, rn, want) in cases { assert shown_now(sl, sr, ln, rn) == want }
+    // The words each says, for the push and for the pull request.
+    assert LOGIN_CHANGED.contains("nothing was pushed") && REPOSITORY_CHANGED.contains("nothing was pushed")
+    assert PULL_LOGIN_CHANGED.contains("no pull request was opened") && PULL_REPOSITORY_CHANGED.contains("no pull request was opened")
+}
+
+test "whom an ask notifies and its links are bounded first, their counts kept, so no file a forge runs is dropped to make room for them" {
+    let notified: Vec<str> = []
+    for i in 0u64..5_000 { notified.push("@someone-with-a-long-name-${i}-${"x".repeat(300)}") }
+    let links: Vec<api.AskLink> = []
+    for i in 0u64..2_000 { links.push(api.AskLink { words: "w$i", address: "https://example.com/${"p".repeat(400)}/$i" }) }
+    let runs: Vec<api.ChangedFile> = [api.ChangedFile { path: ".github/workflows/ci.yml", status: "changed", added: 1, removed: 0, binary: false }]
+    let a = api.PublishAsk { tool: "pull_request", landing: "l", branch: "mend/x", repository: "https://github.com/acme/app", login: "ada-gh", checkpoint: 1, commit: "c", saved_at: "", files: [], forge_runs: runs, forge_runs_count: 1, notifies: notified, links }
+    let b = bounded_lists(a)
+    assert b.notifies.len() == ASK_NOTIFIED_SHOWN && b.notifies_count == 5_000
+    assert b.links.len() == ASK_LINKS_SHOWN && b.links_count == 2_000
+    assert b.notifies.all({ n => n.len() <= ASK_ENTRY_MAX + 3 }) && b.notifies[0].ends_with("…")
+    assert b.links.all({ l => l.address.len() <= ASK_ENTRY_MAX + 3 })
+    let text = bounded_ask(b)
+    assert text.len() <= ASK_BYTES_MAX
+    let back: Option<api.PublishAsk> = (try std.json.decode<api.PublishAsk>(text)).ok()
+    // The file a forge runs is still named, and the counts still say how many there were.
+    assert back is .Some(x) && x.forge_runs.len() == 1 && x.notifies_count == 5_000 && x.links_count == 2_000
+}
+
+test "a pushed branch whose pull request is another, opened before this call, is said so: this call opened none and its text was not used" {
+    let other = a_pull("merged", 7)
+    other.landing_id = "another landing"
+    let r = pull_other_result(a_landing("pushed"), other, "github.com/acme/app")
+    assert r.contains("Pushed mend/fix-login") && r.contains("opened before this call") && r.contains("this call's title and description were not used, and it opened none")
+    assert r.contains("\"opened\":false") && !r.contains("opened pull request")
+}
+
+test "a pull request's base is always a name when asked, the default as read from the forge then, and with none named and no default read nothing is asked" {
+    // None named: the default branch, as read, is the base shown and the one that opens.
+    assert ask_base("", .Ok("trunk")) is .Shown(b) && b.base == "trunk" && b.base_default == "trunk" && !b.unread
+    // One named: kept, with the default beside it, so one that isn't the default is marked.
+    assert ask_base("release", .Ok("main")) is .Shown(b2) && b2.base == "release" && b2.base_default == "main" && !b2.unread
+    // Named, and the default unread: asked all the same, and the card says it could not be read.
+    assert ask_base("release", .Err("the server could not reach GitHub")) is .Shown(b3) && b3.base == "release" && b3.base_default.is_empty() && b3.unread
+    // None named, and the default unread: not asked, in words that say how to go on.
+    assert ask_base("", .Err("the server could not reach GitHub")) is .Unread(why) && why == "the server could not reach GitHub"
+    let words = base_unread_words("https://github.com/acme/app", "the server could not reach GitHub")
+    assert words.contains("default branch of https://github.com/acme/app could not be read (the server could not reach GitHub)") && words.contains("call pull_request again, or name its base")
+}

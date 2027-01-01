@@ -118,6 +118,26 @@ const SAYS: Readonly<Record<string, (e: AuditEvent, d: Detail) => string>> = {
     const long = secs < 60 ? count(secs, "second", "seconds") : count(mins, "minute", "minutes");
     return `closed a terminal after ${long}${text(d, "why") === "access" ? ", their access having ended" : ""}.`;
   },
+  // An agent's call of Mend's tools, in words of the server's fixed list: never what the agent or a forge wrote.
+  "agent.tool_called": (_e, d) => {
+    const tool = text(d, "tool") === "pull_request" ? "open a pull request" : "land its work";
+    const outcome = text(d, "outcome");
+    if (outcome === "more") return `had their agent call Mend's tools ${count(num(d, "count") ?? 0, "more time", "more times")} in one turn.`;
+    const came = ({
+      refused: "which was refused",
+      there: "and was shown the one already open",
+      declined: "which they declined",
+      no_answer: "which nobody answered in time",
+      turn_over: "whose turn ended first",
+      gone: "which the agent gave up",
+      pushed: "which pushed its branch",
+      nothing: "with nothing new to push",
+      opened: "which opened it",
+      pushed_no_pull: "which pushed its branch, though the forge made no pull request",
+      failed: "which failed",
+    } as Record<string, string>)[outcome] ?? "which ended";
+    return `had their agent ask to ${tool}, ${came}.`;
+  },
 };
 
 /** Whether this console has words for `code`. */

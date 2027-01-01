@@ -512,8 +512,14 @@ BIG_ALLOWED = {}
 def tracked():
     """The paths git tracks in ROOT, the index's included: a file staged is a file committed next."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], env=env, check=True, capture_output=True).stdout
-    return [p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p]
+    try:
+        got = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], env=env, capture_output=True)
+    except OSError as e:
+        raise Gate(f"binaries: this check needs git, to list what is tracked: {e}")
+    if got.returncode != 0:
+        said = (got.stderr.decode("utf-8", "replace").strip().splitlines() or ["git said nothing"])[0]
+        raise Gate(f"binaries: this check needs a git checkout, to list what is tracked; {ROOT} is not one ({said}). Run it in a clone.")
+    return [p.decode("utf-8", "surrogateescape") for p in got.stdout.split(b"\0") if p]
 
 
 def binaries():

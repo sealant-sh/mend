@@ -199,6 +199,28 @@ pub fn pull_merged_as(id: str, sha: str) needs { sql.Db } fails { sql.Error } {
 }
 
 /// Pull request `pull` of session `id`.
+/// Session `id`'s pull request from `head` that is asked, open or being merged, the newest: the
+/// one an agent's call of `pull_request` for that branch answers with.
+pub fn live_pull_of(id: str, head: str) -> Option<PullRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return .None }
+    let ps = pull_select()
+    sql"${sql.frag(ps)} WHERE p.session_id = $id::uuid AND p.head = $head AND p.state IN ('asked', 'open', 'merging') ORDER BY p.asked_at DESC LIMIT 1".query_opt<PullRow>()?
+}
+
+/// Session `id`'s newest pull request from `head`, in any state.
+pub fn newest_pull_of(id: str, head: str) -> Option<PullRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return .None }
+    let ps = pull_select()
+    sql"${sql.frag(ps)} WHERE p.session_id = $id::uuid AND p.head = $head ORDER BY p.asked_at DESC LIMIT 1".query_opt<PullRow>()?
+}
+
+/// The pull request landing `landing` asked for, if it asked for one.
+pub fn pull_of_landing(landing: str) -> Option<PullRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(landing) { return .None }
+    let ps = pull_select()
+    sql"${sql.frag(ps)} WHERE p.landing_id = $landing::uuid ORDER BY p.asked_at DESC LIMIT 1".query_opt<PullRow>()?
+}
+
 pub fn pull_of(id: str, pull: str) -> Option<PullRow> needs { sql.Db } fails { sql.Error } {
     if !is_uuid_text(id) || !is_uuid_text(pull) { return .None }
     let ps = pull_select()

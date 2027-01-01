@@ -415,6 +415,60 @@ by running them with no network:
      - "not asked" audited;
      - the owner's switch off stops it for everyone at once.
 
+### 8b as built: `pull_request`
+
+- **Its arguments** (`tools.pull_args`):
+  - `name`: the branch is `mend/<name>`, as for `land`.
+  - `title`: one line. A line break, a tab or any other control character is refused, not marked.
+  - `description`: optional.
+  - `base`: optional. It goes through the branch-name rules (no leading `-`, no `..`, a ref git takes). When it is left out, the pull request goes into the default branch.
+  - A title over 256 bytes, a description over 60,000 bytes (the forges' own bounds, held equal to `forge.TITLE_MAX` and `BODY_MAX`) or a NUL in the description is refused at the call, never cut. So what the person reads is what the forge is sent.
+- **One ask for the push and the pull request together.** The call lands as `land` does: the mid-turn save, the checkpoint and the commit. Its landing carries what the pull request is to be (`landings.pull_ask`, migration 30).
+  - The `publish` request shows, with `tool: "pull_request"`:
+    - the title and description raw, every hidden character made visible;
+    - the base, always by its name, marked when it is not the repository's default (`base_default`);
+    - whom it would notify, and each link's words beside its real address.
+  - The console and `mend answer` draw it from the same server-made lists.
+  - The secrets search takes the title and the description as two more places.
+  - A branch that already holds this work, from an earlier landing, is asked about all the same; it is never "nothing".
+- **The base is read from the forge when the person is asked.** Before asking, the asker reads the repository from its forge with the owner's Git login, as a pusher does, within `ASK_FACTS_MS` (5 s; `default_branch_of`). Its default branch is `base_default`, and it is the `base` when the agent named none. So the person always sees a name, and that name is the one it opens into, even when the default changes before their yes (`ask_tool_pull` takes the base from the ask). When the default cannot be read (`ask_base`):
+  - with a base named, the person is asked all the same, and the ask says so (`base_default_unread`). The console and `mend answer` then say that whether this is the default is not known, so that a missing mark is never taken for a good sign;
+  - with none named, nothing is asked or pushed. The call ends `refused`, in words that say the default branch could not be read and that the agent can call again or name its base.
+- **Once it is pushed, the pull request is asked for in the same transaction** that marks the landing pushed, as the person who said yes saw it. A pusher makes it through the forge's API, as JSON, with that person's login (`push_pull`), and finds an open one before it makes one. So a cut channel, a repeated call or a server started again never makes a second.
+- **One already open.** A call for a branch whose pull request is asked, open or being merged answers at once with it (its number, address and state). It pushes nothing and asks nothing, and says plainly that this call's title and description were not used. To change what the branch holds, the agent calls `land` with the same name.
+- **Half done is said so.** The forge may refuse the pull request after the push: a base that does not exist, no right to open one. The agent is then told that the branch is on the forge and why there is no pull request, and the person reads the same in the pull request's state. That is not "not done".
+- **Whom it notifies** (`tools.notifies`, `tools.links_in`) is read from the title, the description and every commit message the push sends. The last is also true of `land`, whose ask lists them as its commits'.
+  - When Mend writes the only commit (work the agent left uncommitted), its message names no one, and the list is what the title and description name.
+  - The forge's kind decides the reading. GitLab adds `!12`, nested `group/sub/project#1`, `@group/sub/team`, closing words such as `Implements` and `Closing`, and a list after one keyword. A kind not known reads both ways.
+  - Leaving one out is worse than listing one too many, since the person says yes to this list. So only code that is surely code is left out of the description:
+    - a fence from column 0 with a clean info string (for backticks, no backtick in it), whose very next fence-like line closes it (bare, at column 0, of its kind and at least as long), with no `<` in the text before it (it may sit in an HTML block). The first fence-like line that is anything else (indented, in a list or a quote, unclosed, closed by a shorter run) ends fences for the rest of the text;
+    - a backtick span that opens and closes on one line, read from the line's start, in a paragraph where that line alone holds backticks (a span may pair runs on two lines), before the first `<` of the text (an HTML block runs on past its line), on a line with no `|` (a table's cells end before the span would) and no escaped backtick. A bare address (`http://`, `https://`, `ftp://`, `www.`) begun outside a span takes the backticks in it to the next space, as GitHub links it, so they open none.
+
+    Anything else is text. What is code is found once, in the text as written: a character reference or an escape decoded never makes code, and nothing inside code is decoded.
+  - A name is also listed as a forge may cut it: without a `_` that ends it (emphasis), a GitHub team to the first `.` of its slug, cut where a bare address starts inside it, and with a backslash escape dropped (`@cat/team\#41` reads `cat/team#41`), except in an HTML block, which keeps the backslash.
+  - These rules were checked against GitHub's own parser: see "The reader checked against cmark-gfm" below.
+  - The title and each commit message are read whole, as no Markdown document: nothing of them is left out.
+  - Character references render as what they name, and a backslash before punctuation as the punctuation alone. So each text is read three ways: as written, with its references decoded (`&#64;ada`, `&commat;ada`, `&#x23;41`, `&num;41` …), and with its escapes dropped too (an HTML block keeps them). A name in any of the three is listed.
+  - A closing keyword closes across a line break or a tab too (`Fixes` on one line, `#41` on the next).
+  - The ask holds at most 200 of whom it notifies and 100 links, each at most 200 bytes, with their true counts (`notifies_count`, `links_count`). The console and `mend answer` say "and N more". They are bounded before anything else, so no file a forge runs is dropped to make room for them.
+  - The reader runs in time linear in the text: brackets, tags, fences and references are each matched in one pass, and a link's destination, a tag or a link's words is read at most so far (`LINK_SCAN_MAX`, `TAG_SCAN_MAX`). Past that it is not taken as one, and a bare address in it is still found. Its tests read the worst text of each kind, at a description's largest size, in well under a second.
+- **A call whose token the server refuses** (403) is posted again up to six times, with the token the node holds by then, before the agent is told it was refused. A server started again with another list of tools makes each session's tools token anew, and gives it to the node when the turn is told again, moments later.
+- **The agent reads of both tools** in the MCP server's instructions: `land` to share work as a branch, or to update the branch of an open pull request; `pull_request` when the work is ready for review.
+- **Audited.** Every call's end writes `agent.tool_called`, for `land` too. The row holds the tool, the outcome in a word of `store.TOOL_OUTCOMES`, the turn, and the landing and pull request by id. It never holds the title, the description or a forge's words. A turn writes at most 20 rows of its own; past them, one row of the turn (`more`) counts the rest.
+
+### The reader checked against cmark-gfm
+
+On 1 January 2027 the reader (`tools.notifies`) was compared with cmark-gfm 0.29.0.gfm.13, GitHub's own Markdown parser, through the `cmarkgfm` Python wheel (2025.10.22). Neither is in the repository.
+
+- **What was compared.** Random texts of 3 to 40 pieces that fool readers: mentions, teams, references and closing keywords; backtick runs of 1 to 4, `~~~`, info strings, indented fences and fences in lists and quotes; `` \` ``; character references; HTML tags, blocks and comments; autolinks and bare addresses; emphasis; table pipes. Each text was rendered as GitHub renders it (GFM, raw HTML kept). The names GitHub would notify were taken from its text nodes outside `pre`, `code`, `a`, `script`, `style` and comments, with GitHub's own patterns (html-pipeline's mention and team mention, and `#N` / `owner/repo#N` references), and a trailing `-` left off as the reader does. Every one of them had to be in the reader's list for the raw text. More in our list is allowed.
+- **The numbers.** Before (9393fd920): a name missed in 462 of 120,000 texts, 288 of them because the mask hid it. After: none in the same 120,000 (97,887 names), nor in 200,000 of another seed (163,504 names). Each kind of miss found is a row in `notices_tests.blood`.
+- **Run it again whenever the reader's rules change** (`notices.blood`), and add a row for each kind of miss before fixing it. The outline:
+  1. In a scratch directory outside the repository, make a Python venv and `pip install cmarkgfm`.
+  2. A generator writes one JSON line per random text: the text (`t`) and the names GitHub reads in it (`gh`). It renders with `cmarkgfm.github_flavored_markdown_to_html(t, options=CMARK_OPT_UNSAFE)`, collects the rendered text nodes outside the tags above with `html.parser`, and runs the patterns on each node by itself.
+  3. A throwaway Blood test in `pkg/tools`, whose tests may read files, reads the lines. For each it lists `notifies([t], Forge.GitHub)`, lowercased, and records every name of `gh` not in that list, with its text.
+  4. Comparing `notifies([], Forge.GitHub, [t])` too (the raw text with no mask) tells a miss the mask caused from one of how a name is cut.
+  5. Delete the test before committing.
+
 ## GitLab: merge requests from a landing, and merging them
 
 The forge of the person's Git login decides: a GitHub login makes a pull request and a GitLab
