@@ -536,6 +536,8 @@ pub struct KeepAt {
     pub workspace: str = ""
     /// A test's file of the bridge tokens made (`Want.keep_tokens`).
     pub tokens: str = ""
+    /// A test's path in the workspace for the start's own clone's `GIT_TRACE2_PERF`.
+    pub clone_trace: str = ""
 }
 
 /// Removes what starts left in the node's scratch directory (`scratch_dir`): a node that died
@@ -645,7 +647,9 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
         // An image with git-lfs would fetch LFS objects during the clone, through the proxy, which
         // gives that request no login: the clone would fail. Mend fetches none, so its files stay
         // the pointers git checks out, as the turn then says (`lfs_pointers`).
-        need(exec(mut c, user, ["git", "clone", "--quiet", "--", repo.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?, "git clone $repo")?
+        let clone_env: Vec<str> = ["GIT_LFS_SKIP_SMUDGE=1"]
+        if !keep.clone_trace.is_empty() { clone_env.push("GIT_TRACE2_PERF=${keep.clone_trace}") }
+        need(exec(mut c, user, ["git", "clone", "--quiet", "--", repo.clone(), REPO], "/", clone_env)?, "git clone $repo")?
         // Its own clone done, the background fetches it into what this machine keeps, so the two
         // never share the line.
         if later { kept_enqueue(keep.root, KeptJob { project: keep.project.clone(), repo: repo.clone(), workspace: keep.workspace.clone() }) }
