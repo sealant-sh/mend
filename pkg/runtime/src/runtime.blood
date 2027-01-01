@@ -14,6 +14,12 @@ pub fn valid_id(id: str) -> bool {
     true
 }
 
+/// Every workspace's host name, whichever runtime starts it: short, since a shell's prompt shows it
+/// (`agent@mend:/workspace/repo$`) and a terminal's title often does. It named each workspace by
+/// its id once, which took some fifty columns of a prompt; a workspace is told apart by its id
+/// everywhere else (its container's name and labels, the node's records), never by its host name.
+pub const HOSTNAME: str = "mend"
+
 /// The length of `socket_name`.
 pub const SOCKET_NAME: u64 = 12
 
