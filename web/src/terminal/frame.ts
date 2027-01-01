@@ -80,11 +80,19 @@ window.addEventListener("message", (e) => {
       term.options.disableStdin = true;
       term.options.cursorBlink = false;
       return;
-    case "theme":
-      term.options.theme = { background: m.colors.background, foreground: m.colors.foreground, cursor: m.colors.cursor, selectionBackground: m.colors.selection };
+    case "theme": {
+      // The 16 ANSI colours by their names, black to bright white (the message holds exactly 16).
+      const names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"] as const;
+      const ansi = Object.fromEntries(names.map((name, i) => [name, m.colors.ansi[i] ?? m.colors.foreground]));
+      term.options.theme = { ...ansi, background: m.colors.background, foreground: m.colors.foreground, cursor: m.colors.cursor, cursorAccent: m.colors.background, selectionBackground: m.colors.selection };
       term.options.fontSize = m.fontSize;
+      // The page behind the terminal too, so no edge of another colour shows around it.
+      document.documentElement.style.background = m.colors.background;
+      document.body.style.background = m.colors.background;
       fit.fit();
+      post({ t: "themed" });
       return;
+    }
     case "focus":
       term.focus();
       return;

@@ -97,6 +97,8 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
   const mine = s.owner_id === me.id;
   // A terminal is its owner's alone (docs/blood-terminals.md): nobody else is offered one.
   const views: ReadonlyArray<View> = mine ? VIEWS : VIEWS.filter((v) => v !== "terminal");
+  // The workspace runs, saving as it goes: a terminal can open in it.
+  const runs = s.save === "live" && s.state !== "stopped" && s.state !== "stopping";
   const landing = landingOf(s.landing);
   const said = streamWords(live.status);
   const end = useRef<HTMLDivElement>(null);
@@ -223,7 +225,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
       ) : view === "terminal" && mine ? (
         // The terminal manages its own room: no scroll around it.
         <div role="tabpanel" id="panel-terminal" aria-labelledby="tab-terminal" className="min-h-0 flex-1">
-          <TerminalView session={s.id} working={last !== undefined && last.phase !== "settled"} onConversation={() => show("conversation")} />
+          <TerminalView session={s.id} runs={runs} working={runs && s.state === "running" && last?.phase === "running"} onConversation={() => show("conversation")} />
         </div>
       ) : view === "change" ? (
         <div role="tabpanel" id="panel-change" aria-labelledby="tab-change" className="min-h-0 flex-1 overflow-y-auto">

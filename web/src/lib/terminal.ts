@@ -40,7 +40,7 @@ export const endedWords = (why: Why, status: number | null): Words => {
     case "idle":
       return { title: "The terminal closed after 12 hours with no key typed.", detail: "" };
     case "stopped":
-      return { title: "The workspace stopped, so its terminals closed.", detail: "Files you changed in the repository were saved with the workspace." };
+      return { title: "The workspace stopped, so its terminals closed.", detail: "Files you changed in the repository were saved with it. Sending a message starts it again." };
     case "moved":
       return { title: "The session moved to another machine, so its terminals closed.", detail: "" };
     case "access":
@@ -67,7 +67,7 @@ export const openRefusal = (f: Failure): Words => {
   if (f.kind === "refused") {
     switch (f.code) {
       case "not_running":
-        return { title: "The workspace isn't running.", detail: "Send a message to start it, then open a terminal here." };
+        return { title: "The workspace isn't running.", detail: "Sending a message starts it. A terminal can open once it runs." };
       case "too_many":
         return { title: `This session has ${PER_SESSION} terminals open, the most it can.`, detail: "Close one to open another." };
       case "not_owner":
@@ -82,9 +82,9 @@ export const openRefusal = (f: Failure): Words => {
 };
 
 /** A ticket, or what refused it. */
-export const askTicket = async (session: string, rows: number, cols: number, attach: string | null): Promise<{ readonly ok: true; readonly ticket: TerminalTicket } | { readonly ok: false; readonly words: Words }> => {
+export const askTicket = async (session: string, rows: number, cols: number, attach: string | null): Promise<{ readonly ok: true; readonly ticket: TerminalTicket } | { readonly ok: false; readonly words: Words; readonly code: string }> => {
   const r = await openTerminal(session, attach === null ? { rows, cols } : { rows, cols, attach });
-  return r.ok ? { ok: true, ticket: r.data } : { ok: false, words: openRefusal(r.failure) };
+  return r.ok ? { ok: true, ticket: r.data } : { ok: false, words: openRefusal(r.failure), code: r.failure.kind === "refused" ? r.failure.code : "" };
 };
 
 /** The terminal's WebSocket address, from the page's own. */
@@ -126,8 +126,10 @@ export class Backlog {
       out.set(b, at);
       at += b.length;
     }
-    this.waiting = out.length;
-    return out.length > KEEP_TAIL ? out.subarray(out.length - KEEP_TAIL) : out;
+    const sent = out.length > KEEP_TAIL ? out.subarray(out.length - KEEP_TAIL) : out;
+    // What waits now is what goes to the frame, no more.
+    this.waiting = sent.length;
+    return sent;
   }
 
   get pending(): number {
@@ -162,3 +164,33 @@ export const readControl = (text: string): Control | null => {
       return null;
   }
 };
+
+/**
+ * The 16 ANSI colours, black to bright white, for a light and for a dark terminal: each at least
+ * 4.5:1 against its background, as text must be (WCAG 1.4.3), measured in terminal.test.ts.
+ * Programs often print in yellow, white or a bright colour, which stock palettes leave unreadable
+ * on white.
+ */
+export const ANSI_LIGHT: ReadonlyArray<string> = ["#1f2328", "#b42318", "#116329", "#7a5a00", "#0550ae", "#8250df", "#0b6275", "#57606a", "#5c646d", "#a40e26", "#1a6d31", "#633c01", "#0759c0", "#7a3fc2", "#166a70", "#424a53"];
+export const ANSI_DARK: ReadonlyArray<string> = ["#8b949e", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4", "#9198a1", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#f0f6fc"];
+
+/** The relative luminance of an `rgb(r, g, b)` or `#rrggbb` colour (WCAG 2). */
+export const luminance = (color: string): number => {
+  const m = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
+  const parts = m !== null ? [m[1], m[2], m[3]] : hex !== null ? [hex[1], hex[2], hex[3]].map((h) => String(Number.parseInt(h ?? "0", 16))) : ["0", "0", "0"];
+  const [r, g, b] = parts.map((p) => {
+    const c = Number(p) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
+};
+
+/** The contrast of two colours, 1 to 21. */
+export const contrast = (a: string, b: string): number => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return ((hi ?? 0) + 0.05) / ((lo ?? 0) + 0.05);
+};
+
+/** The palette for a background: the light one on a light background, the dark one on a dark. */
+export const ansiFor = (background: string): ReadonlyArray<string> => (luminance(background) > 0.4 ? ANSI_LIGHT : ANSI_DARK);

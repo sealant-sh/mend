@@ -18,6 +18,8 @@ export interface Colors {
   readonly foreground: string;
   readonly cursor: string;
   readonly selection: string;
+  /** The 16 ANSI colours, black to bright white, each readable on `background`. */
+  readonly ansi: ReadonlyArray<string>;
 }
 
 /** From the console to the frame. */
@@ -33,6 +35,8 @@ export type ToFrame =
 /** From the frame to the console. */
 export type FromFrame =
   | { readonly t: "ready"; readonly rows: number; readonly cols: number }
+  /** The theme is on: the frame may be shown, with no white flash. */
+  | { readonly t: "themed" }
   | { readonly t: "in"; readonly data: string }
   | { readonly t: "size"; readonly rows: number; readonly cols: number }
   | { readonly t: "title"; readonly text: string }
@@ -53,6 +57,8 @@ export const readFromFrame = (v: unknown): FromFrame | null => {
     case "ready":
     case "size":
       return count(v["rows"], 500) && count(v["cols"], 1_000) ? { t: v["t"], rows: v["rows"], cols: v["cols"] } : null;
+    case "themed":
+      return { t: "themed" };
     case "in":
       return text(v["data"], MAX_KEYS) && v["data"] !== "" ? { t: "in", data: v["data"] } : null;
     case "title":
@@ -82,8 +88,10 @@ export const readToFrame = (v: unknown): ToFrame | null => {
       return { t: v["t"] };
     case "theme": {
       const c = v["colors"];
+      const ansi = c === undefined || !isObject(c) ? undefined : c["ansi"];
       if (!isObject(c) || !color(c["background"]) || !color(c["foreground"]) || !color(c["cursor"]) || !color(c["selection"]) || !count(v["fontSize"], 40)) return null;
-      return { t: "theme", colors: { background: c["background"], foreground: c["foreground"], cursor: c["cursor"], selection: c["selection"] }, fontSize: v["fontSize"] };
+      if (!Array.isArray(ansi) || ansi.length !== 16 || !ansi.every(color)) return null;
+      return { t: "theme", colors: { background: c["background"], foreground: c["foreground"], cursor: c["cursor"], selection: c["selection"], ansi: ansi as string[] }, fontSize: v["fontSize"] };
     }
     default:
       return null;

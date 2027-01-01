@@ -4,6 +4,8 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
+  /* Until the console's theme comes: the frame is kept hidden until then anyway. */
+  background: transparent;
 }
 #terminal {
   height: 100%;
