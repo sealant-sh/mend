@@ -201,7 +201,8 @@ pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, logins: Option<LoginKey>
         "deriving" => {
             let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return }
             if cp.state == "refused" {
-                let _ = store.landing_step(l.id, "deriving", "refused", "its checkpoint could not be made: ${cp.why}", l.mark_n, l.checkpoint_n, "", false)?
+                let words = if cp.why == store.SEVERAL_CHECKPOINT { store.SEVERAL_LANDING } else { "its checkpoint could not be made: ${cp.why}" }
+                let _ = store.landing_step(l.id, "deriving", "refused", words, l.mark_n, l.checkpoint_n, "", false)?
                 return
             }
             if cp.state != "made" {
