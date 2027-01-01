@@ -950,7 +950,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
                 // agent refuses, or whose agent goes away, has said it too, so the server knows
                 // something was cloned from the repository's address (docs/blood-projects.md).
                 let first = open_turn_of(s)
-                if !rec.base.is_empty() && !first.is_empty() && s.base_said != rec.base {
+                if base_to_say(rec.base) && !first.is_empty() && s.base_said != rec.base {
                     let said = try log_entry(mut s, up, first, .Base { commit: rec.base.clone() }, NO_SRC)
                     if said is .Err(b) {
                         hang_up(conn)
@@ -1709,6 +1709,11 @@ priv fn launched_with(mut s: Slot, up: std.sync.Channel<Up>, serial: u64) {
     s.net_said = serial
     let _ = up.send(.NetworkAt { session: s.st.session.clone(), serial })
 }
+
+/// Whether `base` is a commit to tell the server (`.Base`): never "", and never the "HEAD" of a
+/// workspace whose code came back with no commit (`RESTORED_NO_COMMIT`), which the server refuses
+/// as a bad base and drops the link for, at every try. Pure.
+pub fn base_to_say(base: str) -> bool { !base.is_empty() && nodeproto.commit_ok(base) }
 
 /// Whether a workspace that holds `had` (its repository, or its `origin`) follows a repository whose
 /// earlier addresses are `was`: only from one of them, as it was kept.

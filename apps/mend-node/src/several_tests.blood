@@ -102,3 +102,13 @@ test "a restored workspace of several says it has its code whatever its first re
     }
     assert brings_code(Want { id: "w", image: "i", repo: "/a", user: "agent" }, "")
 }
+
+test "a restored workspace's HEAD is never told the server as the commit its code started from, which it would refuse and drop the link for; a commit is" {
+    assert !base_to_say(RESTORED_NO_COMMIT) && !base_to_say("")
+    assert base_to_say("0123456789abcdef0123456789abcdef01234567")
+    assert base_to_say("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    // What the server's codec takes is what is said: nothing else.
+    for b in [RESTORED_NO_COMMIT, "", "0123456789abcdef0123456789abcdef01234567"] {
+        assert base_to_say(b) == (!b.is_empty() && nodeproto.commit_ok(b))
+    }
+}
