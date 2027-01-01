@@ -1173,6 +1173,28 @@ jobs:
           MEND_CRASH_ROUNDS: "20"
           MEND_VM_CRASH_ROUNDS: "12"
         run: python3 -I tooling/gates/gates.py run gitlend-vm --test-timeout 1500
+      # What the machine keeps, taken by a microVM's starts: a forge's repository fetched in the
+      # background through the proxy's own socket and taken by the next start, a hung listing, and
+      # a repository on the machine's own disk. A step of its own, as the one above.
+      - name: What the machine keeps, taken by a microVM's starts
+        if: ${{ !cancelled() && steps.vmbuild.outcome == 'success' }}
+        shell: bash
+        env:
+          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_NODE_TEST_RUNTIME: vm
+          MEND_NODE_KERNEL: ${{ runner.temp }}/vm/kernel/vmlinux
+          MEND_NODE_CLOUD_HYPERVISOR: ${{ runner.temp }}/vm/cloud-hypervisor
+          MEND_NODE_MKE2FS: ${{ runner.temp }}/vm/e2fsprogs/mke2fs
+          MEND_NODE_NET_TEST_IMAGE: mend-nettest:ci
+          MEND_RUNNER_TEST_BIN: ${{ github.workspace }}/out/mend-runner
+          MEND_CRASH_ROUNDS: "20"
+          MEND_VM_CRASH_ROUNDS: "12"
+        run: python3 -I tooling/gates/gates.py run kept-vm --test-timeout 1500
       # The same network from a node run as root: the monitor is root without a capability, with
       # kvm's group alone, and nothing is left after rm.
       - name: A node run as root

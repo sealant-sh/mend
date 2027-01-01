@@ -78,6 +78,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import gzip
 import os
 import socket
 import ssl
@@ -87,6 +88,20 @@ import sys
 DIR = sys.argv[1]
 ADDRESS = sys.argv[2] if len(sys.argv) > 2 else "127.0.0.2"
 FIXED = [int(p) for p in sys.argv[3:6]] if len(sys.argv) > 5 else [0, 0, 0]
+
+
+def git_command(body, headers):
+    """What a POST of git's protocol v2 asks (`fetch`, `ls-refs`), for seen.log: a test tells a
+    listing from a pack taken by it. `-` for anything else."""
+    if headers.get("content-encoding", "").lower() == "gzip":
+        try:
+            body = gzip.decompress(body)
+        except (OSError, EOFError):
+            return "-"
+    for name in (b"fetch", b"ls-refs"):
+        if b"command=" + name + b"\n" in body or body.endswith(b"command=" + name):
+            return name.decode()
+    return "-"
 
 
 def log_seen(line):
@@ -172,7 +187,7 @@ async def serve_http(reader, writer, scheme):
             elif headers.get("transfer-encoding", "").lower() == "chunked":
                 body_in = await read_chunked(reader)
             auth = headers.get("authorization", "-")
-            log_seen(f"{scheme} {method} {target} host={headers.get('host', '-')} auth={auth} x-other={headers.get('x-other', '-')} ua={headers.get('user-agent', '-')}")
+            log_seen(f"{scheme} {method} {target} host={headers.get('host', '-')} auth={auth} x-other={headers.get('x-other', '-')} ua={headers.get('user-agent', '-')} cmd={git_command(body_in, headers)}")
             path = target.split("?")[0]
             if path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
                 await websocket(reader, writer, headers)

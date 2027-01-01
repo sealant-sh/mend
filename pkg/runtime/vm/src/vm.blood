@@ -102,9 +102,31 @@ priv fn api_path(cfg: Config, id: str) -> str { std.path.join(socket_dir(cfg, id
 /// The runner's control socket, which also hands the proxy its listeners.
 pub fn runner_path(cfg: Config, id: str) -> str { std.path.join(socket_dir(cfg, id), "r") }
 
+/// The directory of the proxy's own socket for the node's fetches (`Runtime.proxy_at`): beside the
+/// socket directory, never in it, since the monitor's jail holds that directory (its vsock socket's)
+/// and a monitor a guest broke out into must never reach the proxy with a person's login. The same
+/// length as the socket directory, so what fits one fits the other: its name is the socket name's
+/// with its last digit `p`, which no socket name (hex) has. 0700, the node's user alone
+/// (`bridge_dir_ready`).
+pub fn bridge_dir(cfg: Config, id: str) -> str {
+    let name = runtime.socket_name(id)
+    std.path.join(cfg.sockets, "${name[0..name.len() - 1]}p")
+}
+
+/// The proxy's own socket in `bridge_dir`, one byte long as `vsock_path`'s name is.
+pub fn bridge_socket(cfg: Config, id: str) -> str { std.path.join(bridge_dir(cfg, id), "b") }
+
+/// `bridge_dir` made if it is not there and left 0700, before each start of the proxy; a link or a
+/// file in its place is refused. What a proxy that died left in it, its socket, the next one
+/// replaces at its start.
+priv fn bridge_dir_ready(cfg: Config, id: str) needs { linux.Sys } fails { runtime.Error } {
+    let made = linux.Sys.private_dir(linux.cpath(bridge_dir(cfg, id)).view_of())
+    if made < 0 { fail failed("cannot make ${bridge_dir(cfg, id)}, 0700: errno ${-made}") }
+}
+
 /// Where the workspace's proxy keeps its files and sockets.
 pub fn egress_place(cfg: Config, id: str) -> egress.node.Place {
-    egress.node.Place { dir: std.path.join(workspace_dir(cfg, id), "egress"), admin: std.path.join(socket_dir(cfg, id), "e"), listeners: runner_path(cfg, id) }
+    egress.node.Place { dir: std.path.join(workspace_dir(cfg, id), "egress"), admin: std.path.join(socket_dir(cfg, id), "e"), listeners: runner_path(cfg, id), explicit_unix: bridge_socket(cfg, id) }
 }
 
 priv fn vmm_error(e: vmm.Error) -> runtime.Error {
@@ -536,6 +558,7 @@ priv fn boot(cfg: Config, rec: Record, guest: str, trace: str = "") needs { std.
         },
     }
     let fine = try {
+        bridge_dir_ready(cfg, rec.id)?
         egress.node.ensure(cfg.egress, place, access_of(cfg, rec), trace) catch { e => fail failed("the workspace's proxy: ${e.why}") }
         await_guest(cfg, rec.id, h, m, l, cfg.boot_ms)?
     }
@@ -615,6 +638,7 @@ priv fn keep_network(cfg: Config, rec: Record) needs { std.Log, vmm.Vmm, linux.S
             std.sys.Clock.sleep(std.time.millis(20))
         }
     }
+    bridge_dir_ready(cfg, rec.id)?
     let _ = egress.node.ensure(cfg.egress, egress_place(cfg, rec.id), access_of(cfg, rec)) catch { e => fail failed("the workspace's proxy: ${e.why}") }
 }
 
@@ -873,6 +897,7 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         egress.node.stop(egress_place(config, id)) catch { e => fail failed(e.why) }
         runner_gone(config, id, 10_000)?
         let _ = try std.sys.Fs.remove_tree(socket_dir(config, id))
+        let _ = try std.sys.Fs.remove_tree(bridge_dir(config, id)) // discard: an empty directory of this user's, 0700, with nothing listening in it once the proxy stopped
         std.sys.Fs.remove_tree(workspace_dir(config, id)) catch { e => fail io("remove", e) }
     }
 
@@ -925,8 +950,16 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         egress.node.broker_ensured(config.egress, place, egress_access(a, false, next), mine, gits, next, running) catch { e => fail failed("the workspace's proxy: ${e.why}") }
     }
 
-    // A microVM's proxy has no socket of its own for the node yet: its fetch is its own PR.
-    fn proxy_at(id: str) -> runtime.ProxyAt { runtime.ProxyAt {} }
+    /// The proxy's own socket in `bridge_dir`, 0700 and outside the monitor's jail, the CA its
+    /// certificates are made from, and the roots it checks a forge's own against, once it answers
+    /// with a policy loaded.
+    fn proxy_at(id: str) -> runtime.ProxyAt {
+        if !runtime.valid_id(id) { return runtime.ProxyAt {} }
+        let p = egress_place(config, id)
+        let up = match egress.node.health(p) { .Some(h) => h.loaded, .None => false }
+        if !up { return runtime.ProxyAt {} }
+        runtime.ProxyAt { socket: p.explicit_unix.clone(), ca: std.path.join(p.dir, "ca.pem"), roots: config.egress.roots.clone() }
+    }
 
     fn refused(id: str, since: u64, wait_ms: u64) -> runtime.Refused {
         if !runtime.valid_id(id) { return runtime.Refused { seq: since } }
