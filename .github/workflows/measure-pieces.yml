@@ -62,6 +62,15 @@ jobs:
           socat UNIX-LISTEN:"$RUNNER_TEMP/h.sock",fork EXEC:'docker exec -i mend-bench /g connect --socket /tmp/g.sock' &
           sleep 1
           for p in 524288 524288 32768; do ./out/mend-guest-static bench --socket "$RUNNER_TEMP/h.sock" --mib 82 --piece $p; done
+          # A socket in a directory of the runner's mounted in the container, as /run/mend/net is:
+          # the host's bench straight to the guest, no docker exec between. The guest runs as the
+          # runner's user here, so its peer check lets the host's bench in.
+          mkdir -p "$RUNNER_TEMP/msock" && chmod 700 "$RUNNER_TEMP/msock"
+          docker run -d --name mend-bench3 --user "$(id -u):$(id -g)" -v "$RUNNER_TEMP/msock:/run/s" -v "$PWD/out/mend-guest-static:/g:ro" mend-base:ci /g serve --socket /run/s/g.sock --state /tmp/gs
+          sleep 2
+          for p in 524288 524288 524288; do ./out/mend-guest-static bench --socket "$RUNNER_TEMP/msock/g.sock" --mib 82 --piece $p; done
+          docker exec mend-bench3 /g bench --socket /run/s/g.sock --mib 82 --piece 524288
+          docker rm -f mend-bench3
           # The same relay over pipes, as the node has it, where socat's EXEC uses a socketpair.
           socat UNIX-LISTEN:"$RUNNER_TEMP/p.sock",fork EXEC:'docker exec -i mend-bench /g connect --socket /tmp/g.sock',pipes &
           sleep 1
@@ -76,6 +85,7 @@ jobs:
           for t in /dev/null /dev/null /tmp/b1.bundle /tmp/b2.bundle /tmp/b3.bundle; do ./out/mend-node bench-pour mend-bench2 82 $t; done
           docker rm -f mend-bench2
       - name: Five new sessions of the common shape, in containers
+        if: ${{ false }}
         shell: bash
         env:
           MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
@@ -92,7 +102,7 @@ jobs:
           MEND_LOG_FORMAT: json
         run: blood --frozen test --show-output --tag clonemeasure apps/mend-server
       - name: Keep the logs
-        if: ${{ !cancelled() }}
+        if: ${{ false }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: measure-pieces-docker
@@ -100,7 +110,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   vm:
-    if: github.head_ref == 'blood-p4-measure-pieces2'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     services:
