@@ -1,0 +1,75 @@
+namespace store
+
+/// A project of several repositories, its data (docs/blood-projects.md, "Several repositories";
+/// ADR 0032), with nothing read differently yet:
+/// - each repository's `name`, the directory it will be at in a workspace of several
+///   (`/workspace/repo/<name>`): made from its address as it was named, unique in its project,
+///   and never changed by a change of address. One function names it, for the rows there are and
+///   for each one made after (`repository_name_of`, by a trigger), so both agree;
+/// - `first_repositories`, a project's first repository: the one every read of a single
+///   repository takes, defined once;
+/// - the repository a checkpoint and a landing are of (its position), 1 for every one there is.
+pub const M0031_REPOSITORY_NAMES: str = r#"
+-- The name for a repository of project `p` at address `u`: the address's last part, in lower case,
+-- with `.git` left off, each run of anything but letters, digits, `.`, `_` and `-` made one `-`,
+-- and what it starts with up to a letter or a digit left off; at most 60 bytes, `repo` when
+-- nothing is left. One its project has already (other than `skip`, the row itself) takes `-2`,
+-- `-3` and so on.
+CREATE FUNCTION repository_name_of(p uuid, u text, skip uuid) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  b text;
+  c text;
+  i int := 2;
+BEGIN
+  b := lower(regexp_replace(u, '[/\s]+$', ''));
+  b := regexp_replace(b, '^.*[/:\\]', '');
+  b := regexp_replace(b, '\.git$', '');
+  b := regexp_replace(b, '[^a-z0-9._-]+', '-', 'g');
+  b := regexp_replace(b, '^[^a-z0-9]+', '');
+  b := left(b, 60);
+  IF b = '' THEN
+    b := 'repo';
+  END IF;
+  c := b;
+  WHILE EXISTS (SELECT 1 FROM repositories WHERE project_id = p AND name = c AND id IS DISTINCT FROM skip) LOOP
+    c := b || '-' || i;
+    i := i + 1;
+  END LOOP;
+  RETURN c;
+END $$;
+
+ALTER TABLE repositories ADD COLUMN name text;
+-- The rows there are, each project's in the order of its repositories, so the first keeps the
+-- plain name.
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN SELECT id, project_id, url FROM repositories ORDER BY project_id, position LOOP
+    UPDATE repositories SET name = repository_name_of(r.project_id, r.url, r.id) WHERE id = r.id;
+  END LOOP;
+END $$;
+ALTER TABLE repositories ALTER COLUMN name SET NOT NULL;
+ALTER TABLE repositories ADD CONSTRAINT repositories_name_shape CHECK (name ~ '^[a-z0-9][a-z0-9._-]{0,63}$');
+CREATE UNIQUE INDEX repositories_project_name ON repositories (project_id, name);
+
+-- Each repository made from now on is named the same way, unless it is given a name.
+CREATE FUNCTION repositories_named() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.name IS NULL THEN
+    NEW.name := repository_name_of(NEW.project_id, NEW.url, NEW.id);
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER repositories_named BEFORE INSERT ON repositories FOR EACH ROW EXECUTE FUNCTION repositories_named();
+
+-- A project's first repository, by its position: every read of one repository takes it here.
+CREATE VIEW first_repositories AS
+  SELECT DISTINCT ON (project_id) id, project_id, url, name, position
+  FROM repositories
+  ORDER BY project_id, position;
+
+-- Which repository of its project a checkpoint and a landing are of: 1, the first, for all there are.
+ALTER TABLE checkpoints ADD COLUMN repository integer NOT NULL DEFAULT 1 CHECK (repository >= 1);
+ALTER TABLE landings ADD COLUMN repository integer NOT NULL DEFAULT 1 CHECK (repository >= 1);
+"#

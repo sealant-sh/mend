@@ -91,7 +91,7 @@ priv struct RepoNow {
 /// first: what a workspace's `origin` may follow from.
 pub fn addresses_was(project_id: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     if !is_uuid_text(project_id) { return [] }
-    let all = sql"SELECT coalesce(string_agg(a.url, E'\\n' ORDER BY a.until DESC), '') FROM repository_addresses a JOIN repositories r ON r.id = a.repository_id WHERE r.project_id = $project_id::uuid AND r.position = 1".scalar<str>()?
+    let all = sql"SELECT coalesce(string_agg(a.url, E'\\n' ORDER BY a.until DESC), '') FROM repository_addresses a JOIN first_repositories r ON r.id = a.repository_id WHERE r.project_id = $project_id::uuid".scalar<str>()?
     if all.is_empty() { [] } else { all.split("\n") }
 }
 

@@ -21,10 +21,10 @@ pub struct KeptNodeRow {
 
 pub fn kept_for_nodes(nodes: Vec<str>) -> Vec<KeptNodeRow> needs { sql.Db } fails { sql.Error } {
     if nodes.is_empty() { return [] }
-    sql"SELECT DISTINCT s.node_id AS node, s.project_id::text AS project, r.url AS repo FROM sessions s JOIN projects q ON q.id = s.project_id AND q.deleted_at IS NULL JOIN repositories r ON r.project_id = s.project_id AND r.position = (SELECT min(x.position) FROM repositories x WHERE x.project_id = s.project_id) JOIN memberships m ON m.organization_id = q.organization_id AND m.person_id = s.owner_id JOIN people p ON p.id = s.owner_id AND p.disabled_at IS NULL WHERE s.node_id IN ${sql.list(nodes)} AND s.deleted_at IS NULL ORDER BY node, project, repo".query_as<KeptNodeRow>()?
+    sql"SELECT DISTINCT s.node_id AS node, s.project_id::text AS project, r.url AS repo FROM sessions s JOIN projects q ON q.id = s.project_id AND q.deleted_at IS NULL JOIN first_repositories r ON r.project_id = s.project_id JOIN memberships m ON m.organization_id = q.organization_id AND m.person_id = s.owner_id JOIN people p ON p.id = s.owner_id AND p.disabled_at IS NULL WHERE s.node_id IN ${sql.list(nodes)} AND s.deleted_at IS NULL ORDER BY node, project, repo".query_as<KeptNodeRow>()?
 }
 
 /// What machine `node` may keep, in one order, at most `nodeproto.MAX_KEPT`.
 pub fn kept_for_node(node: str) -> Vec<KeptRow> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT DISTINCT s.project_id::text AS project, r.url AS repo FROM sessions s JOIN projects q ON q.id = s.project_id AND q.deleted_at IS NULL JOIN repositories r ON r.project_id = s.project_id AND r.position = (SELECT min(x.position) FROM repositories x WHERE x.project_id = s.project_id) JOIN memberships m ON m.organization_id = q.organization_id AND m.person_id = s.owner_id JOIN people p ON p.id = s.owner_id AND p.disabled_at IS NULL WHERE s.node_id = $node AND s.deleted_at IS NULL ORDER BY project, repo LIMIT ${nodeproto.MAX_KEPT}".query_as<KeptRow>()?
+    sql"SELECT DISTINCT s.project_id::text AS project, r.url AS repo FROM sessions s JOIN projects q ON q.id = s.project_id AND q.deleted_at IS NULL JOIN first_repositories r ON r.project_id = s.project_id JOIN memberships m ON m.organization_id = q.organization_id AND m.person_id = s.owner_id JOIN people p ON p.id = s.owner_id AND p.disabled_at IS NULL WHERE s.node_id = $node AND s.deleted_at IS NULL ORDER BY project, repo LIMIT ${nodeproto.MAX_KEPT}".query_as<KeptRow>()?
 }
