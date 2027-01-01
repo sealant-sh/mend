@@ -31,7 +31,7 @@ test "Claude Code is given Mend's MCP server by the guest's link, and allowed to
     assert words.len() == 4 && words[0] == "--mcp-config" && words[2] == "--allowedTools" && words[3] == "mcp__mend"
     let parsed = try std.json.decode_value_bytes(std.bytes.of_str(words[1]).view_of(), 8)
     assert parsed is .Ok(_)
-    assert words[1] == "{\"mcpServers\":{\"mend\":{\"command\":\"/run/mend-guest/mend-tools\",\"args\":[\"tools\"]}}}"
+    assert words[1] == "{\"mcpServers\":{\"mend\":{\"command\":\"/run/mend-guest/mend-tools\",\"args\":[\"tools\"],\"timeout\":86460000}}}"
 }
 
 test "the replay agents' scripts, land: included, are bash that parses" {

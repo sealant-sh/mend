@@ -29,9 +29,14 @@ pub fn codex_tools() -> str {
 
 /// Mend's MCP server as Claude Code takes it (`--mcp-config`), and the words that give it and let
 /// Claude call it without asking of its own. A repository's own servers load beside it, and one it
-/// names `mend` does not shadow it (tried with the pinned version: the page's section 8).
-pub fn claude_tools() -> Vec<str> {
-    let config = "{\"mcpServers\":{\"mend\":{\"command\":\"${guestproto.TOOLS_COMMAND}\",\"args\":[\"tools\"]}}}"
+/// names `mend` does not shadow it (tried with the pinned version: the page's section 8). Its
+/// `timeout` is the pinned version's per-server limit on one call, in milliseconds, over
+/// `MCP_TOOL_TIMEOUT` and its default (measured with 2.1.358: `tools_e2e_tests`).
+pub fn claude_tools() -> Vec<str> { claude_tools_with(guestproto.TOOLS_COMMAND, ["tools"]) }
+
+/// `claude_tools` with another command in Mend's server's place: for the test of the wait.
+pub fn claude_tools_with(command: str, args: Vec<str>) -> Vec<str> {
+    let config = "{\"mcpServers\":{\"mend\":{\"command\":${std.json.encode(command)},\"args\":${std.json.encode(args)},\"timeout\":${TOOL_WAIT_S * 1_000}}}}"
     ["--mcp-config", config, "--allowedTools", "mcp__mend"]
 }
 
