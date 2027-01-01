@@ -188,18 +188,26 @@ pub fn retention_once(pool: sql.pg.Pool, keep: Option<Keeping>, idle_secs: i64, 
     // git objects, so they go at the first look after the deletion, not with the purge; then, once
     // no session is left to purge and the store holds nothing of the project, they are removed
     // again, in case a checkpoint already being made at the deletion made one again, and the rows
-    // go. What could not be removed is tried again at the next look.
+    // go. What could not be removed is tried again at the next look; a project whose rows cannot
+    // be written is said, with its error, and passed over, as a session is: the others, and the
+    // rest of the look, go on.
     let fresh = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.projects_repos_due(8)? }
     for pid in fresh {
         if !remove_repos_held(keep, pid) { continue }
-        provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.project_repos_removed(pid)? }
-        std.Log.log(.Info, "server.retention", "a deleted project's repositories on disk are gone", [.Str(telemetry.OUTCOME, "removed")])
+        let marked = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.project_repos_removed(pid) }
+        match marked {
+            .Ok(_) => std.Log.log(.Info, "server.retention", "a deleted project's repositories on disk are gone", [.Str(telemetry.OUTCOME, "removed")]),
+            .Err(err) => std.Log.log(.Error, "server.retention", "retention: a deleted project's removed repositories could not be written down, and it is passed over until the next look: ${std.text.show(err)}", [.Str(telemetry.PROJECT_ID, pid), .Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.retention.project_purge")]),
+        }
     }
     let projects = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.projects_purge_due(8)? }
     for pid in projects {
         if !remove_repos_held(keep, pid) { continue }
-        if provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.purge_project(pid)? } {
-            std.Log.log(.Info, "server.retention", "what was left of a deleted project is gone", [.Str(telemetry.OUTCOME, "purged")])
+        let purged = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.purge_project(pid) }
+        match purged {
+            .Ok(true) => std.Log.log(.Info, "server.retention", "what was left of a deleted project is gone", [.Str(telemetry.OUTCOME, "purged")]),
+            .Ok(false) => {},
+            .Err(err) => std.Log.log(.Error, "server.retention", "retention: a deleted project could not be purged, and is passed over until the next look: ${std.text.show(err)}", [.Str(telemetry.PROJECT_ID, pid), .Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.retention.project_purge")]),
         }
     }
     // 7. Operation ids past their days: a request sent again after them is a new one.

@@ -84,6 +84,7 @@ pub fn words() -> Vec<str> {
         "fs.remove",
         "fs.list",
         "server.retention.repos",
+        "server.retention.project_purge",
         "changed",
         "server.address.login",
         "server.address.probe",
