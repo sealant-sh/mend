@@ -25,6 +25,16 @@ pub fn bundle_args(path: str) -> Vec<str> {
 /// Bytes of git's output the node holds at most before they go in: one piece of the guest's.
 pub const BUNDLE_PIECE: u64 = 524_288
 
+/// Where a bundle's time went: waiting on git for its bytes, and putting its pieces in the guest,
+/// with the guest's own waits (its input full) among the latter.
+@derive(Eq, Show)
+pub struct PourTimes {
+    pub git_ns: u64 = 0
+    pub put_ns: u64 = 0
+    pub pieces: u64 = 0
+    pub waits: guesthost.InputWaits = guesthost.InputWaits {}
+}
+
 /// How git's bundle went into the guest's process `name`.
 priv enum Poured {
     /// git exited 0, and all it wrote was taken: `bytes` of it.
@@ -36,7 +46,7 @@ priv enum Poured {
 /// git's bundle of `path`, written into process `name`'s input as git makes it, a piece at a
 /// time. The guest refuses more while it has `MAX_INPUT` unwritten, and `write_input` waits for
 /// room, so however slow the guest is the node holds one piece and git waits on its pipe.
-priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str) -> Poured needs { std.sys.Process, std.sys.Clock } {
+priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str, mut times: PourTimes) -> Poured needs { std.sys.Process, std.sys.Clock } {
     let cmd = std.sys.command("git")
     cmd.args = bundle_args(path)
     let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
@@ -49,7 +59,9 @@ priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str) -> Po
     let bytes: u64 = 0
     let eof = false
     while !eof {
+        let r0 = std.sys.Clock.now()
         let n = try child.read_stdout_some(mut piece)
+        times.git_ns += std.sys.Clock.now() - r0
         match n {
             .Ok(0) => eof = true,
             .Ok(_) => {},
@@ -59,7 +71,10 @@ priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str) -> Po
             },
         }
         if piece.len() >= BUNDLE_PIECE || (eof && piece.len() > 0) {
-            let wrote = try c.write_input(name, piece.view_of())
+            let p0 = std.sys.Clock.now()
+            let wrote = try c.write_input_counted(name, piece.view_of(), mut times.waits)
+            times.put_ns += std.sys.Clock.now() - p0
+            times.pieces += 1
             if wrote is .Err(e) {
                 child.abort()
                 return .Cut { why: "the workspace took no more of it: ${show_error(e)}", bytes }
@@ -89,9 +104,9 @@ priv fn mib(bytes: u64) -> str { "${bytes / 1_048_576} MiB" }
 /// closed, and so may be cloned, only once git has exited 0: a bundle git cut short (an object
 /// it could not read, the repository repacked under it) never is. Then the guest's process is
 /// stopped, what it wrote removed, and git's own words said. Returns the bundle's size.
-priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Random } fails { Broke } {
+priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str, mut times: PourTimes) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Random } fails { Broke } {
     let name = exec_start(mut c, user, ["sh", "-c", "umask 077 && exec cat > \"$1\"", "mend-bundle", to.clone()], "/", [])?
-    match pour(mut c, name, path) {
+    match pour(mut c, name, path, mut times) {
         .Whole { bytes } => {
             c.done(.CloseInput { name: name.clone() }) catch { e => fail guest_failed("the end of the bundle", e) }
             let wrote = exec_wait(mut c, name, "cat")?
@@ -150,7 +165,8 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
         if is_shallow(path) { fail broke(SHALLOW_WORDS) }
         let bundle = "/tmp/mend-code-${random_hex(6)?}.bundle"
         let t0 = std.sys.Clock.now()
-        let bytes = send_bundle(mut c, user, path, bundle)?
+        let times = PourTimes {}
+        let bytes = send_bundle(mut c, user, path, bundle, mut times)?
         let t1 = std.sys.Clock.now()
         let cloned = exec(mut c, user, ["git", "clone", "--quiet", bundle.clone(), REPO], "/", ["GIT_LFS_SKIP_SMUDGE=1"])?
         let _ = exec(mut c, user, ["rm", "-f", bundle], "/", [])?
@@ -159,6 +175,8 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) 
         let in_ms = (t1 - t0) / 1_000_000
         let clone_ms = (std.sys.Clock.now() - t1) / 1_000_000
         std.Log.log(.Info, "node.start", "the bundle, ${mib(bytes)}, came in in $in_ms ms", [.Str(telemetry.STATE, "start.clone.bundle"), .Uint(telemetry.BYTES, bytes), .Uint(telemetry.DURATION_MS, in_ms)])
+        // Where it went: git, or the guest, and of the guest's part its waits for room.
+        std.Log.log(.Info, "node.start", "of it, ${times.git_ns / 1_000_000} ms waiting on git, ${times.put_ns / 1_000_000} ms putting its ${times.pieces} pieces in the guest in ${times.waits.calls} calls, of which the guest's input was full ${times.waits.full} times, ${times.waits.full_ns / 1_000_000} ms waiting for room", [.Str(telemetry.STATE, "start.clone.pieces"), .Uint(telemetry.DURATION_MS, times.put_ns / 1_000_000)])
         std.Log.log(.Info, "node.start", "git cloned the bundle in $clone_ms ms", [.Str(telemetry.STATE, "start.clone.git"), .Uint(telemetry.DURATION_MS, clone_ms)])
     }
     // The workspace's git never repacks on its own: a repack writes every object again in new
