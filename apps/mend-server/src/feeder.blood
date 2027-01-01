@@ -67,7 +67,7 @@ pub const TERM_LOST_AFTER_MS: u64 = 900_000
 /// ends the streams of those who may not: a session's stream as `ReadSession` of that session, a
 /// list's feed (no session) as `ListSessions` in the person's organization, as its looks ask. One
 /// read for each credential and each session.
-pub fn recheck_streams() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
+pub fn recheck_streams() -> u64 needs { std.Log, sql.Db, Hub } fails { sql.Error } {
     let ws = Hub.watchers()
     if ws.is_empty() { return 0 }
     let actors: Map<str, Option<access.Actor>> = Map.new()
@@ -80,6 +80,7 @@ pub fn recheck_streams() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
         let .Some(a) = now else {
             Hub.end_stream(flight)
             ended += 1
+            std.Log.log(.Info, "server.feeder", "ended ${if session.is_empty() { "a list's feed" } else { "a session's stream" }}: the key or sign-in that opened it no longer holds", [.Str(telemetry.REASON, "credential_gone")])
             continue
         }
         // A list's feed is no session's: asked as a session "", it would be refused at every
@@ -91,6 +92,9 @@ pub fn recheck_streams() -> u64 needs { sql.Db, Hub } fails { sql.Error } {
         if access.decide(a, act, t) != access.Verdict.Allow {
             Hub.end_stream(flight)
             ended += 1
+            // Said each time: a stream ended here that should not have been is seen in the log,
+            // not only in a client that quietly reads its list again.
+            std.Log.log(.Info, "server.feeder", "ended ${if session.is_empty() { "a list's feed" } else { "a session's stream" }}: whoever opened it may no longer read it", [.Str(telemetry.REASON, "access_gone")])
         }
     }
     ended

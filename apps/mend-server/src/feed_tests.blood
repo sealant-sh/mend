@@ -98,7 +98,9 @@ test "a member's feed carries no byte of another's private session running a who
 @tag("db")
 @timeout(ms: 120_000)
 test "a list's feed stays open through every stream's access check, and ends there once its person is removed" {
-    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+    let buf = log.Ring.Buffer.new(256)
+    defer buf.close()
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null, log.Ring(buf) } {
         let .Some(url) = server_database_url("list feeds rechecked") else {
             assert server_database_unset()
             return
@@ -121,9 +123,12 @@ test "a list's feed stays open through every stream's access check, and ends the
                 let first: u64 = 0
                 for _ in 0u64..3 { first += recheck_streams()? }
                 let both = drained(ada_feed) is .Some(_) && drained(carol_feed) is .Some(_)
+                let quiet = !buf.snapshot().any({ r => r.target == "server.feeder" })
                 let removed = store.remove_member(signed(ada, .RemoveMember, carol)?)? is .Removed { .. }
                 let then = recheck_streams()?
-                (first, both, removed, then, drained(ada_feed) is .Some(_), drained(carol_feed) is .None)
+                // Its end is said, with why.
+                let said = buf.snapshot().any({ r => r.target == "server.feeder" && r.fields.any({ f => f.key == telemetry.REASON && f.value is .Str(v) && (v == "credential_gone" || v == "access_gone") }) })
+                (first, both && quiet && said, removed, then, drained(ada_feed) is .Some(_), drained(carol_feed) is .None)
             }
         }
         provide { tls.Disabled } { pool.close() }

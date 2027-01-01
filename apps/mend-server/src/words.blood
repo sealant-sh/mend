@@ -54,6 +54,9 @@ pub fn words() -> Vec<str> {
         "server.engine.run_engine",
         "server.engine.tell",
         "server.feeder",
+        // Why the feeder ended a stream at its check of access.
+        "credential_gone",
+        "access_gone",
         // Terminals (terminal.blood, relay.blood): the target, and why one ended (`api.Ended`'s
         // words, and the relay's own).
         "server.terminal",
