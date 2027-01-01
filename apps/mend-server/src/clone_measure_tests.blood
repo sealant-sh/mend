@@ -61,6 +61,9 @@ priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, mut lines: Vec<str>, mu
             let ins = said_numbers(node_log, "came in in ", " ms")
             let gits = said_numbers(node_log, "git cloned the bundle in ", " ms")
             lines.push("$label start $i: bundle ${sizes.get_cloned(i) ?? "?"} MiB, in ${ins.get_cloned(i) ?? "?"} ms, cloned in ${gits.get_cloned(i) ?? "?"} ms; prompt to settled $first ms")
+            // Where the bundle's time went: waiting on git, or putting its pieces in the guest.
+            let split = sh_out("grep -o 'of it, [^\"]*waiting for room' '$node_log' | sed -n '${i + 1}p'")
+            lines.push("$label start $i: ${split.trim()}")
         }
     }
     check(mut failures, ran.is_ok() && node.is_ok(), "$label: ran without I/O errors: ${std.text.show(ran)}")
@@ -69,7 +72,7 @@ priv fn cm_shape(kit: Kit, shape: str, n: u64, out: str, mut lines: Vec<str>, mu
         kill_bg(b)
     }
     kill_bg(srv)
-    if !out.is_empty() { let _ = sh_out("mkdir -p '$out' && cp '$node_log' '$out/$label-node.log'") }
+    if !out.is_empty() { let _ = sh_out("mkdir -p '$out' && cp '$node_log' '$out/$label-node.log' && cp '$server_log' '$out/$label-server.log'") }
     end_rig(r)
 }
 
