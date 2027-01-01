@@ -1,0 +1,80 @@
+namespace mend.server
+
+// A project deleted with its sessions (docs/blood-projects.md), on the real server, node and store
+// of the retention rig, through the built `mend` as it is pasted: shown first, then deleted with
+// its code, discarding what is not saved. Its session says who deleted it, its key goes at once,
+// its workspace is removed by its node on the ledger, and what is left of it is purged.
+
+/// Waits up to `ms` for `q` (a number) to read `want`; returns what it read last.
+priv fn db_num_until(r: Rig, q: str, want: i64, ms: u64) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let n = db_num(r, q)
+        if n == want || now_ns() > deadline { return n }
+        sleep_ms(500)
+    }
+}
+
+priv fn project_deleted(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+    if cli.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built mend; set MEND_CLI_BIN")
+        return false
+    }
+    let .Some((s, srv, node)) = saving(name, retaining_env(3, []), [], mut failures) else { return node_unset() }
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let _ = next_capture(s, 0, 120_000)
+        let pid = db_text(s.r, "SELECT project_id::text FROM sessions WHERE id = '${s.sid}'::uuid")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM capture_objects WHERE project_id = '$pid'::uuid") > 0, "the store holds the project's saves")
+        let me = call(s.port, "GET", "/auth/me", s.r.key, "")?
+        check(mut failures, password_for(s.r.db_url, json_field(me.body, "person")), "Ada's password is set")
+        let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' '$cli'"
+        let pw = rig_path(s.r, "ada-password")
+        std.sys.Fs.write(pw, std.bytes.of_str("$LEND_PASSWORD\n"))?
+        let _ = sh_run("printf '%s\\n' '${s.r.key}' | $at login http://127.0.0.1:${s.port}")?
+        let ref = api.project_ref(pid)
+        // Shown first: what would go, and the code; nothing deleted.
+        let shown = sh_run("$at project delete $ref --login ada --password-file '$pw' 2>&1")?
+        check(mut failures, shown.status != (std.sys.Exit.Code { code: 0 }) && shown.stdout.contains("nothing was deleted") && shown.stdout.contains("1 session(s)"), "the deletion is shown first: ${shown.stdout}")
+        let at_code = shown.stdout.find("--confirm ") ?? shown.stdout.len()
+        let code = if at_code + 16 <= shown.stdout.len() { shown.stdout[at_code + 10..at_code + 16].clone() } else { "" }
+        check(mut failures, code.len() == 6, "with a code: '$code'")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM projects WHERE id = '$pid'::uuid AND deleted_at IS NULL") == 1, "and the project is still there")
+        // Deleted with it, discarding what is not saved.
+        let gone = sh_run("$at project delete $ref --confirm $code --discard-unsaved --login ada --password-file '$pw' 2>&1")?
+        check(mut failures, gone.status == (std.sys.Exit.Code { code: 0 }) && gone.stdout.contains("deleted project"), "the project is deleted: ${gone.stdout}")
+        let listed = call(s.port, "GET", "/projects", s.r.key, "")?
+        check(mut failures, !listed.body.contains(pid), "no list names it: ${listed.body}")
+        let read = call(s.port, "GET", "/sessions/${s.sid}", s.r.key, "")?
+        check(mut failures, read.status == 404, "its session is gone: ${read.status}")
+        // The session's record says who; its key is gone at once.
+        let said = db_text(s.r, "SELECT data::text FROM session_events WHERE session_id = '${s.sid}'::uuid AND kind = 'session.deleted' ORDER BY seq DESC LIMIT 1")
+        check(mut failures, said.contains("deleted the project"), "its session says the project was deleted, and by whom: $said")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM project_keys WHERE project_id = '$pid'::uuid") == 0, "its key is gone")
+        // Its workspace is removed by its node, on the ledger; then what is left goes.
+        let live = db_num_until(s.r, "SELECT count(*) FROM workspaces WHERE session_id = '${s.sid}'::uuid AND removal <> 'removed'", 0, 180_000)
+        check(mut failures, live == 0, "its workspace is removed: $live left")
+        let objects = db_num_until(s.r, "SELECT count(*) FROM capture_objects WHERE project_id = '$pid'::uuid", 0, 300_000)
+        check(mut failures, objects == 0, "the store holds nothing of it: $objects left")
+        let purged = db_num_until(s.r, "SELECT count(*) FROM projects WHERE id = '$pid'::uuid AND purged_at IS NOT NULL", 1, 300_000)
+        check(mut failures, purged == 1, "what is left of it is purged")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM repositories WHERE project_id = '$pid'::uuid") == 0, "its repositories' rows are gone")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM project_keys WHERE project_id = '$pid'::uuid") == 0, "and no key was made for it again")
+        let server_said = std.sys.Fs.read_text(s.server_log) ?? ""
+        check(mut failures, server_said.contains("what was left of a deleted project is gone"), "the server says it purged it")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("retention")
+@timeout(ms: 1_800_000)
+test "a project is deleted through mend, shown first, its session saying who, its key gone at once, its workspace removed on the ledger, and the rest purged" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert project_deleted("a project is deleted through mend, shown first, its session saying who, its key gone at once")
+    }
+}

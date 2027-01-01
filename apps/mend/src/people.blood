@@ -11,7 +11,7 @@ pub const ACCESS_COMMANDS: str = " whoami keys org invite invitations join membe
 
 pub fn is_access_command(first: str, second: str) -> bool {
     if first.is_empty() || first.contains(" ") { return false }
-    if first == "project" { return second == "share" || second == "rename" || second == "address" || second == "take-over" || second == "network" }
+    if first == "project" { return second == "share" || second == "rename" || second == "delete" || second == "address" || second == "take-over" || second == "network" }
     ACCESS_COMMANDS.contains(" $first ")
 }
 
@@ -40,6 +40,7 @@ pub const ACCESS_HELP: str = """
       mend project share <project> [--private]
       mend project rename <project> <name>           what lists and pages call it; nothing else changes
       mend project address <project> <url> [--repository N]  its repository's new address, sharing its history
+      mend project delete <project> [--confirm CODE] [--discard-unsaved]  it and every session in it
       mend project network <project> [--json]        what its workspaces may reach, and how far
                                                      a change has reached them
       mend project network <project> set standard|restricted [HOST...]
@@ -63,15 +64,17 @@ pub const ACCESS_HELP: str = """
     """
 
 /// Flags and operands of an access command.
-priv struct Args {
+pub struct Args {
     operands: Vec<str>
     flags: Map<str, str>
     switches: Set<str>
 }
 
-priv fn parse_words(args: Vec<str>, from: u64) -> Args needs { std.sys.Stdio } fails { Done } {
+/// The flags and operands of `args` from `from` on; `topic` is the command they are for
+/// (`project delete`), which a refusal names for its help.
+pub fn parse_words(args: Vec<str>, from: u64, topic: str = "keys") -> Args needs { std.sys.Stdio } fails { Done } {
     let a = Args { operands: [], flags: Map.new(), switches: Set.new() }
-    let valued: Vec<str> = ["--days", "--note", "--name", "--login", "--password-file", "--after", "--key-name", "--repository"]
+    let valued: Vec<str> = ["--days", "--note", "--name", "--login", "--password-file", "--after", "--key-name", "--repository", "--confirm"]
     let i = from
     while i < args.len() {
         let w = args.get_cloned(i) ?? ""
@@ -87,17 +90,15 @@ priv fn parse_words(args: Vec<str>, from: u64) -> Args needs { std.sys.Stdio } f
             }
             i += 1
             a.flags.insert(w, v)
-        } else if w == "--json" || w == "--owner" || w == "--private" || w == "--as-me" || w == "--help" {
+        } else if w == "--json" || w == "--owner" || w == "--private" || w == "--as-me" || w == "--help" || w == "--discard-unsaved" {
             let _ = a.switches.insert(w)
         } else {
-            say("$w is not a flag this command takes. Run mend $ACCESS_HELP_TOPIC --help.")
+            say("$w is not a flag this command takes. Run mend $topic --help.")
             fail done(2)
         }
     }
     a
 }
-
-priv const ACCESS_HELP_TOPIC: str = "keys"
 
 /// What a password sign-in reads its secrets from: the terminal, a file, or standard input, read
 /// once and in lines.
@@ -319,9 +320,9 @@ pub fn access_command(words: Vec<str>, at: Option<Endpoint>) -> u8 needs { std.s
 priv fn access_in(mut io: Io, words: Vec<str>, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Done } {
     let first = words.get_cloned(0) ?? ""
     let second = words.get_cloned(1) ?? ""
-    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "rename", "address", "take-over", "network", "orgs", "people", "org", "disable", "enable"]
+    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "rename", "delete", "address", "take-over", "network", "orgs", "people", "org", "disable", "enable"]
     let sub = if subs.contains(second) { second.clone() } else { "" }
-    let a = parse_words(words, if sub.is_empty() { 1 } else { 2 })?
+    let a = parse_words(words, if sub.is_empty() { 1 } else { 2 }, if sub.is_empty() { first.clone() } else { "$first $sub" })?
     if a.switches.contains("--help") {
         out_text(ACCESS_HELP)
         return 0
@@ -554,6 +555,13 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                 let d = expect<api.Done>(r, 200)?
                 say(if d.result == "unchanged" { "it is called that already." } else { "renamed: lists and pages show the new name. Commands that name it by id: work as before." })
                 return 0
+            }
+            if sub == "delete" {
+                // Signed in once for the look and the deletion: both are a sign-in's alone.
+                let signed = password_endpoint(mut io, at, a, mut secrets)?
+                let done = try project_delete(mut io, signed, a, id)
+                sign_out(mut io, signed)
+                return done?
             }
             if sub == "address" {
                 let .Some(url) = a.operands.get_cloned(1) else {
@@ -956,3 +964,31 @@ priv fn egress_lower(s: str) -> str {
 /// advertisement's 10 s and the fetch's 2 minutes), so it is never told of a failure the server then
 /// does not make.
 pub const ADDRESS_MS: u64 = 180_000
+
+/// `mend project delete`, over endpoint `signed`: what would go first, then, with `--confirm`, the
+/// deletion.
+priv fn project_delete(mut io: Io, signed: Endpoint, a: Args, id: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let shown = call(mut io, signed, .Get, api.Route.ProjectDeletion.path_for(id), "")?
+    let p = expect<api.ProjectDeletion>(shown, 200)?
+    let ref = api.project_ref(id)
+    let code = a.flags.lookup("--confirm") ?? ""
+    if code.is_empty() {
+        say("deleting project $ref loses ${clean_text(p.lost)}")
+        for o in p.others { say("  ${clean_text(o.name)} has ${o.sessions} session(s) in it, which go with it") }
+        for u in p.unsaved { say("  not saved, and lost unless its session is stopped first: ${clean_text(u)}") }
+        if !p.busy.is_empty() { say("it cannot be deleted now: ${clean_text(p.busy)}") }
+        say("nothing was deleted: run ${api.delete_project_command(ref, p.code, !p.unsaved.is_empty())} to delete it")
+        return 2
+    }
+    let draft = api.DeletionDraft { code: code.clone(), discard_unsaved: a.switches.contains("--discard-unsaved") }
+    let w = call(mut io, signed, .Post, api.Route.DeleteProject.path_for(id), std.json.encode(draft))?
+    if w.status == 409 {
+        let m = std.json.decode<api.ErrorBody>(w.body) ?? api.ErrorBody { error: "", message: "the deletion was refused" }
+        say("nothing was deleted: ${clean_text(m.message)}")
+        if m.error == "unsaved" { say("to delete it anyway, losing that work: ${api.delete_project_command(ref, code, true)}") }
+        return 2
+    }
+    let d = expect<api.ProjectDeleted>(w, 200)?
+    say("deleted project $ref and its ${d.sessions} session(s). Its key is gone, so what the store still holds of it cannot be read; the server's repositories of its code are removed at the server's next clean-up, each workspace as its machine answers, and the store's saves after that")
+    return 0
+}

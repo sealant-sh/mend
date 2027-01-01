@@ -178,6 +178,24 @@ pub fn retention_once(pool: sql.pg.Pool, keep: Option<Keeping>, idle_secs: i64, 
             Hub.changed(sid)
         }
     }
+    // 6b. Deleted projects: their repositories of the server's on disk hold their code as plain
+    // git objects, so they go at the first look after the deletion, not with the purge; then, once
+    // no session is left to purge and the store holds nothing of the project, they are removed
+    // again, in case a checkpoint already being made at the deletion made one again, and the rows
+    // go. What could not be removed is tried again at the next look.
+    let fresh = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.projects_repos_due(8)? }
+    for pid in fresh {
+        if !remove_repos_held(keep, pid) { continue }
+        provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.project_repos_removed(pid)? }
+        std.Log.log(.Info, "server.retention", "a deleted project's repositories on disk are gone", [.Str(telemetry.OUTCOME, "removed")])
+    }
+    let projects = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.projects_purge_due(8)? }
+    for pid in projects {
+        if !remove_repos_held(keep, pid) { continue }
+        if provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.purge_project(pid)? } {
+            std.Log.log(.Info, "server.retention", "what was left of a deleted project is gone", [.Str(telemetry.OUTCOME, "purged")])
+        }
+    }
     // 7. Operation ids past their days: a request sent again after them is a new one.
     let forgot = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.sweep_operations(1_000)? }
     out.forgot = forgot.to_u64()
@@ -218,4 +236,46 @@ pub fn run_retention(pool: sql.pg.Pool, handle: http.ServerHandle, keep: Option<
         }
         sleep_ms(tick)
     }
+}
+
+/// Removes the server's repositories of deleted project `project` in `dir` (`<project>.git`,
+/// `<project>-sha256.git`, and each session's own `<project>-s-<session>…`), each by its exact name
+/// from a listing of the directory, never by a pattern a shell expands. Whether all of them are
+/// gone: a directory that cannot be listed is not done (one that is not there holds none), and
+/// neither is one that could not be removed; the next look tries again.
+pub fn remove_project_repos(dir: str, project: str) -> bool needs { std.Log, std.sys.Fs } {
+    let names = match try std.sys.Fs.list(dir) {
+        .Ok(n) => n,
+        .Err(e) if e.kind == .NotFound => return true,
+        .Err(_) => {
+            std.Log.log(.Warn, "server.retention", "the server's repositories could not be listed to remove a deleted project's; the next look tries again", [.Str(telemetry.ERROR_KIND, "fs.list"), .Str(telemetry.ERROR_PLACE, "server.retention.repos")])
+            return false
+        },
+    }
+    let all_gone = true
+    for e in names {
+        let name = e.name.clone()
+        if !name.starts_with(project) || !name.ends_with(".git") { continue }
+        let rest = name[project.len()..name.len()].clone()
+        if rest != ".git" && rest != "-sha256.git" && !rest.starts_with("-s-") { continue }
+        let gone = try std.sys.Fs.remove_tree(std.path.join(dir, name))
+        if gone is .Err(_) {
+            all_gone = false
+            std.Log.log(.Warn, "server.retention", "a deleted project's repository could not be removed; the next look tries again", [.Str(telemetry.ERROR_KIND, "fs.remove"), .Str(telemetry.ERROR_PLACE, "server.retention.repos")])
+        }
+    }
+    all_gone
+}
+
+/// Removes deleted project `project`'s repositories on disk with its derive slot held, so no
+/// checkpoint of it is being made while they go; one made after cannot start, as the project's key
+/// went with its deletion (`make_checkpoint` opens it before it makes a repository). Whether they
+/// are all gone; `false` also when a checkpoint of it holds the slot.
+priv fn remove_repos_held(keep: Option<Keeping>, project: str) -> bool needs { std.Log, Hub, std.sys.Fs } {
+    let .Some(kp) = keep else { return true }
+    let .Some(rs) = kp.repos else { return true }
+    if !Hub.derive_begin(project, CHECKPOINT_WORKERS) { return false }
+    let done = remove_project_repos(rs.dir, project)
+    Hub.derive_end(project)
+    done
 }

@@ -223,7 +223,8 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
     case "session.idle_stop":
       return note(c, e.seq, e.kind, e.data.words === undefined || e.data.words === "" ? "Stopped after it sat idle." : sentence(e.data.words));
     case "session.deleted":
-      return note(c, e.seq, e.kind, "The session was deleted.", "warning");
+      // The server's words when there is more to say (its project deleted, and by whom).
+      return note(c, e.seq, e.kind, e.data.words === undefined || e.data.words === "" ? "The session was deleted." : sentence(e.data.words), "warning");
     case "login.refused":
       return note(c, e.seq, e.kind, sentence(e.data.reason), "warning");
     case "restore.chosen":

@@ -466,7 +466,7 @@ pub struct OrphanRow {
 pub fn orphan_projects(g: access.Grant) -> Vec<OrphanRow> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.ListOrphans { return [] }
     let org = g.org()
-    sql"SELECT p.id::text AS id, p.name, p.owner_id::text AS creator, c.name AS creator_name FROM projects p JOIN people c ON c.id = p.owner_id WHERE p.organization_id = $org::uuid AND NOT p.shared AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND c.disabled_at IS NULL) ORDER BY p.created_at LIMIT 500".query_as<OrphanRow>()?
+    sql"SELECT p.id::text AS id, p.name, p.owner_id::text AS creator, c.name AS creator_name FROM projects p JOIN people c ON c.id = p.owner_id WHERE p.organization_id = $org::uuid AND NOT p.shared AND p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND c.disabled_at IS NULL) ORDER BY p.created_at LIMIT 500".query_as<OrphanRow>()?
 }
 
 /// An owner takes over the private project `g` is for (`TakeOver`): it becomes theirs, recorded.

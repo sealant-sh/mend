@@ -48,6 +48,14 @@ pub fn forge_connect_command(forge: str, host: str) -> str {
 /// that shares its history, as the server checks (docs/blood-projects.md).
 pub fn address_command(project: str, url: str) -> str { "mend project address ${shell_word(project)} ${shell_word(url)}" }
 
+/// The command that deletes project `project` (a `project_ref`) with the code its deletion showed,
+/// losing work that is not saved when `discard_unsaved`. The CLI prints it; the server's words never
+/// name a flag, as the console shows them too.
+pub fn delete_project_command(project: str, code: str, discard_unsaved: bool) -> str {
+    let discard = if discard_unsaved { " --discard-unsaved" } else { "" }
+    "mend project delete ${shell_word(project)} --confirm ${shell_word(code)}$discard"
+}
+
 /// The command that lands session `session` (its id, or the start of it) under another name.
 pub fn land_as_command(session: str) -> str {
     let n = std.num.min(8, session.len())

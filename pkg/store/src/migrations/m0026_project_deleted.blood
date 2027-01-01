@@ -1,0 +1,15 @@
+namespace store
+
+/// A project deleted (docs/blood-projects.md): hidden at once, its sessions deleted with it, and what
+/// is left of it purged once nothing of its sessions is. Its row stays, a tombstone the sessions and
+/// the audit log name; a private one's name goes with the deletion (nobody else saw it), a shared
+/// one's stays for the activity page of those who did.
+pub const M0026_PROJECT_DELETED: str = r#"
+ALTER TABLE projects ADD COLUMN deleted_at timestamptz;
+ALTER TABLE projects ADD COLUMN deleted_by uuid REFERENCES people (id) ON DELETE SET NULL;
+ALTER TABLE projects ADD COLUMN purged_at timestamptz;
+ALTER TABLE projects ADD COLUMN repos_removed_at timestamptz;
+ALTER TABLE projects DROP CONSTRAINT projects_name_check;
+ALTER TABLE projects ADD CONSTRAINT projects_name_check CHECK (length(name) BETWEEN 1 AND 200 OR (deleted_at IS NOT NULL AND name = ''));
+CREATE INDEX projects_deleting ON projects (deleted_at) WHERE deleted_at IS NOT NULL AND purged_at IS NULL;
+"#

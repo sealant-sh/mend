@@ -1,0 +1,168 @@
+namespace store
+
+@tag("db")
+test "a project is deleted with its sessions as shown, signed in, never around work not saved unless discarded, and its key goes with it" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("project deletion") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = held_session("n1")?
+                let p = project_of(w)?
+                let _ = sql"INSERT INTO project_keys (project_id, public, sealed) VALUES ($p::uuid, decode(repeat('00', 32), 'hex'), decode('00', 'hex')) ON CONFLICT DO NOTHING".exec()?
+                assert grant_as(ada, .ReadProject, p)? is .Some(_)
+                assert grant_signed(ada, .ReadProject, p)? is .Some(_)
+                // Never by key: a sign-in.
+                assert grant_as(ada, .DeleteProject, p)? is .None
+                assert grant_signed(ada, .DeleteProject, p)? is .Some(_)
+                let g = grant_signed(ada, .DeleteProject, p)? ?? fail sql.Error.NotFound
+                assert project_deletion(g)? is .Some(_)
+                let shown = project_deletion(g)? ?? fail sql.Error.NotFound
+                assert shown.sessions == 1 && shown.others.is_empty() && shown.busy.is_empty() && !shown.code.is_empty()
+                // Its held workspace's work is not saved: shown, and refused unless discarded.
+                assert shown.unsaved.len() == 1
+                assert delete_project(g, "000000", false, "Ada deleted the project.")? == ProjectDeleted.Changed
+                assert delete_project(g, shown.code, false, "Ada deleted the project.")? is .Unsaved { .. }
+                // A turn running: not now.
+                let t = p_queue_prompt(ada, sid, "busy")? ?? fail sql.Error.NotFound
+                let tid = t.id.clone()
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
+                let busy = project_deletion(g)? ?? fail sql.Error.NotFound
+                assert !busy.busy.is_empty()
+                assert delete_project(g, busy.code, true, "Ada deleted the project.")? is .Busy { .. }
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed' WHERE id = $tid::uuid".exec()?
+                // Another person's session in it: its creator may no longer delete it alone; an
+                // owner who sees it may, and the preview names whose sessions go.
+                let _ = sql"UPDATE projects SET shared = true WHERE id = $p::uuid".exec()?
+                let bob = create_person("Bob", key_of(2), "")?
+                // Another session of the project, then Bob's: what a member's own session in it is.
+                let (theirs, _) = another_session(ada, p)?
+                let _ = sql"UPDATE sessions SET owner_id = ${bob.id}::uuid WHERE id = $theirs::uuid".exec()?
+                let _ = sql"UPDATE memberships SET role = 'member' WHERE person_id = $ada::uuid".exec()?
+                assert grant_signed(ada, .DeleteProject, p)? is .None
+                let _ = sql"UPDATE memberships SET role = 'owner' WHERE person_id = $ada::uuid".exec()?
+                assert grant_signed(ada, .DeleteProject, p)? is .Some(_)
+                let og = grant_signed(ada, .DeleteProject, p)? ?? fail sql.Error.NotFound
+                let now = project_deletion(og)? ?? fail sql.Error.NotFound
+                assert now.sessions == 2 && now.others.len() == 1 && now.others[0].name == "Bob"
+                // Deleted, discarding what was not saved.
+                assert delete_project(og, now.code, true, "Ada deleted the project; its sessions are deleted with it.")? == ProjectDeleted.Done { sessions: 2 }
+                assert sql"SELECT count(*)::bigint FROM sessions WHERE project_id = $p::uuid AND deleted_at IS NULL".scalar<i64>()? == 0
+                assert sql"SELECT deleted_at IS NOT NULL FROM projects WHERE id = $p::uuid".scalar<bool>()?
+                // A shared project keeps its name; its key is gone, and none is made again.
+                assert sql"SELECT name FROM projects WHERE id = $p::uuid".scalar<str>()? != ""
+                assert sql"SELECT count(*)::bigint FROM project_keys WHERE project_id = $p::uuid".scalar<i64>()? == 0
+                assert project_key_gone(p)?
+                // Each session says who, and is discarded on the ledger.
+                let said = last_data(sid, "session.deleted")?
+                assert said.contains("its sessions are deleted with it")
+                assert row_of(sid, "n1")?.discarded
+                // Hidden: no grant to anything of it, and no list names it.
+                assert grant_as(ada, .ReadProject, p)? is .None
+                assert grant_signed(ada, .DeleteProject, p)? is .None
+                // Audited once, with no name.
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'project.deleted'".scalar<i64>()? == 1
+                // What is left goes only once its sessions are purged.
+                assert !purge_project(p)?
+                assert projects_purge_due(10)?.is_empty()
+                let _ = sql"UPDATE workspaces SET removal = 'removed', basis = 'discarded' WHERE session_id IN (SELECT id FROM sessions WHERE project_id = $p::uuid)".exec()?
+                let _ = sql"UPDATE sessions SET purged_at = now() WHERE project_id = $p::uuid".exec()?
+                let _ = sql"DELETE FROM capture_objects WHERE project_id = $p::uuid".exec()?
+                let _ = sql"DELETE FROM capture_packs WHERE project_id = $p::uuid".exec()?
+                let _ = sql"DELETE FROM store_trash WHERE project_id = $p::uuid".exec()?
+                assert projects_purge_due(10)? == [p.clone()]
+                assert purge_project(p)?
+                assert sql"SELECT count(*)::bigint FROM repositories WHERE project_id = $p::uuid".scalar<i64>()? == 0
+                assert sql"SELECT purged_at IS NOT NULL FROM projects WHERE id = $p::uuid".scalar<bool>()?
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a private project deleted by its creator loses its name with it" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("private project deletion") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, _, _) = two_people()?
+                let pid = sql"SELECT id::text FROM projects WHERE owner_id = $carol::uuid".scalar<str>()?
+                let g = grant_signed(carol, .DeleteProject, pid)? ?? fail sql.Error.NotFound
+                let shown = project_deletion(g)? ?? fail sql.Error.NotFound
+                assert delete_project(g, shown.code, true, "Carol deleted the project.")? == ProjectDeleted.Done { sessions: 1 }
+                assert sql"SELECT name FROM projects WHERE id = $pid::uuid".scalar<str>()? == ""
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a shared project with another member's session is its creator's to delete no more, an owner's still, and never one that gained a session since it was shown" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("shared project deletion") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                // Ada owns the organization; Carol, a member, made the project and has a session.
+                let (ada, carol, _, _) = two_people()?
+                let pid = sql"SELECT id::text FROM projects WHERE owner_id = $carol::uuid".scalar<str>()?
+                let _ = sql"UPDATE projects SET shared = true WHERE id = $pid::uuid".exec()?
+                assert grant_signed(carol, .DeleteProject, pid)? is .Some(_)
+                // Bea, another member, has a session in it.
+                let g = grant_signed(ada, .Invite, "")? ?? fail sql.Error.NotFound
+                let _ = create_invitation(g, .Member, 7, "", key_of(4))? ?? fail sql.Error.NotFound
+                let .Joined { person: bea, .. } = accept_invitation_new(key_of(4), "Bea", "bea", "$$scrypt$$test", .Some(key_of(5)), "laptop")? else { fail sql.Error.NotFound }
+                let beas = (p_create_session(bea, pid, "")? ?? fail sql.Error.NotFound).id
+                // The creator alone no more; the owner who sees it, yes.
+                assert grant_signed(carol, .DeleteProject, pid)? is .None
+                let og = grant_signed(ada, .DeleteProject, pid)? ?? fail sql.Error.NotFound
+                let shown = project_deletion(og)? ?? fail sql.Error.NotFound
+                assert shown.sessions == 2 && shown.others.len() == 1 && shown.others[0].name == "Bea"
+                assert shown.each.len() == 2
+                // A session started between the look and the confirm: the code names it not.
+                let late = (p_create_session(carol, pid, "")? ?? fail sql.Error.NotFound).id
+                assert delete_project(og, shown.code, true, "Ada deleted the project.")? == ProjectDeleted.Changed
+                assert sql"SELECT count(*)::bigint FROM sessions WHERE project_id = $pid::uuid AND deleted_at IS NULL".scalar<i64>()? == 3
+                assert sql"SELECT deleted_at IS NULL FROM projects WHERE id = $pid::uuid".scalar<bool>()?
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'project.deleted'".scalar<i64>()? == 0
+                // Shown again, it goes, each session with its own words of what went with it.
+                let again = project_deletion(og)? ?? fail sql.Error.NotFound
+                assert again.sessions == 3
+                assert delete_project(og, again.code, true, "Ada deleted the project.")? == ProjectDeleted.Done { sessions: 3 }
+                for e in again.each {
+                    let sid = e.session.clone()
+                    let kept = sql"SELECT delete_lost FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                    assert kept == e.lost && !kept.contains(" | ") && !kept.contains("session(s)")
+                }
+                assert again.lost.contains(" | ")
+                let _ = beas
+                let _ = late
+                // Its repositories on disk are due at once, not with the purge, and only until done.
+                assert projects_repos_due(10)? == [pid.clone()]
+                project_repos_removed(pid)?
+                assert projects_repos_due(10)?.is_empty()
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

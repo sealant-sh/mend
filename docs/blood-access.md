@@ -219,7 +219,9 @@ Its name is changed by its creator, or by an owner who sees it, by key too (`men
 `POST /projects/{id}/name`): it changes what lists and pages show, and nothing else.
 A repository's address is changed by the project's creator, or by an owner who sees it, signed in
 (`mend project address`, `POST /projects/{id}/address`), and only to one that shares its history
-(docs/blood-projects.md). Everyone who sees a project reads its sessions, their changes and records; only a session's owner
+(docs/blood-projects.md). A project is deleted with every session in it by its creator, while every
+session in it is theirs, or by an owner who sees it, signed in (`mend project delete`,
+`/projects/{id}/deletion`), shown first with a code (docs/blood-projects.md). Everyone who sees a project reads its sessions, their changes and records; only a session's owner
 sends turns, stops it, lands, exports, discards or deletes it; an organization's owner may also stop
 any session of the organization, and is told only that it stops.
 
@@ -272,7 +274,8 @@ listed action is written somewhere. Rows keep the code they were written with. A
 `member.password_reset_issued`, `recovery.password_reset_issued`, `account.password_changed`,
 `account.disabled`, `account.enabled`, `access_key.created`, `access_key.revoked`, `project.visibility_changed`,
 `project.renamed` (no name, old or new), `project.repository_changed` (which repository, and whether
-its host changed: never an address), `project.taken_over`, `project.network_changed` (its
+its host changed: never an address), `project.deleted` (how many sessions went with it, and how many workspaces' unsaved work: no
+name), `project.taken_over`, `project.network_changed` (its
 mode, how many hosts and the revisions, never a host), `project.env_changed` (a variable or a secret added, changed or removed: its name, its lane,
 the revision it went from and to, never a value), `git_login.consented` (a person's answer about
 their own Git login for a project: its project, the answer and how many repositories, never a URL),
