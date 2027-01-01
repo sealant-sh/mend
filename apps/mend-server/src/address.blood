@@ -22,6 +22,84 @@ pub const PROBE_FETCH_MS: u64 = 120_000
 pub const PROBE_DIR_PREFIX: str = "address-check-"
 pub const PROBE_LEFTOVER_MS: u64 = 600_000
 
+/// How long a look at an address before a project is added may take: past it, the project is
+/// added all the same, and the person is told the look couldn't tell.
+pub const CHECK_MS: u64 = 4_000
+
+/// `POST /projects/check-address`: one look at an address before a project is added with it,
+/// through the address guard with the asker's own Git login for its host when they have one, in
+/// a forge slot of theirs, within `CHECK_MS`. It changes nothing, and refuses only an address no
+/// project may have (`api.url_problem`): what it found is said, and adding is the person's call.
+pub fn answer_check_address(req: http.Request, logins: Option<LoginKey>) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process } fails { sql.Error } {
+    let actor = match move person_of(req, "POST")? { .Ok(a) => a, .Err(r) => return r }
+    let g = match move gate(actor, access.Action.CreateProject, "")? {
+        .Ok(g) => g,
+        .Err(refused) => return refused,
+    }
+    let draft = match move read_body<api.AddressCheckDraft>(req) {
+        .Ok(d) => d,
+        .Err(refusal) => return refusal,
+    }
+    let problem = api.url_problem(draft.url)
+    if !problem.is_empty() { return error_reply(400, "invalid", problem) }
+    let url = draft.url.trim()
+    let checked = if url.starts_with("/") || egress.ascii_lower(url).starts_with("file://") {
+        api.AddressCheck { reach: "local" }
+    } else {
+        match forge.repo_url(url) {
+            .None => api.AddressCheck { reach: "unchecked", words: "Mend looks only at an https:// address of a named host before a project is added" },
+            .Some(u) => match logins {
+                .None => api.AddressCheck { reach: "unchecked", host: u.authority(), words: "this server keeps no logins, and looks at no address: start it with --store-key-file" },
+                .Some(k) => {
+                    let person = g.person()
+                    if !Hub.forge_begin(person, FORGE_SLOTS) {
+                        api.AddressCheck { reach: "unclear", host: u.authority(), words: "Mend couldn't tell whether it can read it: it is looking at another address or login of yours just now" }
+                    } else {
+                        defer { Hub.forge_end(person) }
+                        let auth = login_auth(k, person, u)
+                        let with_login = !auth.expose().is_empty()
+                        let l = look_at(k.forges, u, auth)
+                        api.AddressCheck { reach: forge.check_reach(l.clone(), with_login), host: u.authority(), words: forge.check_words(l, with_login, u, CHECK_MS / 1_000) }
+                    }
+                },
+            },
+        }
+    }
+    std.Log.log(.Info, "server.address", "an address was looked at before a project is added: ${checked.reach}", [.Str(telemetry.OUTCOME, checked.reach.clone())])
+    json_reply(200, checked)
+}
+
+/// One look at `u`'s advertisement with `auth` (or none), within `CHECK_MS`, no redirect taken.
+priv fn look_at(f: Forges, u: forge.RepoUrl, auth: std.Redacted<str>) -> forge.Look needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let Ok(at) = try objstore.parse_url("${u.text()}/info/refs?service=git-upload-pack") else { return .Other { why: "with an address the server cannot ask" } }
+    at.dial = forge_dial(f)
+    let headers: Vec<(str, str)> = [("User-Agent", "git/2.0 (mend)")]
+    if !auth.expose().is_empty() { headers.push(("Authorization", auth.expose().to_owned())) }
+    let none: Vec<u8> = []
+    let started = now_ms()
+    let got = try objstore.fetch("GET", at, headers, none.view_of(), gitdata.ADVERT_MAX, CHECK_MS)
+    match move got {
+        .Ok(r) => {
+            if r.status == 401 || r.status == 403 || r.status == 404 { return .Refused }
+            let kind = egress.ascii_lower(r.header("Content-Type") ?? "")
+            if r.status == 200 && kind.contains("application/x-git-upload-pack-advertisement") { return .Git }
+            .Other { why: "${r.status}, not as git answers" }
+        },
+        .Err(e) => {
+            if now_ms() >= started + CHECK_MS { return .Slow }
+            match e {
+                .NoName { .. } => .NoAnswer { why: "its name has no address" },
+                .Connect { .. } => .NoAnswer { why: "no connection could be made to it" },
+                .Broken { .. } => .NoAnswer { why: "the connection broke" },
+                .Tls { .. } => .NoAnswer { why: "its certificate didn't verify" },
+                .NotAllowed { .. } => .NoAnswer { why: "it is at an address this server may not reach" },
+                .Garbled { .. } => .Other { why: "with something that isn't HTTP" },
+                .Redirect { status, .. } => .Other { why: "$status, a redirect, which Mend doesn't follow" },
+            }
+        },
+    }
+}
+
 /// `POST /projects/{id}/address`.
 pub fn answer_address(req: http.Request, keep: Option<Keeping>, logins: Option<LoginKey>) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process } fails { sql.Error } {
     let actor = match move person_of(req, "POST")? { .Ok(a) => a, .Err(r) => return r }

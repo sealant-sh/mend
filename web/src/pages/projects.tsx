@@ -12,14 +12,15 @@ import { FolderIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { Failure } from "#/api/client.ts";
-import type { Me, Project } from "#/api/generated.ts";
-import { createProject, shareProject } from "#/api/routes.ts";
+import type { AddressCheck, Me, Project } from "#/api/generated.ts";
+import { checkAddress, createProject, shareProject } from "#/api/routes.ts";
 import { NotFoundScreen, QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { DeleteSection, NameRow, RepositoryRows } from "#/components/project-actions.tsx";
 import { EnvSection } from "#/components/env-section.tsx";
 import { NetworkSection } from "#/components/network-policy.tsx";
 import { PhoneBack, PhoneBackBar } from "#/components/phone-tabs.tsx";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
+import { asksFirst, rememberAdded, schemeProblem, takeAdded } from "#/lib/address.ts";
 import { failureOf, projectsQuery } from "#/lib/queries.ts";
 import { day } from "#/lib/time.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
@@ -158,29 +159,53 @@ function AddProjectDialog({ onClose }: { readonly onClose: () => void }) {
   const [sent, setSent] = useState(false);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<Words | null>(null);
+  // What the look at the address found, when it asks before adding: nothing there, or no answer.
+  const [asked, setAsked] = useState<{ readonly url: string; readonly check: AddressCheck } | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const repoRef = useRef<HTMLInputElement>(null);
   const nameProblem = sent && name.trim() === "" ? "Give the project a name." : undefined;
-  const repoProblem = sent && repository.trim() === "" ? "Give the repository's URL, or a path on the machine that runs sessions." : undefined;
+  const scheme = sent ? schemeProblem(repository) : null;
+  const repoProblem = sent && repository.trim() === "" ? "Give the repository's URL, or a path on the machine that runs sessions." : scheme?.words;
+  const fillMeant = (meant: string) => {
+    setRepository(meant);
+    setAsked(null);
+    repoRef.current?.focus();
+  };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pending) return;
     setSent(true);
     if (name.trim() === "") return nameRef.current?.focus();
-    if (repository.trim() === "") return repoRef.current?.focus();
+    if (repository.trim() === "" || schemeProblem(repository) !== null) return repoRef.current?.focus();
+    const url = repository.trim();
     setPending(true);
     setFailure(null);
-    const r = await createProject({ name: name.trim(), repositories: [repository.trim()], shared });
+    // The address looked at first, once, as it stands: nothing there or no answer asks before
+    // adding; "Add anyway" adds what was looked at. A look that fails adds all the same.
+    const anyway = asked !== null && asked.url === url;
+    let check: AddressCheck | null = anyway ? asked.check : null;
+    if (!anyway) {
+      const looked = await checkAddress(url);
+      check = looked.ok ? looked.data : null;
+      if (check !== null && asksFirst(check)) {
+        setPending(false);
+        setAsked({ url, check });
+        return;
+      }
+    }
+    const r = await createProject({ name: name.trim(), repositories: [url], shared });
     setPending(false);
     if (!r.ok) {
       setFailure(projectWords(r.failure));
       return;
     }
+    if (check !== null) rememberAdded(r.data.id, check);
     await queryClient.invalidateQueries({ queryKey: ["projects"] });
     onClose();
     void navigate({ to: "/p/$id", params: { id: r.data.id } });
   };
+  const askedNow = asked !== null && asked.url === repository.trim() ? asked.check : null;
 
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
@@ -205,7 +230,10 @@ function AddProjectDialog({ onClose }: { readonly onClose: () => void }) {
                   spellCheck={false}
                   className="font-mono"
                   value={repository}
-                  onChange={(e) => setRepository(e.target.value)}
+                  onChange={(e) => {
+                    setRepository(e.target.value);
+                    setAsked(null);
+                  }}
                   placeholder="https://github.com/acme/app.git"
                   aria-invalid={repoProblem === undefined ? undefined : true}
                   aria-describedby="project-repository-hint"
@@ -215,6 +243,11 @@ function AddProjectDialog({ onClose }: { readonly onClose: () => void }) {
                 ) : (
                   <FieldError id="project-repository-hint">{repoProblem}</FieldError>
                 )}
+                {scheme !== null && scheme.meant !== "" ? (
+                  <Button type="button" variant="link" className="h-auto justify-self-start p-0 font-mono text-row max-lg:min-h-11" onClick={() => fillMeant(scheme.meant)}>
+                    Did you mean {scheme.meant}?
+                  </Button>
+                ) : null}
               </Field>
               <Field orientation="horizontal">
                 <Switch id="project-shared" checked={shared} onCheckedChange={setShared} />
@@ -223,6 +256,11 @@ function AddProjectDialog({ onClose }: { readonly onClose: () => void }) {
                   <FieldDescription>They see the project and read its sessions. Off, only you see it. You can change this later.</FieldDescription>
                 </div>
               </Field>
+              {askedNow === null ? null : (
+                <InlineAlert title={askedNow.reach === "not_found" ? "Nothing Mend can read is at that address." : "Mend couldn't reach that address."} role="alert">
+                  {sentence(askedNow.words ?? "")} Check it, or add the project anyway: the repository may not be made yet, or its server may be offline.
+                </InlineAlert>
+              )}
               {failure === null ? null : (
                 <InlineAlert title={failure.title} role="alert">
                   {failure.detail}
@@ -235,7 +273,7 @@ function AddProjectDialog({ onClose }: { readonly onClose: () => void }) {
               Cancel
             </Button>
             <Button type="submit" disabled={pending}>
-              {pending ? "Adding…" : "Add project"}
+              {pending ? (askedNow === null ? "Looking at it…" : "Adding…") : askedNow === null ? "Add project" : "Add anyway"}
             </Button>
           </DialogFooter>
         </form>
@@ -262,6 +300,8 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
   const [failure, setFailure] = useState<Words | null>(null);
   // Raised to open the network policy's change from elsewhere on the page.
   const [networkAsk, setNetworkAsk] = useState(0);
+  // What the look at its address found when it was just added here: said once, on arriving.
+  const [added] = useState(() => takeAdded(id));
   if (projects.isPending) return <PhoneBackBar to="/p" label="Projects"><QueryPending what="the project" /></PhoneBackBar>;
   if (projects.data === undefined) return <PhoneBackBar to="/p" label="Projects"><QueryError failure={failureOf(projects.error)} what="the project" retry={() => void projects.refetch()} retrying={projects.isFetching} /></PhoneBackBar>;
   const p = projects.data.projects.find((x) => x.id === id);
@@ -284,6 +324,18 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
       <PageHeader title={p.name} back />
       <div className="mx-auto w-full max-w-settings pt-6 pb-16 lg:px-8">
         {projects.isError && projects.data !== undefined ? <QueryStale failure={failureOf(projects.error)} what="the project" retry={() => void projects.refetch()} retrying={projects.isFetching} /> : null}
+        {added === undefined ? null : (
+          <InlineAlert className="mb-8 max-lg:mx-4" title={added.reach === "private" ? "Mend needs a Git login to read its repository." : "Mend couldn't tell whether it can read its repository."}>
+            {sentence(added.words ?? "")}{" "}
+            {added.reach === "private" ? (
+              <Link to="/settings/logins" className="text-foreground underline underline-offset-2">
+                Connect a Git login
+              </Link>
+            ) : (
+              "A session says so if it can't."
+            )}
+          </InlineAlert>
+        )}
         <SettingSection title="Repository">
           <NameRow p={p} />
           <RepositoryRows p={p} owner={me.role === "owner"} onNetwork={() => setNetworkAsk((n) => n + 1)} />
