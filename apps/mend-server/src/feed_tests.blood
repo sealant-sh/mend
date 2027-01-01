@@ -37,8 +37,8 @@ priv fn feed_all() needs { sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
 @timeout(ms: 120_000)
 test "a member's feed carries no byte of another's private session running a whole turn, and ends when they are removed" {
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
-        let .Some(url) = store.test_database_url("summary feed streams") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("summary feed streams") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?

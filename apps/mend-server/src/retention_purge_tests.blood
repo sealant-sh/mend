@@ -23,8 +23,8 @@ test "a deleted session that cannot be purged is said and passed over, and the s
     let buf = log.Ring.Buffer.new(512)
     defer buf.close()
     provide { std.sys.Host, std.tasks.PoolTasks, ossl.Sys, Hub.Memory, std.Log.Null, log.Ring(buf) } {
-        let .Some(url) = store.test_database_url("purge passed over") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("purge passed over") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?
@@ -90,8 +90,8 @@ test "a deleted project that cannot be purged is said and passed over, and the p
     let buf = log.Ring.Buffer.new(512)
     defer buf.close()
     provide { std.sys.Host, std.tasks.PoolTasks, ossl.Sys, Hub.Memory, std.Log.Null, log.Ring(buf) } {
-        let .Some(url) = store.test_database_url("project purge passed over") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("project purge passed over") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?

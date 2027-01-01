@@ -222,7 +222,9 @@ why with `// discard:`, and a sleep of a second or more in a test says why with 
   with `MEND_TEST_MAY_KILL=1`: CI sets it, and `gates.py run SUITE` sets it for that suite. A bare
   `blood test`, which runs the whole workspace even from inside `pkg/x`, skips each such test at its
   start, saying why, and `testkill` refuses every signal; a test that starts processes checks
-  `testkill.may_not` first (its rig or kit does), and CI fails a suite with a skipped test.
+  `testkill.may_not` first (its rig or kit does), and CI fails a suite with a skipped test. A db
+  test of the server's takes its database through `server_database_url`, which holds it to the
+  same switch. A tag alone names no target: `blood test --tag db` is the whole workspace too.
 - A test kills only a process it started and holds as its child, or one it has checked is its own
   program in its own temp directory, or the one that started then: through `pkg/testkill`, which
   reads `/proc/<pid>/cmdline` and signals through a pidfd. Never a parent's pid, which for an

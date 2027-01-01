@@ -120,6 +120,7 @@ mend.server.the model catches an attach whose node dialed and that never lapses
 mend.server.the model catches an attach's lost connection that marks the terminal refused, which ends it when the viewer there goes
 mend.server.the pattern a test searches for the Git token with holds none of the token's forms, and matches each
 mend.server.the repositories cloned with no login are one binding for each host and port, each repository once
+mend.server.the server's db tests use the test database only in a run CI or gates.py started, and say why otherwise
 mend.server.the smallest frames are taken at most a turn's worth at a time, the rest left whole for the next
 mend.server.the stand-in echoes, answers a resize, and obeys its own lines
 mend.server.the store's slow calls take at most STORE_SLOTS workers, and a recover's walk at most RECOVER_SLOTS of them

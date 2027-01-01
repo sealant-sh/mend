@@ -124,7 +124,7 @@ priv fn registers_while(pool: sql.pg.Pool, w: str, stop: std.sync.Atomic<bool>) 
 priv fn delay_connections(file: str) -> u64 needs { std.sys.Fs } { std.num.parse_u64((std.sys.Fs.read_text(file) ?? "0").trim()) ?? 0 }
 
 priv fn measure_retention(name: str) -> bool needs { linux.Sys, std.Log, Hub, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ossl.Sys, czstd.Sys } {
-    let .Some(url) = store.test_database_url(name) else { return store.database_unset() }
+    let .Some(url) = server_database_url(name) else { return server_database_unset() }
     let s3 = (std.sys.Env.var("MEND_TEST_SAVES_STORE") ?? "") == "s3"
     let failures: Vec<str> = []
     let made: Option<bool> = try {

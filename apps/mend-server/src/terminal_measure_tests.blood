@@ -10,8 +10,8 @@ namespace mend.server
 @timeout(ms: 600_000)
 test "measured: a feeder pass of access checks over 64 terminals beside 64 event streams" {
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
-        let .Some(url) = store.test_database_url("terminals beside streams") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("terminals beside streams") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?
@@ -77,8 +77,8 @@ test "measured: a feeder pass of access checks over 64 terminals beside 64 event
 @tag("access")
 test "the stand-in answers only while no node is connected, and a real server says where a workspace runs" {
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
-        let .Some(url) = store.test_database_url("terminal where") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("terminal where") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?

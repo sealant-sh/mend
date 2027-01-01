@@ -9,8 +9,8 @@ namespace mend.server
 @timeout(ms: 600_000)
 test "measured: a feeder round with 20 lists open while 10 sessions stream text" {
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
-        let .Some(url) = store.test_database_url("feeder with lists") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("feeder with lists") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?

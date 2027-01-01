@@ -224,6 +224,14 @@ CLI's `start_node_bg`, and the forge stand-ins' `start_lend_forge` and `start_fo
 starts` fails on a test file that starts a process or a container (`spawn_io`, `.abort()`,
 `docker run`) and names none of these, nor `may_not`.
 
+The server's db tests that start no process (the engine's, the feeds', the pulls', the retention
+and terminal measures) take the same switch for the test database (`server_database_url`, in
+`harness_tests.blood`). On 1 January 2027 a `blood test --tag db` typed inside `pkg/store` ran all
+283 db tests of the workspace: a tag names no target. The rigs skipped, but these ran against the
+person's Postgres. Now each skips at its start in `server_db_refusal`'s words, before any database.
+The store's own db tests need no switch: they may run on a person's machine, as
+`blood test store --tag db`.
+
 The plain tests that hold one child of their own and end it by its handle need no switch, and are
 no gap: `signals_tests` (the node's signals), `dial_tests` (a stand-in for Docker's socket),
 `channel_tests` (a pipe's other end) and objstore's `hostile_tests` (a task of its own, not a

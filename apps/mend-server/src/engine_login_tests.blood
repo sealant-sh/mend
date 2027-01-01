@@ -8,8 +8,8 @@ priv fn machine_row(id: str, drained: bool) -> store.EngineMachine {
 @timeout(ms: 120_000)
 test "a session that waits for its login says why as a code: no logins kept, a drained machine, no login" {
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
-        let .Some(url) = store.test_database_url("login reasons") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("login reasons") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?
@@ -57,8 +57,8 @@ test "a session's wait is one record for each change of reason and one event for
     let buf = log.Ring.Buffer.new(256)
     defer buf.close()
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null, log.Ring(buf) } {
-        let .Some(url) = store.test_database_url("waiting reasons") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("waiting reasons") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?
@@ -111,8 +111,8 @@ test "a session's wait follows its reason through every machine leaving and comi
     let buf = log.Ring.Buffer.new(256)
     defer buf.close()
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null, log.Ring(buf) } {
-        let .Some(url) = store.test_database_url("waiting turns") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("waiting turns") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?
@@ -170,8 +170,8 @@ CREATE TRIGGER test_fail_first_wait BEFORE UPDATE OF waiting_why ON sessions FOR
 @timeout(ms: 120_000)
 test "a wait whose write fails is said at the next look, not taken for said" {
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
-        let .Some(url) = store.test_database_url("waiting write fails") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("waiting write fails") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?
@@ -237,8 +237,8 @@ priv fn told_kinds(e: Engine, i: u64) -> Vec<str> {
 @timeout(ms: 120_000)
 test "a drain's stop goes after its login's withdrawal, drained by the stop's own row though the engine's copy of the machines is older than the drain" {
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
-        let .Some(url) = store.test_database_url("drain stop order") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("drain stop order") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?
