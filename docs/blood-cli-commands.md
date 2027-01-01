@@ -36,11 +36,11 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | Command | Flags run | Flags not run, and why | Rig | `--json` | Run by |
 |---|---|---|---|---|---|
 | `` | `--help` `--version` `--verbose` | | S | | cli rows S |
-| `answer` | | `--accept` `--accept-session` `--decline` `--cancel`: no stand-in agent asks for an approval yet, the next PR's; `--request`: needed only when more than one request waits, and a stand-in asks one at a time | N | object | cli rows N |
+| `answer` | `--accept` `--accept-session` `--decline` `--cancel` | `--request`: needed only when more than one request waits, and a stand-in asks one at a time | N | object | cli rows N |
 | `attach` | `--json` | | N | lines | a server killed in the middle of a reply |
 | `audit` | `--json` `--after` | | S | indented | cli rows S |
 | `checkpoints` | `--json` | | N | lines | cli rows N |
-| `claude` | `--json` | `--ask`: no stand-in asks yet, the next PR's; `--project`: needed only with more than one project, and the rig has one | N | lines | cli rows N |
+| `claude` | `--ask` `--json` | `--project`: needed only with more than one project, and the rig has one | N | lines | cli rows N |
 | `codex` | `--ask` `--json` | `--project`: needed only with more than one project, and the rig has one | N | lines | cli rows N |
 | `connect claude` | `--api-key` `--endpoint` | | S | | cli rows S |
 | `connect codex` | `--api-key` `--endpoint` `--from-file` | | S | | cli rows S |

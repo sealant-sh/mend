@@ -37,6 +37,10 @@ leaves, the choices it made where the plan left one open, and where the plan tur
 - **`pkg/agent/replay`**: replay agents, scripts that play both protocols with no login and no
   provider. They are not real agents. Every workspace suite runs them, and
   `mend server start --replay-agents` runs them in place of the real ones, for building a client.
+  In a session asked before it acts, a prompt saying `tool` has each ask to run a command, as the
+  real one asks (Codex's `item/commandExecution/requestApproval`, Claude's `can_use_tool`), and
+  act on the answer: accepted, it runs; accepted for the session, it runs and is not asked again;
+  declined, it does not and the turn goes on; cancelled, the turn ends.
 - **`apps/mend-node`**: `agents.blood` is the one face the node drives (`Adapter`); `drive.blood`
   drives either agent; the slot keeps requests and answers on disk and the login in memory.
 - **`pkg/session/request.blood`**: what the node does with a request and its answer, one pure

@@ -4,7 +4,8 @@ namespace agent.replay
 // provider and no model. They are NOT real agents. Tests run them in every workspace suite, and
 // `mend server start --replay-agents` runs them in place of the real ones, for building a client
 // (the web console) against Mend with nothing to pay for. Each says what it plays from the
-// prompt: a reply a word at a time, `tool` for a command, `ask` for a question it waits on,
+// prompt: a reply a word at a time, `tool` for a command (asked for first, in a session asked
+// before it acts, and run or not as the answer says), `ask` for a question it waits on,
 // `recall` for the conversation so far. `/workspace/repo/codex-mode`, `codex-words` and
 // `codex-delay` shape it. Every line each was sent is in `/tmp/fake-codex.in`.
 
@@ -52,6 +53,34 @@ stream() {
     fi
     sleep "$$delay"
   done
+  # Asked before it acts (the home's config says approval_policy = "on-request"), `tool` asks to
+  # run a command as Codex 0.180.0 does (item/commandExecution/requestApproval), and acts on the
+  # answer: accept and acceptForSession run it (the latter not asked again in the thread),
+  # decline does not and the turn goes on, cancel ends the turn. What ran is in tool-ran.txt.
+  case "$$x" in
+    *tool*)
+      if grep -q 'approval_policy = "on-request"' "$$HOME/.codex/config.toml" 2>/dev/null; then
+        local c="c$$u" cmd="echo from-the-tool" dec=accept
+        echo '{"method":"item/started","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"commandExecution","id":"'"$$c"'","command":"'"$$cmd"'","cwd":"/workspace/repo","status":"inProgress"}}}'
+        if [ ! -f "/tmp/fake-codex.session-$$t" ]; then
+          echo '{"id":"appr-'"$$u"'","method":"item/commandExecution/requestApproval","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","itemId":"'"$$c"'","startedAtMs":'"$$(date +%s)"'000,"command":"'"$$cmd"'","cwd":"/workspace/repo","reason":"to say it"}}'
+          while [ ! -f "/tmp/fake-codex.decision-$$u" ]; do sleep 0.05; done
+          dec=$$(cat "/tmp/fake-codex.decision-$$u")
+        fi
+        case "$$dec" in
+          accept|acceptForSession)
+            [ "$$dec" = acceptForSession ] && : > "/tmp/fake-codex.session-$$t"
+            echo "$$x" >> /workspace/repo/tool-ran.txt
+            echo '{"method":"item/completed","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"commandExecution","id":"'"$$c"'","command":"'"$$cmd"'","cwd":"/workspace/repo","status":"completed","aggregatedOutput":"from-the-tool\\n","exitCode":0}}}' ;;
+          decline)
+            echo '{"method":"item/completed","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"commandExecution","id":"'"$$c"'","command":"'"$$cmd"'","cwd":"/workspace/repo","status":"declined"}}}' ;;
+          *)
+            echo '{"method":"item/completed","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"commandExecution","id":"'"$$c"'","command":"'"$$cmd"'","cwd":"/workspace/repo","status":"declined"}}}'
+            echo '{"method":"turn/completed","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'","status":"interrupted"}}}'
+            return ;;
+        esac
+      fi ;;
+  esac
   echo "$$x" >> /workspace/repo/changes.txt
   echo '{"method":"item/completed","params":{"threadId":"'"$$t"'","turnId":"'"$$u"'","item":{"type":"agentMessage","id":"m'"$$u"'","text":"done"}}}'
   echo '{"method":"turn/completed","params":{"threadId":"'"$$t"'","turn":{"id":"'"$$u"'","status":"completed"}}}'
@@ -67,6 +96,10 @@ while IFS= read -r l; do
   printf '%s\\n' "$$l" >> $$log
   id=$$(printf '%s' "$$l" | sed -n 's/^{"id":\\([0-9]*\\),.*/\\1/p')
   case "$$l" in
+    *'"id":"appr-'*'"decision":"'*)
+      aid=$$(printf '%s' "$$l" | sed -n 's/.*"id":"appr-\\([^"]*\\)".*/\\1/p')
+      dec=$$(printf '%s' "$$l" | sed -n 's/.*"decision":"\\([^"]*\\)".*/\\1/p')
+      [ -n "$$aid" ] && printf '%s' "$$dec" > "/tmp/fake-codex.decision-$$aid" ;;
     *'"method":"initialize"'*) echo '{"id":'"$$id"',"result":{}}' ;;
     *'"method":"thread/start"'*)
       thread="thread-$$$$-$$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
@@ -124,11 +157,12 @@ log=/tmp/fake-codex.in
 printf 'argv: %s\\n' "$$*" >> $$log
 proj="$$HOME/.claude/projects/-workspace-repo"
 mkdir -p "$$proj"
-sid=""; resume=0
+sid=""; resume=0; perm=""
 while [ $$# -gt 0 ]; do
   case "$$1" in
     --session-id) sid="$$2"; shift ;;
     --resume) sid="$$2"; resume=1 ;;
+    --permission-mode) perm="$$2" ;;
   esac
   shift
 done
@@ -159,7 +193,27 @@ stream() {
   case "$$x" in
     *tool*)
       out '{"type":"assistant","message":{"id":"m'"$$u"'","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_'"$$u"'","name":"Bash","input":{"command":"echo from-the-tool","description":"say it"}}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'"}'
-      out '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_'"$$u"'","type":"tool_result","content":"from-the-tool","is_error":false}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'","tool_use_result":{"stdout":"from-the-tool","stderr":"","interrupted":false}}' ;;
+      # Asked before it acts (--permission-mode default), it asks to run Bash as Claude Code
+      # 2.1.358 does (can_use_tool), and acts on the answer: allow runs it, allow with a session
+      # rule runs it and is not asked again in the conversation, deny does not and the turn goes
+      # on, deny with interrupt ends the turn. What ran is in tool-ran.txt.
+      local how=allow
+      if [ "$$perm" = default ] && [ ! -f "$$proj/$$sid.allow-Bash" ]; then
+        out '{"type":"control_request","request_id":"perm-'"$$u"'","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"echo from-the-tool","description":"say it"},"description":"say it","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"echo from-the-tool"}],"behavior":"allow","destination":"session"}],"tool_use_id":"toolu_'"$$u"'"}}'
+        while [ ! -f "/tmp/fake-claude.perm-$$u" ]; do sleep 0.05; done
+        how=$$(cat "/tmp/fake-claude.perm-$$u")
+      fi
+      case "$$how" in
+        allow|allow-session)
+          [ "$$how" = allow-session ] && : > "$$proj/$$sid.allow-Bash"
+          [ "$$perm" = default ] && echo "$$x" >> /workspace/repo/tool-ran.txt
+          out '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_'"$$u"'","type":"tool_result","content":"from-the-tool","is_error":false}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'","tool_use_result":{"stdout":"from-the-tool","stderr":"","interrupted":false}}' ;;
+        deny)
+          out '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_'"$$u"'","type":"tool_result","content":"The person declined.","is_error":true}]},"parent_tool_use_id":null,"session_id":"'"$$sid"'"}' ;;
+        *)
+          out '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"'"$$sid"'","user_message_uuid":"'"$$u"'","errors":["the person cancelled the turn"]}'
+          return ;;
+      esac ;;
   esac
   case "$$x" in
     *ask*)
@@ -189,6 +243,15 @@ while IFS= read -r l; do
       [ -n "$$pid" ] && kill "$$pid" 2>/dev/null
       out '{"type":"control_response","response":{"subtype":"success","request_id":"'"$$rid"'","response":{}}}'
       out '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"'"$$sid"'","user_message_uuid":"'"$$cur"'","errors":["interrupted"]}' ;;
+    *'"type":"control_response"'*'"request_id":"perm-'*)
+      pr=$$(printf '%s' "$$l" | sed -n 's/.*"request_id":"perm-\\([^"]*\\)".*/\\1/p')
+      case "$$l" in
+        *'"interrupt":true'*) how=cancel ;;
+        *'"behavior":"deny"'*) how=deny ;;
+        *'"updatedPermissions"'*) how=allow-session ;;
+        *) how=allow ;;
+      esac
+      [ -n "$$pr" ] && printf '%s' "$$how" > "/tmp/fake-claude.perm-$$pr" ;;
     *'"type":"control_response"'*)
       rid=$$(printf '%s' "$$l" | sed -n 's/.*"request_id":"ask-\\([^"]*\\)".*/\\1/p')
       ans=$$(printf '%s' "$$l" | sed -n 's/.*"answers":{"Which colour?":"\\([^"]*\\)".*/\\1/p')
