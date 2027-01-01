@@ -318,11 +318,19 @@ priv fn pair_code_in(log: str, ms: u64) -> str needs { std.sys.Fs, std.sys.Clock
 
 /// Starts `mend-node pair` as machine `m`: returns it running and the code it shows.
 priv fn start_pair(l: Lab, m: Machine, extra: Vec<str>) -> (Bg, str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let argv: Vec<str> = [l.r.kit.node.clone(), "pair", url_of(l, m), "--name", m.name.clone()]
+    // As a person types it, `mend node pair`, when the built CLI is here: it execs mend-node in
+    // its place, so the pid held is mend-node's own.
+    let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+    let argv: Vec<str> = if cli.is_empty() { [l.r.kit.node.clone(), "pair"] } else { [cli.clone(), "node", "pair"] }
+    argv.push(url_of(l, m))
+    argv.push("--name")
+    argv.push(m.name.clone())
     for a in extra { argv.push(a.clone()) }
+    let env = machine_env(l, m)
+    env.push("MEND_NODE_PROGRAM=${l.r.kit.node}")
     let log = std.path.join(m.dir, "pair.log")
     // Its words go to its standard output: kept with the rest.
-    let p = start_bg_both(as_machine(l, m, argv), machine_env(l, m), log)?
+    let p = start_bg_both_as(as_machine(l, m, argv), env, log, [l.r.kit.node.clone()])?
     (p, pair_code_in(log, 30_000))
 }
 
@@ -499,13 +507,21 @@ priv fn lab_said(why: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("the
 
 /// As `start_bg`, with standard output kept in `log` too.
 priv fn start_bg_both(argv: Vec<str>, env: Vec<str>, log: str) -> Bg needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    start_bg_both_as(argv, env, log, [])?
+}
+
+/// `start_bg_both`, whose process may be `also`'s programs by the time it is ended: one that
+/// execs another in its place (`mend node`).
+priv fn start_bg_both_as(argv: Vec<str>, env: Vec<str>, log: str, also: Vec<str>) -> Bg needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let line = "exec env -i"
     for e in env { line.push(" ${quote(e)}") }
     for a in argv { line.push(" ${quote(a)}") }
     let out = sh_run("($line </dev/null >>${quote(log)} 2>&1 & echo $$!)")?
     let pid = std.num.parse_u64(out.stdout.trim()) ?? 0
     if pid == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: "start ${argv.get_cloned(0) ?? ""}" } }
-    Bg { pid, it: testkill.its_now(pid, [argv.get_cloned(0) ?? "", "env", "sh"]) }
+    let programs: Vec<str> = [argv.get_cloned(0) ?? "", "env", "sh"]
+    for p in also { programs.push(p.clone()) }
+    Bg { pid, it: testkill.its_now(pid, programs) }
 }
 
 /// A fault proxy (`tooling/fault-proxy.py`) on `host:port` to `target`, played by its control file.

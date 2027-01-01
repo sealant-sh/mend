@@ -155,6 +155,22 @@ priv fn token_and_removal(name: str) -> bool needs { linux.Sys, std.sys.Net, std
         check(mut failures, !list.contains("laptop"), "mend nodes no longer lists it: $list")
         let (st2, _) = as_node(l.port, std.path.join(m.state, "token"), "/node/removals", "{}")
         check(mut failures, st2 == 401, "its requests are refused: $st2")
+        // 76: `mend node pair` on a machine paired already is refused in words, and with
+        // --again it pairs again: a new code, the pid held mend-node's own, ended here unapproved.
+        if !mend_bin.is_empty() {
+            let again = std.sys.command(mend_bin.clone())
+            again.args = ["node", "pair", lab_url(l), "--name", "laptop"]
+            let aenv = machine_env(l, m)
+            aenv.push("MEND_NODE_PROGRAM=${l.r.kit.node}")
+            again.env = .Some(aenv)
+            let refused = std.sys.Process.run_status(again)?
+            check(mut failures, refused.status != (std.sys.Exit.Code { code: 0 }) && "${refused.stdout}${refused.stderr}".contains("already paired") && "${refused.stdout}${refused.stderr}".contains("--again"), "76: mend node pair on a paired machine is refused, saying --again: ${refused.stdout}${refused.stderr}")
+            let (ap, acode) = start_pair(l, m, ["--again"])?
+            check(mut failures, !acode.is_empty(), "76: mend node pair --again shows a new code: ${std.sys.Fs.read_text(std.path.join(m.dir, "pair.log")) ?? ""}")
+            let cmdline = (std.sys.Fs.read_text("/proc/${ap.pid}/cmdline") ?? "").replace("\u{0}", " ")
+            check(mut failures, cmdline.contains("mend-node") || cmdline.contains(l.r.kit.node), "76: the pid mend node was started as is mend-node's own: $cmdline")
+            kill_bg(ap)
+        }
         // A machine asleep when it is removed: cut off after the lab's leave time whatever is
         // left, its work kept on it, and refused when it wakes.
         if !pair_as(l, sleeper, l.cookie, "mine", mut failures) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pair sleeper" } }

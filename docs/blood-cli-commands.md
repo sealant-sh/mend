@@ -70,7 +70,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `members reset` | | | S | | cli rows S |
 | `members role owner\|member` | | | S | | cli rows S |
 | `node install` | | `--unit`: the systemd suite installs the default unit | Y | | mend node install and mend server start --boot |
-| `node pair` | | `--again` `--name`: `mend node` runs mend-node as a child, which a rig cannot end by its pid; the next PR makes it an exec and runs this row | M | | not run: the next PR, once mend node execs mend-node |
+| `node pair` | `--again` `--name` | | M | | a token replaced while a turn runs |
 | `node rotate-token` | | | M | | a token replaced while a turn runs |
 | `node uninstall` | | `--unit`: the systemd suite installs the default unit | Y | | mend node install and mend server start --boot |
 | `nodes` | `--json` | | S | object | cli rows S |
