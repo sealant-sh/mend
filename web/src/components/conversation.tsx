@@ -5,7 +5,7 @@ import { UserMessage } from "@mend/ui/components/user-message";
 import { cn } from "@mend/ui/lib/utils";
 import { BrainIcon, CircleDotIcon, FilePenIcon, ListTodoIcon, type LucideIcon, SquareTerminalIcon, WrenchIcon } from "lucide-react";
 
-import type { Conversation, Item, Note, Turn } from "#/lib/conversation.ts";
+import { cardedLandings, type Conversation, type Item, type Landed, type Note, type Turn } from "#/lib/conversation.ts";
 
 import { RequestCard } from "./request-card.tsx";
 import { RichText } from "./rich-text.tsx";
@@ -15,6 +15,10 @@ export interface Of {
   readonly id: string;
   readonly owner: boolean;
   readonly ownerName: string;
+  /** Opens the session's change at a checkpoint: an ask to publish shows what it would publish. */
+  readonly onSeeChange?: ((checkpoint: number, savedAt: string) => void) | undefined;
+  /** How each landing ended, by its id: an ask to publish says what came of its push. */
+  readonly landed?: ReadonlyMap<string, Landed> | undefined;
 }
 
 /**
@@ -108,7 +112,7 @@ export function TurnView({ turn, of }: { readonly turn: Turn; readonly of: Of })
               if (p.kind === "text") return <RichText key={`t${i}`} text={p.text} />;
               if (p.kind === "request") {
                 const r = turn.requests.get(p.id);
-                return r === undefined ? null : <RequestCard key={`r${p.id}`} sessionId={of.id} request={r} owner={of.owner} ownerName={of.ownerName} />;
+                return r === undefined ? null : <RequestCard key={`r${p.id}`} sessionId={of.id} request={r} owner={of.owner} ownerName={of.ownerName} onSeeChange={of.onSeeChange} landed={r.publish === null ? undefined : of.landed?.get(r.publish.landing)} />;
               }
               const item = turn.items.get(p.id);
               return item === undefined ? null : <Step key={`i${p.id}`} item={item} />;
@@ -134,10 +138,13 @@ export function NoteLine({ note }: { readonly note: Note }) {
 }
 
 export function ConversationView({ conversation, of }: { readonly conversation: Conversation; readonly of: Of }) {
+  // An agent's landing ends on its card ("Pushed mend/fix-login to …"): its note would say it twice.
+  // A person's landing has no card, and keeps its note.
+  const carded = cardedLandings(conversation);
   return (
     <div className="grid gap-6">
       {conversation.entries.map((e) => {
-        if (e.kind === "note") return <NoteLine key={`n${e.note.seq}`} note={e.note} />;
+        if (e.kind === "note") return e.note.landing !== undefined && carded.has(e.note.landing) ? null : <NoteLine key={`n${e.note.seq}`} note={e.note} />;
         const turn = conversation.turns.get(e.id);
         return turn === undefined ? null : <TurnView key={e.id} turn={turn} of={of} />;
       })}

@@ -72,9 +72,10 @@ export const waitsOn = (s: SessionSummary, me: Reader): boolean =>
 
 /**
  * A session's last landing, by its row's state (`landings.state`, `docs/blood-capture-step6-landing.md`):
- * `marking`, `deriving`, `committing` and `pushing` while it goes; then `pushed` (landed),
- * `nothing` (nothing new since the last landing to that branch), `refused` (for good) or `failed`
- * (asking again tries again). A newer server's word is said as it is, and is never taken as landed.
+ * `marking`, `deriving`, `committing`, `asking` (an agent's call waits for the person's answer) and
+ * `pushing` while it goes; then `pushed` (landed), `nothing` (nothing new since the last landing to
+ * that branch), `refused` (for good), `declined` (the person said no, or nobody answered) or
+ * `failed` (asking again tries again). A newer server's word is said as it is, and is never taken as landed.
  */
 export type Landing = { readonly words: string; readonly landed: boolean; readonly going: boolean };
 
@@ -82,11 +83,14 @@ const LANDINGS: ReadonlyMap<string, Landing> = new Map([
   ["marking", { words: "Landing", landed: false, going: true }],
   ["deriving", { words: "Landing", landed: false, going: true }],
   ["committing", { words: "Landing", landed: false, going: true }],
+  // The agent's call of `land` (docs/blood-git-logins.md, 8) asks the person before it pushes.
+  ["asking", { words: "Asks to push", landed: false, going: true }],
   ["pushing", { words: "Landing", landed: false, going: true }],
   ["pushed", { words: "Landed", landed: true, going: false }],
   ["nothing", { words: "Nothing new to land", landed: true, going: false }],
   ["refused", { words: "Not landed", landed: false, going: false }],
   ["failed", { words: "Landing failed", landed: false, going: false }],
+  ["declined", { words: "Not pushed", landed: false, going: false }],
 ]);
 
 /** The landing's state in words, or null when the session has none. */

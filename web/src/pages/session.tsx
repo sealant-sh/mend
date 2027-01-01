@@ -2,7 +2,7 @@ import { InlineAlert } from "@mend/ui/components/banner";
 import { Lump } from "@mend/ui/components/lump";
 import { PromptInput } from "@mend/ui/components/prompt-input";
 import { Button } from "@mend/ui/components/ui/button";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { newOperation } from "#/api/client.ts";
 import type { SessionSummary } from "#/api/generated.ts";
@@ -68,10 +68,30 @@ export function SessionPage({ id, me }: { readonly id: string; readonly me: Read
 function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reader }) {
   const live = useLiveSession(s.id);
   const [view, setView] = useState<View>("conversation");
+  // The change an ask to publish showed ("See the change"): the Change tab opens on it, and lists
+  // it, until a tab is chosen again.
+  const [asked, setAsked] = useState<{ readonly checkpoint: number; readonly savedAt: string } | null>(null);
   const show = (v: View) => {
     setView(v);
+    setAsked(null);
     document.getElementById(`tab-${v}`)?.focus();
   };
+  // Back from the change to the agent's ask it waits on: the conversation, at the ask's card.
+  const answerIt = (landing: string) => {
+    setView("conversation");
+    setAsked(null);
+    requestAnimationFrame(() => {
+      const card = document.getElementById(`publish-${landing}`);
+      card?.scrollIntoView({ block: "center" });
+      card?.focus({ preventScroll: true });
+    });
+  };
+  // The same function from one drawing to the next, so a request card isn't drawn again for it.
+  const seeChange = useCallback((checkpoint: number, savedAt: string) => {
+    setView("change");
+    setAsked({ checkpoint, savedAt });
+    document.getElementById("tab-change")?.focus();
+  }, []);
   const c = live.conversation;
   const mine = s.owner_id === me.id;
   const landing = landingOf(s.landing);
@@ -159,7 +179,10 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
             id={`tab-${v}`}
             aria-selected={view === v}
             aria-controls={`panel-${v}`}
-            onClick={() => setView(v)}
+            onClick={() => {
+              setView(v);
+              setAsked(null);
+            }}
             onKeyDown={(e) => {
               // The tabs' own keys: left and right move between them, round; Home and End to the ends.
               const at = VIEWS.indexOf(v);
@@ -197,7 +220,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
       ) : view === "change" ? (
         <div role="tabpanel" id="panel-change" aria-labelledby="tab-change" className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-settings px-4 pt-6 pb-8 lg:px-6">
-            <ChangeView session={s.id} conversation={c} projectId={s.project_id} mine={mine} landing={s.landing} />
+            <ChangeView session={s.id} conversation={c} projectId={s.project_id} mine={mine} landing={s.landing} asked={asked} ownerName={s.owner_name} onConversation={answerIt} />
           </div>
         </div>
       ) : (
@@ -231,7 +254,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
           {live.status === "loading" ? null : c.entries.length === 0 ? (
             <p className="text-row text-foreground-2">No prompts yet. {mine ? "Send the first below." : `${s.owner_name} hasn't sent one yet.`}</p>
           ) : (
-            <ConversationView conversation={c} of={{ id: s.id, owner: mine, ownerName: s.owner_name }} />
+            <ConversationView conversation={c} of={{ id: s.id, owner: mine, ownerName: s.owner_name, onSeeChange: seeChange, landed: c.landed }} />
           )}
           {/* The Git login question is the owner's alone, where the prompt waits; anyone else reads the words it waits with. */}
           {mine && s.waiting_on === "git_consent" ? (

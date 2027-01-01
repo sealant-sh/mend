@@ -72,6 +72,60 @@ export const settle = (pg: Postgres, server: Server, sid: string, turn: string, 
   pg.sql(server.db, `UPDATE turns SET phase = 'settled', outcome = '${outcome}', settled_at = now() WHERE id = '${turn}'`);
 };
 
+/** An ask to publish (docs/blood-git-logins.md, 8), as `turn.request` carries it. */
+export interface PublishAskOf {
+  readonly tool: "land" | "pull_request";
+  readonly landing: string;
+  readonly branch: string;
+  readonly repository: string;
+  readonly login: string;
+  readonly checkpoint: number;
+  readonly commit: string;
+  readonly saved_at: string;
+  readonly files: ReadonlyArray<{ path: string; path_hex?: string; old_path?: string; status: string; added: number; removed: number; binary: boolean }>;
+  readonly cut?: boolean;
+  readonly forge_runs?: ReadonlyArray<{ path: string; path_hex?: string; status: string; added: number; removed: number; binary: boolean }>;
+  readonly files_count?: number;
+  readonly forge_runs_cut?: boolean;
+  readonly forge_runs_count?: number;
+  readonly forge_runs_unknown?: boolean;
+  readonly commits?: number;
+  readonly earlier?: ReadonlyArray<string>;
+  readonly earlier_cut?: boolean;
+  readonly base?: string;
+  readonly title?: string;
+  readonly body?: string;
+  readonly notifies?: ReadonlyArray<string>;
+  readonly links?: ReadonlyArray<{ words: string; address: string; image?: boolean }>;
+}
+
+/**
+ * The agent's call of `land` in turn `turn`, asking, as 8a's server leaves it (docs/blood-git-logins.md,
+ * 8): its landing (`by_tool`, in `asking`, or `state` once it ended), the request of kind `publish`
+ * that names the landing and holds what it asks (`data`), and its `turn.request`, with `publish` as
+ * JSON. For a rig that runs no machine, and no lander, on a server that keeps no store: what the
+ * server would have asked is written here, and answering goes to the server. Gives the landing's id,
+ * which `publish.landing` names.
+ */
+export const askedToPublish = (pg: Postgres, server: Server, sid: string, turn: string, id: string, publish: Omit<PublishAskOf, "landing">, state = "asking", eventPublish?: unknown): string => {
+  const landing = pg.sql(
+    server.db,
+    `WITH made AS (INSERT INTO landings (session_id, by_id, branch, named, when_secs, state, mark_n, checkpoint_n, commit_id, by_tool, turn_id${state === "asking" ? "" : ", done_at"})
+     SELECT id, owner_id, '${publish.branch}', true, 1767175200, '${state}', ${publish.checkpoint}, ${publish.checkpoint}, '${publish.commit}', true, '${turn}'${state === "asking" ? "" : ", now()"} FROM sessions WHERE id = '${sid}' RETURNING id) SELECT id FROM made`,
+  );
+  const ask = { ...publish, landing };
+  const title = `The agent wants to push ${publish.branch} to ${publish.repository}`;
+  const data = JSON.stringify(ask).replace(/'/g, "''");
+  pg.sql(server.db, `INSERT INTO agent_requests (session_id, id, turn_id, node_id, ask, kind, title, reason, data, state, deadline, landing_id) VALUES ('${sid}', '${id}', '${turn}', 'rig-node', 'approval', 'publish', '${title}', '', '${data}', 'open', now() + interval '1 hour', '${landing}')`);
+  // `eventPublish` stands for an ask this console can't read (a newer shape, or none): the row as the server keeps it, the event otherwise.
+  const said = eventPublish === undefined ? { publish: ask } : eventPublish === null ? {} : { publish: eventPublish };
+  appendEvent(pg, server, sid, turn, "turn.request", { turn_id: turn, request: { id, ask: "approval", kind: "publish", title, reason: "", questions: [], deadline: "", ...said } });
+  return landing;
+};
+
+/** Today at `hh:mm` UTC, as a server stamps a save: the page says a time of today as a clock's. */
+export const todayAt = (hhmm: string): string => `${new Date().toISOString().slice(0, 10)}T${hhmm}:09Z`;
+
 /** A request of the agent's, open on turn `turn`, as the server keeps it and writes it. */
 export const askedFor = (pg: Postgres, server: Server, sid: string, turn: string, r: { id: string; ask: "approval" | "question"; kind: string; title: string; reason?: string; questions?: ReadonlyArray<{ id: string; text: string; options?: ReadonlyArray<string> }> }) => {
   const questions = JSON.stringify(r.questions ?? []).replace(/'/g, "''");

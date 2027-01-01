@@ -35,7 +35,7 @@ const landingsQuery = (session: string, refresh: string) => queryOptions({ query
 
 const pullsQuery = (session: string, refresh: string) => queryOptions({ queryKey: ["pull-requests", session, refresh], queryFn: () => read(listPullRequests(session)), retry: false, placeholderData: keepPreviousData });
 
-export function LandingPanel({ session, projectId, mine, refresh }: { readonly session: string; readonly projectId: string; readonly mine: boolean; readonly refresh: string }) {
+export function LandingPanel({ session, projectId, mine, refresh, ownerName = "", onConversation }: { readonly session: string; readonly projectId: string; readonly mine: boolean; readonly refresh: string; readonly ownerName?: string; readonly onConversation?: ((landing: string) => void) | undefined }) {
   const landings = useQuery(landingsQuery(session, refresh));
   const pulls = useQuery(pullsQuery(session, refresh));
   const queryClient = useQueryClient();
@@ -54,7 +54,7 @@ export function LandingPanel({ session, projectId, mine, refresh }: { readonly s
       <h2 id={`${session}-landing`} className="text-row font-semibold text-foreground">
         {mine ? "Land this change" : "Landings"}
       </h2>
-      {mine ? <LandForm session={session} projectId={projectId} under={all.find(going) ?? null} onAsked={reread} /> : null}
+      {mine ? <LandForm session={session} projectId={projectId} under={all.find(going) ?? null} onAsked={reread} onConversation={onConversation} /> : null}
       {landings.isError ? <p className="text-meta text-warning">{failureWords(failureOf(landings.error), "Reading the landings").title} The landings show when it can be read.</p> : null}
       {pulls.isError ? <p className="text-meta text-warning">{failureWords(failureOf(pulls.error), "Reading the pull requests").title} The pull requests show when they can be read.</p> : null}
       {prs.length === 0 ? null : (
@@ -72,7 +72,7 @@ export function LandingPanel({ session, projectId, mine, refresh }: { readonly s
           <h3 className="text-meta font-medium text-foreground-2">Landings</h3>
           <ul className="grid gap-2">
             {all.map((l) => (
-              <LandingItem key={l.id} landing={l} session={session} projectId={projectId} canAsk={mine && pullable(l, prs)} noun={prs.length === 0 ? "pull or merge request" : requestNoun(forgeOf(prs[0] ?? {}))} onAsked={reread} />
+              <LandingItem key={l.id} landing={l} mine={mine} ownerName={ownerName} session={session} projectId={projectId} canAsk={mine && pullable(l, prs)} noun={prs.length === 0 ? "pull or merge request" : requestNoun(forgeOf(prs[0] ?? {}))} onAsked={reread} />
             ))}
           </ul>
         </div>
@@ -115,7 +115,7 @@ function RefusalAlert({ refusal, projectId, onAllowed }: { readonly refusal: Ref
   );
 }
 
-function LandForm({ session, projectId, under, onAsked }: { readonly session: string; readonly projectId: string; readonly under: Landing | null; readonly onAsked: () => void }) {
+function LandForm({ session, projectId, under, onAsked, onConversation }: { readonly session: string; readonly projectId: string; readonly under: Landing | null; readonly onAsked: () => void; readonly onConversation: ((landing: string) => void) | undefined }) {
   const [name, setName] = useState("");
   // One operation for one name: a landing asked again after no answer is the same landing.
   const [op, setOp] = useState<{ readonly name: string; readonly id: string } | null>(null);
@@ -164,7 +164,22 @@ function LandForm({ session, projectId, under, onAsked }: { readonly session: st
           {/* One landing of a session at a time: said before the click, not only refused after. */}
           {under === null ? null : (
             <p id={`${nameId}-under`} className="text-meta text-foreground-2">
-              A landing to {under.branch} is under way. Another can be asked once it ends.
+              {under.state === "asking" ? (
+                // The agent's call waits for the person's answer, which is given on its card.
+                <>
+                  The agent is asking to push {under.branch}. Answer it in the{" "}
+                  {onConversation === undefined ? (
+                    "conversation"
+                  ) : (
+                    <button type="button" onClick={() => onConversation(under.id)} className="rounded-sm text-foreground underline underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+                      conversation
+                    </button>
+                  )}{" "}
+                  first.
+                </>
+              ) : (
+                <>A landing to {under.branch} is under way. Another can be asked once it ends.</>
+              )}
             </p>
           )}
         </Field>
@@ -177,7 +192,7 @@ function LandForm({ session, projectId, under, onAsked }: { readonly session: st
   );
 }
 
-function LandingItem({ landing: l, session, projectId, canAsk, noun, onAsked }: { readonly landing: Landing; readonly session: string; readonly projectId: string; readonly canAsk: boolean; readonly noun: string; readonly onAsked: () => void }) {
+function LandingItem({ landing: l, mine, ownerName, session, projectId, canAsk, noun, onAsked }: { readonly landing: Landing; readonly mine: boolean; readonly ownerName: string; readonly session: string; readonly projectId: string; readonly canAsk: boolean; readonly noun: string; readonly onAsked: () => void }) {
   const [asking, setAsking] = useState(false);
   const opener = useFocusBack<HTMLButtonElement>();
   const warn = l.state === "refused" || l.state === "failed";
@@ -189,8 +204,9 @@ function LandingItem({ landing: l, session, projectId, canAsk, noun, onAsked }: 
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="font-mono text-meta text-foreground">{l.branch}</span>
         <span className={warn ? "text-meta text-warning" : "text-meta text-foreground-2"}>
-          {landingState(l)}
-          {going(l) ? " …" : ""}
+          {/* An agent's call waits for its person's answer: said in the console's words, not the server's. */}
+          {l.state === "asking" ? (mine ? "Waiting for your answer: the agent wants to push this." : `Waiting for ${ownerName === "" ? "the owner" : ownerName} to answer.`) : landingState(l)}
+          {going(l) && l.state !== "asking" ? " …" : ""}
         </span>
         <span className="ml-auto text-meta text-foreground-2">{since(done !== "" ? done : l.asked_at)}</span>
       </div>

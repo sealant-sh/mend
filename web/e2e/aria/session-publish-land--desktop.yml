@@ -1,0 +1,73 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- button "Waiting on you 1" [expanded]
+- list "Waiting on you":
+  - listitem:
+    - link "Fix the login redirect Asks you · checkout , Waiting on you":
+      - /url: /s/UUID
+    - 'button "Fix the login redirect: more"'
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the login redirect" [level=1]
+  - paragraph: checkout · Codex · Asks to push
+  - text: Waiting on you
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+    - tab "Saves"
+  - tabpanel "Conversation":
+    - article "Turn 1":
+      - paragraph: Fix the login redirect loop, then push it.
+      - paragraph: The redirect stops after the first 302 now, and the test covers it. I'll push the branch.
+      - region "The agent asks to push a branch":
+        - paragraph:
+          - strong: The agent wants to push
+          - code: mend/fix-login
+          - text: to github.com/acme/app, under your Git login
+          - code: ada-gh
+          - text: ", with the change saved at TIME (commit"
+          - code: 3f9c2e1
+          - text: ).
+        - group "Files the host may run":
+          - paragraph: "github.com may run this file as soon as it's pushed, with the repository's secrets:"
+          - list "The files the host may run":
+            - listitem: .github/workflows/⟨U+200B⟩ci.yml
+        - paragraph: "It changes 4 files:"
+        - button "See the change"
+        - list "The files it changes":
+          - listitem: src/login.ts
+          - listitem: src/session.ts
+          - listitem: test/login.test.ts
+          - listitem: .github/workflows/⟨U+200B⟩ci.yml
+        - paragraph: ⟨U+200B⟩ marks a character that would otherwise be hidden or change how the text reads.
+        - paragraph: If nobody answers before the turn ends, nothing is pushed.
+        - button "Push it"
+        - button "Don't"
+    - paragraph
+  - paragraph: A prompt you send now runs after this turn.
+  - button "Stop turn"
+  - textbox "Message to the agent":
+    - /placeholder: Queue the next prompt
+  - text: Codex
+  - button "Send" [disabled]

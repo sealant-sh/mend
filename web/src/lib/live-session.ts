@@ -16,7 +16,8 @@ import type { Words } from "./words.ts";
  * - `404`: the session is gone, or no longer the person's to see; `401`: nobody is signed in here;
  * - `400` (an id ahead of the record: another database): read again from the start;
  * - an event of a kind this version doesn't know: a newer server's, skipped, its id kept;
- * - an event of a known kind that doesn't read: following stops before its id, saying which.
+ * - an event of a known kind that doesn't read: following stops before its id, saying which; but
+ *   a request whose ask to publish alone doesn't read is kept without the ask (`withoutPublish`).
  */
 
 export type SessionStatus = "loading" | "live" | "reconnecting" | "gone" | "signed-out" | "broken";
@@ -41,7 +42,7 @@ const CHURN_MS = 10_000;
 const resolve = (ref: string) => SCHEMAS[ref.replace("#/components/schemas/", "")];
 
 /** The event a frame carries, if it reads: `null` for one that doesn't. */
-const readEvent = (kind: EventKind, seq: number, text: string): SessionEvent | null => {
+export const readEvent = (kind: EventKind, seq: number, text: string): SessionEvent | null => {
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -49,8 +50,24 @@ const readEvent = (kind: EventKind, seq: number, text: string): SessionEvent | n
     return null;
   }
   const schema = SCHEMAS[EVENTS[kind]];
-  if (schema === undefined || conforms(data, schema, resolve) !== null) return null;
-  return { seq, kind, data } as SessionEvent;
+  if (schema === undefined) return null;
+  if (conforms(data, schema, resolve) === null) return { seq, kind, data } as SessionEvent;
+  return kind === "turn.request" ? withoutPublish(seq, data, schema) : null;
+};
+
+/**
+ * A request whose ask to publish doesn't read (a newer shape, a server that failed to encode it):
+ * the request itself, without the ask, so its card says it can't be shown or accepted here and
+ * offers only no, rather than the stream stopping, or an ordinary approval's yes that pushes.
+ */
+const withoutPublish = (seq: number, data: unknown, schema: NonNullable<(typeof SCHEMAS)[string]>): SessionEvent | null => {
+  if (data === null || typeof data !== "object" || !("request" in data)) return null;
+  const request = (data as { request: unknown }).request;
+  if (request === null || typeof request !== "object" || !("publish" in request)) return null;
+  const { publish: _dropped, ...rest } = request as Record<string, unknown>;
+  const stripped = { ...(data as Record<string, unknown>), request: rest };
+  if (conforms(stripped, schema, resolve) !== null) return null;
+  return { seq, kind: "turn.request", data: stripped } as SessionEvent;
 };
 
 export class LiveSession {

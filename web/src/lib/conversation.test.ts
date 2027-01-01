@@ -170,7 +170,7 @@ describe("a conversation folded from its record", () => {
 });
 
 describe("what became of a request, in words", () => {
-  const open = { id: "r1", ask: "approval", kind: "command", title: "rm -rf build", reason: "", questions: [], deadline: "", answer: null, delivered: null, closed: null };
+  const open = { id: "r1", ask: "approval", kind: "command", title: "rm -rf build", reason: "", questions: [], deadline: "", publish: null, answer: null, delivered: null, closed: null };
 
   it("says how the owner answered, or that nobody did in time, or that it was withdrawn", () => {
     expect(requestOutcome(open)).toBeNull();

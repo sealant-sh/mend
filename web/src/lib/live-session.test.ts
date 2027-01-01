@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { LiveSession } from "./live-session.ts";
+import { EMPTY, fold } from "./conversation.ts";
+import { LiveSession, readEvent } from "./live-session.ts";
 
 const frame = (id: number, kind: string, data: unknown) => `id: ${id}\nevent: ${kind}\ndata: ${JSON.stringify(data)}\n\n`;
 
@@ -149,5 +150,24 @@ describe("a session followed live", () => {
     expect(s.snapshot().earlier).toBe(false);
     expect(asks).toEqual(["after=0&upto=6", "after=4&upto=6"]);
     s.stop();
+  });
+});
+
+describe("a request whose ask to publish doesn't read", () => {
+  const request = (publish: unknown) => JSON.stringify({ turn_id: "t1", request: { id: "r1", ask: "approval", kind: "publish", title: "Push mend/x", reason: "", questions: [], deadline: "", publish } });
+
+  it("is kept without the ask, so its card offers only no, and the stream goes on", () => {
+    const e = readEvent("turn.request", 7, request({ tool: 5, branch: ["no"] }));
+    expect(e).not.toBeNull();
+    const c = [{ seq: 1, kind: "turn.queued", data: { turn_id: "t1", ordinal: 1, prompt: "p" } } as const, e!].reduce(fold, EMPTY);
+    const r = c.turns.get("t1")?.requests.get("r1");
+    expect(r?.kind).toBe("publish");
+    expect(r?.publish).toBeNull();
+  });
+
+  it("is read whole when it reads, and a request that doesn't read apart from its ask still stops", () => {
+    const whole = readEvent("turn.request", 7, request({ tool: "land", landing: "l", branch: "mend/x", repository: "r", login: "", checkpoint: 1, commit: "c", saved_at: "", files: [] }));
+    expect(whole?.kind === "turn.request" && whole.data.request.publish?.branch).toBe("mend/x");
+    expect(readEvent("turn.request", 7, JSON.stringify({ turn_id: "t1", request: { id: 5, publish: { tool: 5 } } }))).toBeNull();
   });
 });
