@@ -23,8 +23,12 @@ priv struct Net {
     image: str
 }
 
+/// The absolute path of directory `rel`. It fails on anything else, rather than answering "": a
+/// file's path taken for a directory's would run python on an empty path and prove nothing.
 priv fn absolute(rel: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    sh("cd '$rel' && pwd")?.stdout.trim()
+    let got = sh("cd '$rel' && pwd")?.stdout.trim()
+    if got.is_empty() { fail std.sys.IoError { kind: .Other { code: 0 }, path: "$rel is no directory" } }
+    got
 }
 
 priv fn ok_out(o: std.sys.Output) -> bool { o.status == (std.sys.Exit.Code { code: 0 }) }
@@ -430,10 +434,10 @@ priv fn restricted_trusts_ca(r: Net) needs { std.sys.Env, std.sys.Process, std.s
     let mon = net_monitor(r, id)?
     same("the monitor sees its own socket directory", sh("test -S '/proc/$mon/root${std.path.join(sockets, name)}/v' && echo yes || echo no")?.stdout.trim(), "yes")?
     same("the monitor never sees the bridge socket", sh("test -e '/proc/$mon/root$bsock' && echo yes || echo no")?.stdout.trim(), "no")?
-    let sc = absolute("apps/mend-egress/testdata/sockclient.py")?
+    let sc = std.path.join(absolute("apps/mend-egress/testdata")?, "sockclient.py")
     same("a host on the list, on the bridge socket", sh("python3 -I '$sc' '$bsock' CONNECT web.test:443 | head -1 | cut -c1-19")?.stdout.trim(), "status=HTTP/1.1 200")?
     same("a host not on the list, on the bridge socket", sh("python3 -I '$sc' '$bsock' CONNECT api.test:443 | head -1")?.stdout.trim(), "status=HTTP/1.1 403 Forbidden")?
-    let bp = absolute("apps/mend-egress/testdata/bridgeprobe.py")?
+    let bp = std.path.join(absolute("apps/mend-egress/testdata")?, "bridgeprobe.py")
     let through = sh("python3 -I '$bp' '${r.k.guest}' '$bsock' web.test:443 vm-bridge-token web.test:443")?.stdout
     want(field_of(through, "status").starts_with("HTTP/1.1 200"), "the fetch's host, through the bridge: $through")?
     let elsewhere = sh("python3 -I '$bp' '${r.k.guest}' '$bsock' web.test:443 vm-bridge-token api.test:443")?.stdout
