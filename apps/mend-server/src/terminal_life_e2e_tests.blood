@@ -287,14 +287,15 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
             tl_drop(zb)
             let _ = call(port, "POST", "/sessions/$sid/terminals/$tz/close", r.key, "")?
 
-            // A full journal, 8 MiB of output and more: how long an attach takes to replay it, the
+            // A full journal, as much as the guest keeps (two segments of 4 MiB, the older dropped when the
+            // newer fills, so between 4 and 8 MiB): how long an attach takes to replay it, the
             // journal read and its tail sent. The shell writes to a file when it is done, so the
-            // test never reads the 9 MB itself.
+            // test never reads the 8.3 MB itself.
             let (g, tg, _) = tl_open(port, r.key, sid)?
             check(mut failures, g != 0, "a terminal for a full journal opens")
             if g != 0 {
                 let fd = std.os.from_raw(g)
-                let _ = try tn_send(fd, "head -c 9000000 /dev/zero | tr '\\000' y; touch /tmp/tl-$tg.full\r")
+                let _ = try tn_send(fd, "head -c 8300000 /dev/zero | tr '\\000' y; touch /tmp/tl-$tg.full\r")
                 let _ = std.os.into_raw(move fd)
             }
             tl_drop(g)
@@ -304,7 +305,7 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
                 full = match try in_workspace(r, sid, "agent", "test -f /tmp/tl-$tg.full && echo yes || echo no") { .Ok(o) => o.stdout.trim() == "yes", .Err(_) => false }
                 if !full { sleep_ms(500) }
             }
-            check(mut failures, full, "the shell wrote its 9 MB")
+            check(mut failures, full, "the shell wrote its 8.3 MB")
             check(mut failures, tl_listed_until(port, r.key, sid, tg, "detached", 30_000), "its terminal is left")
             let replayed_before = count_said(rig_path(r, "node.log"), "a terminal's recent output was replayed")
             let (gb, gb_why, gbrx) = tl_attach(port, r.key, sid, tg, 24)?
@@ -316,8 +317,8 @@ test "a terminal's shell runs on when its viewer goes, ends when its owner close
                 check(mut failures, wait_said(rig_path(r, "node.log"), "a terminal's recent output was replayed", replayed_before + 1, 30_000), "the node says it replayed it")
                 let took = tl_said_ms(rig_path(r, "node.log"), "a terminal's recent output was replayed")
                 let read = tl_said_u64(rig_path(r, "node.log"), "a terminal's recent output was replayed", "up_bytes")
-                std.sys.Stdio.eprintln("terminal: an attach to a full journal (9 MB written) read $read bytes of it and replayed its tail in $took ms")
-                check(mut failures, read >= 8_000_000, "the replay read the whole journal kept, about 8 MiB: $read")
+                std.sys.Stdio.eprintln("terminal: an attach to a full journal (8.3 MB written, of which the guest keeps between 4 and 8 MiB) read $read bytes of it and replayed its tail in $took ms")
+                check(mut failures, read >= 4_194_304, "the replay read the whole journal kept, at least 4 MiB: $read")
             }
             tl_drop(gb)
             let _ = call(port, "POST", "/sessions/$sid/terminals/$tg/close", r.key, "")?

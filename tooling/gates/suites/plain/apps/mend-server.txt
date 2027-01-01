@@ -57,6 +57,7 @@ mend.server.a session whose work is the commit it started from has nothing to la
 mend.server.a session's own machines are named to its owner alone; a colleague and the record get no name and no numbers
 mend.server.a stop kept for a node that was away is said again at its hello while it holds the shell, and is done when it does not
 mend.server.a stream is fed from its cursor, once, and a fill that read before a change keeps it behind
+mend.server.a terminal's attaches, in every order with its node, its viewers and time, end the viewer there only by a newer one or its own end, open every ticket spent in time, and leave nothing waiting
 mend.server.a ticket opens its terminal once, for its session and its credential, before it expires
 mend.server.a turn says at most its bound and then that more was refused, and the next turn says what is new again
 mend.server.a value is a person's own login only by the login's secret values, never by its endpoint or what else it holds
@@ -81,6 +82,7 @@ mend.server.an agent that committed beside the last landing is joined with it, n
 mend.server.an agent's own host is said once in a session, not again in a later turn, while another host is said in each
 mend.server.an ask is bounded in bytes, the files shown going first, each cut said and its count kept
 mend.server.an ask of 50,000 files is made in seconds: what the push sends, the files a forge runs and the earlier paths
+mend.server.an attach on its way outlives the viewer there going, its own lost connection ends nobody, and one whose node dialed lapses with its connection
 mend.server.an attach over a viewer still connected asks its node to dial again, and the viewer there goes on until the new one comes
 mend.server.an export its node never sends ends in words a person can act on
 mend.server.an unborn HEAD commits the tree on nothing
@@ -113,6 +115,9 @@ mend.server.the key the running server holds keeps every key derived from the ma
 mend.server.the list shows a session's connected terminals, newest first, with when a key last reached each
 mend.server.the listen address is an IPv4 literal and a port, and nothing else
 mend.server.the metrics page counts by route code, status class and outcome, never an id, and says the lease, the work at risk and how long requests took
+mend.server.the model catches a viewer's going that drops the attach on its way
+mend.server.the model catches an attach whose node dialed and that never lapses
+mend.server.the model catches an attach's lost connection that marks the terminal refused, which ends it when the viewer there goes
 mend.server.the pattern a test searches for the Git token with holds none of the token's forms, and matches each
 mend.server.the repositories cloned with no login are one binding for each host and port, each repository once
 mend.server.the smallest frames are taken at most a turn's worth at a time, the rest left whole for the next
