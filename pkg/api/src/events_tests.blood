@@ -29,6 +29,7 @@ test "an event of every kind, as each writer writes it today, reads" {
         ("session.idle_stop", "{\"ask\": 3, \"words\": \"stopped after 30 min\"}"),
         ("session.stopped_no_access", "{\"why\": \"its owner no longer has access\"}"),
         ("session.deleted", "{\"by\": \"p\", \"lost\": \"\"}"),
+        ("session.renamed", "{\"title\": \"Fix the login redirect\"}"),
         ("login.refused", "{$t, \"agent\": \"codex\", \"reason\": \"expired\"}"),
         ("restore.chosen", "{\"n\": 2, \"by\": \"p\", \"from\": 1, \"lost\": \"\", \"chain\": \"c\", \"choice\": \"older\"}"),
         ("workspace.removed", "{\"inc\": 1, \"node\": \"n1\", \"label\": \"removed\", \"workspace\": \"w\"}"),

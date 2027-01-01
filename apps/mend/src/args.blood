@@ -55,6 +55,8 @@ pub enum Cmd {
     Logins { json: bool }
     LoginsRemove { agent: str, host: str = "" }
     Send { session: str, prompt: Option<str>, json: bool }
+    /// `mend rename <session> <title>...`: the session's title, what lists and its page show.
+    Rename { session: str, title: str }
     Attach { session: str, json: bool }
     Stop { session: str, json: bool, save: bool = false, wait: bool = true }
     Saves { session: str, json: bool }
@@ -542,6 +544,16 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             let .Some(session) = w.operands.get_cloned(0) else { fail usage("send needs a session.", topic) }
             .Send { session, prompt: prompt_of(w.operands, 1), json: w.json }
         },
+        "rename" => {
+            let w = words(args, 1, topic, [])?
+            if w.help { return .Help { topic } }
+            let .Some(session) = w.operands.get_cloned(0) else { fail usage("rename needs a session and a title.", topic) }
+            let parts: Vec<str> = []
+            for i in 1u64..w.operands.len() { parts.push(w.operands[i].clone()) }
+            let title = std.text.join(parts, " ").trim()
+            if title.is_empty() { fail usage("rename needs a title after the session.", topic) }
+            .Rename { session, title }
+        },
         "attach" => {
             let w = words(args, 1, topic, ["--json"])?
             if w.help { return .Help { topic } }
@@ -683,6 +695,7 @@ pub const MAIN_HELP: str = """
       mend logins [remove codex|claude]
       mend env [set NAME=VALUE | set NAME --secret | rm NAME | load [.env]] [--project <p>]
       mend send <session> [--json] [<prompt>]
+      mend rename <session> <title>...
       mend attach <session> [--json]
       mend stop <session> [--json]
       mend sessions [--json]
@@ -989,6 +1002,13 @@ pub fn help_for(topic: str) -> Option<str> {
 
             Sends another prompt to a session and prints the reply as it comes. With no prompt
             argument, the prompt is read from standard input.
+
+            """,
+        "rename" => """
+            Usage: mend rename <session> <title>...
+
+            Gives the session a title: what the session list, the inbox and its page show. A
+            session nobody named takes its first prompt's first line.
 
             """,
         "attach" => """

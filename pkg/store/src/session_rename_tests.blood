@@ -1,0 +1,72 @@
+namespace store
+
+// A session's name: its owner renames it, no one else may, and a session with no name takes one
+// from its first prompt.
+
+priv fn title_of(sid: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT title FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+}
+
+/// The titles of `sid`'s `session.renamed` events, in order, joined by `|`.
+priv fn renamed_titles(sid: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce(string_agg(data->>'title', '|' ORDER BY seq), '') FROM session_events WHERE session_id = $sid::uuid AND kind = 'session.renamed'".scalar<str>()?
+}
+
+@tag("db")
+test "a session's owner renames it, no one else may, and a session with no name takes one from its first prompt" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("session rename") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, sid) = two_people()?
+                assert title_of(sid)? == ""
+
+                // The first prompt names a session that has no name, once, with an event.
+                let _ = p_queue_prompt(carol, sid, "```\nnot this\n```\n# Fix the login page's redirect after sign-in\nmore")? ?? fail sql.Error.NotFound
+                assert title_of(sid)? == "Fix the login page's redirect after sign-in"
+                let _ = p_queue_prompt(carol, sid, "and then something else")? ?? fail sql.Error.NotFound
+                assert title_of(sid)? == "Fix the login page's redirect after sign-in"
+                assert renamed_titles(sid)? == "Fix the login page's redirect after sign-in"
+
+                // Its owner renames it; the same name again changes nothing and says so.
+                let g = grant_as(carol, .RenameSession, sid)? ?? fail sql.Error.NotFound
+                assert rename_session(g, "Login redirect")? == Renamed.Done
+                assert title_of(sid)? == "Login redirect"
+                let again = grant_as(carol, .RenameSession, sid)? ?? fail sql.Error.NotFound
+                assert rename_session(again, "Login redirect")? == Renamed.Unchanged
+                assert renamed_titles(sid)? == "Fix the login page's redirect after sign-in|Login redirect"
+
+                // Ada owns the organization but not the session: she may not.
+                assert grant_as(ada, .RenameSession, sid)? is .None
+                // A grant for another action renames nothing.
+                let read = grant_as(carol, .ReadSession, sid)? ?? fail sql.Error.NotFound
+                assert rename_session(read, "nope")? == Renamed.NotFound
+                assert title_of(sid)? == "Login redirect"
+
+                // A session given a name keeps it through its first prompt.
+                let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let named = (p_create_session(carol, pid, "given")? ?? fail sql.Error.NotFound).id
+                let _ = p_queue_prompt(carol, named, "do the thing")? ?? fail sql.Error.NotFound
+                assert title_of(named)? == "given" && renamed_titles(named)? == ""
+                // A prompt with no words in it names nothing.
+                let blank = (p_create_session(carol, pid, "")? ?? fail sql.Error.NotFound).id
+                let _ = p_queue_prompt(carol, blank, "```\ncode only\n```")? ?? fail sql.Error.NotFound
+                assert title_of(blank)? == "" && renamed_titles(blank)? == ""
+
+                // A deleted session is not found.
+                let shown = p_delete_preview(carol, named)? ?? fail sql.Error.NotFound
+                let gone = grant_as(carol, .RenameSession, named)? ?? fail sql.Error.NotFound
+                assert p_delete_session(carol, named, shown.code)? == Deleted.Done
+                assert rename_session(gone, "late")? == Renamed.NotFound
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

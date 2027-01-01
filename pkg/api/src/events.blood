@@ -115,6 +115,12 @@ pub struct SessionDeleted {
     @std.Json(omit_empty) pub words: str = ""
 }
 
+/// `session.renamed`: its title now, given by its owner or, at its first prompt, by the server.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct SessionRenamed {
+    pub title: str
+}
+
 /// `login.refused`: the provider refused the login of agent `agent`.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LoginRefused {
@@ -321,6 +327,7 @@ pub enum Event {
     NetRefused(NetworkRefused)
     EnvMoved(EnvChanged)
     RepoChanged(RepositoryChanged)
+    Renamed(SessionRenamed)
 }
 
 /// Every kind this version knows, in the order of `Event`.
@@ -364,10 +371,11 @@ pub enum EventKind {
     NetRefused
     EnvMoved
     RepoChanged
+    Renamed
 }
 
 pub fn EventKind.all() -> Vec<EventKind> {
-    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved, .NetRefused, .EnvMoved, .RepoChanged]
+    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved, .NetRefused, .EnvMoved, .RepoChanged, .Renamed]
 }
 
 /// The kind as the record names it.
@@ -403,6 +411,7 @@ pub fn EventKind.name(k: EventKind) -> str {
         .NetRefused => "network.refused",
         .EnvMoved => "project.env_changed",
         .RepoChanged => "repository.changed",
+        .Renamed => "session.renamed",
     }
 }
 
@@ -439,6 +448,7 @@ pub fn EventKind.schema(k: EventKind) -> std.json.Value {
         .NetRefused => std.JsonSchema.json_schema<NetworkRefused>(),
         .EnvMoved => std.JsonSchema.json_schema<EnvChanged>(),
         .RepoChanged => std.JsonSchema.json_schema<RepositoryChanged>(),
+        .Renamed => std.JsonSchema.json_schema<SessionRenamed>(),
     }
 }
 
@@ -475,6 +485,7 @@ pub fn EventKind.type_name(k: EventKind) -> str {
         .NetRefused => "NetworkRefused",
         .EnvMoved => "EnvChanged",
         .RepoChanged => "RepositoryChanged",
+        .Renamed => "SessionRenamed",
     }
 }
 
@@ -512,6 +523,7 @@ pub fn EventKind.read(k: EventKind, data: str) -> EventRead {
         .NetRefused => match try std.json.decode<NetworkRefused>(data) { .Ok(v) => .Known(.NetRefused(v)), .Err(e) => broken(kind, e) },
         .EnvMoved => match try std.json.decode<EnvChanged>(data) { .Ok(v) => .Known(.EnvMoved(v)), .Err(e) => broken(kind, e) },
         .RepoChanged => match try std.json.decode<RepositoryChanged>(data) { .Ok(v) => .Known(.RepoChanged(v)), .Err(e) => broken(kind, e) },
+        .Renamed => match try std.json.decode<SessionRenamed>(data) { .Ok(v) => .Known(.Renamed(v)), .Err(e) => broken(kind, e) },
     }
 }
 

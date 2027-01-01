@@ -56,6 +56,7 @@ store.a session has changes never pushed when its latest checkpoint's files diff
 store.a session is gone to those who saw it by its project when it is made private or deleted, and to no one else
 store.a session of a project with a second repository reads its first where one repository is read (the turn's, the change's, its old addresses), and a machine keeps each
 store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone
+store.a session's owner renames it, no one else may, and a session with no name takes one from its first prompt
 store.a session's wait is written when its words change and only then, a hundred looks or two at once alike
 store.a shared project with another member's session is its creator's to delete no more, an owner's still, and never one that gained a session since it was shown
 store.a stop and a prompt at the same time: the prompt is stopped only when it came first, and then the session stops

@@ -105,6 +105,8 @@ pub enum Action {
     ReadSession
     /// Send a turn, or interrupt one.
     Steer
+    /// Its title, changed: what lists and its page show, and nothing else.
+    RenameSession
     StopSession
     Land
     /// Have its agent call one of Mend's tools, asked as the session's owner with the rights they
@@ -161,7 +163,7 @@ pub enum Action {
 pub fn Action.all() -> Vec<Action> {
     [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans,
      .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .RenameProject, .DeleteProject, .ChangeRepository, .TakeOver, .ReadNetwork, .ChangeNetwork, .ReadEnv, .ChangeEnv,
-     .ReadSession, .Steer, .StopSession, .Land, .UseTool, .MergePullRequest, .Export, .Discard, .DeleteSession, .Recover, .OpenTerminal,
+     .ReadSession, .Steer, .RenameSession, .StopSession, .Land, .UseTool, .MergePullRequest, .Export, .Discard, .DeleteSession, .Recover, .OpenTerminal,
      .ChangeRole, .RemoveMember, .Leave, .ResetLink,
      .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .SignOut, .SwitchOrg, .ApproveMachine, .ConnectLogin, .ListLogins, .RemoveLogin,
      .AnswerRequest, .ListMachines, .PairMachine, .ManageMachine, .EvictMachine,
@@ -176,7 +178,7 @@ pub fn Action.kind(a: Action) -> Kind {
     match a {
         .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .ListMachines => .Org,
         .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .RenameProject | .DeleteProject | .ChangeRepository | .TakeOver | .ReadNetwork | .ChangeNetwork | .ReadEnv | .ChangeEnv => .Project,
-        .ReadSession | .Steer | .StopSession | .Land | .UseTool | .MergePullRequest | .Export | .Discard | .DeleteSession | .Recover | .OpenTerminal | .AnswerRequest => .Session,
+        .ReadSession | .Steer | .RenameSession | .StopSession | .Land | .UseTool | .MergePullRequest | .Export | .Discard | .DeleteSession | .Recover | .OpenTerminal | .AnswerRequest => .Session,
         .ChangeRole | .RemoveMember | .Leave | .ResetLink => .Member,
         .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .SignOut | .SwitchOrg | .ApproveMachine | .ConnectLogin | .ListLogins | .RemoveLogin => .Own,
         .PairMachine | .ManageMachine | .EvictMachine => .Machine,

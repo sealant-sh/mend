@@ -1,0 +1,37 @@
+namespace api
+
+test "a first name is the prompt's first line of words, without Markdown's marks" {
+    assert name_from_prompt("Fix the login bug\nIt fails on Safari.") == "Fix the login bug"
+    assert name_from_prompt("  \n\n## Make `mend diff` faster\n") == "Make mend diff faster"
+    assert name_from_prompt("- **add** a test\n") == "add a test"
+    assert name_from_prompt("1. rename the flag") == "rename the flag"
+    assert name_from_prompt("> quote this") == "quote this"
+    assert name_from_prompt("a\tb   c") == "a b c"
+}
+
+test "a code block, a bare link and an empty line are passed over, and nothing leaves none" {
+    assert name_from_prompt("```\nfn main() {}\n```\nWhy does this panic?") == "Why does this panic?"
+    assert name_from_prompt("https://github.com/o/r/issues/12\nFix this issue") == "Fix this issue"
+    assert name_from_prompt("see https://example.com for why") == "see https://example.com for why"
+    assert name_from_prompt("") == ""
+    assert name_from_prompt("```\nonly code\n```") == ""
+    assert name_from_prompt("   \n# \n**") == ""
+}
+
+test "a long first line is cut at a word, with an ellipsis, in characters" {
+    let long = "Refactor the capture store so that packs are written once and read many times over"
+    let n = name_from_prompt(long)
+    assert n == "Refactor the capture store so that packs are written once…"
+    let chars: u64 = 0
+    for _ in n.chars() { chars += 1 }
+    assert chars <= NAME_CHARS
+    // One word longer than a name: cut where it is.
+    let word = "a".repeat(80)
+    assert name_from_prompt(word) == "${"a".repeat(59)}…"
+    // Characters, not bytes.
+    let greek = "καλημέρα ".repeat(10)
+    let g = name_from_prompt(greek)
+    let gc: u64 = 0
+    for _ in g.chars() { gc += 1 }
+    assert gc <= NAME_CHARS && g.ends_with("…") && g.starts_with("καλημέρα")
+}

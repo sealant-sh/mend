@@ -105,3 +105,19 @@ pub fn session_snapshot(g: access.Grant, id: str) -> Option<SessionSnapshot> nee
         .Some(SessionSnapshot { session, turns, requests })
     })?
 }
+
+/// Gives session `g` is for (`RenameSession`) the title `title`, already checked and trimmed,
+/// under the session's row: the summaries' trigger on its title moves every list that shows it, and
+/// `session.renamed` tells the pages that follow its record.
+pub fn rename_session(g: access.Grant, title: str) -> Renamed needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.RenameSession { return Renamed.NotFound }
+    let id = g.subject()
+    sql.tx({ mut tx =>
+        let .Some(now) = tx.scalar_opt<str>(sql"SELECT title FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return Renamed.NotFound }
+        if !hold(tx, g)? { return Renamed.NotFound }
+        if now == title { return Renamed.Unchanged }
+        let _ = tx.exec(sql"UPDATE sessions SET title = $title WHERE id = $id::uuid")?
+        let _ = append_event(tx, id, "", "session.renamed", sql"jsonb_build_object('title', $title::text)")?
+        Renamed.Done
+    })?
+}

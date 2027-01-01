@@ -1,0 +1,89 @@
+namespace api
+
+// A session's first name, from its first prompt, with no model pass: what a person wrote first
+// that reads as a title, cut at a word. The server names a session so when its first prompt comes
+// and it has no title yet; a name a person gave is never replaced.
+
+/// The longest first name, in characters: what a list shows on one line.
+pub const NAME_CHARS: u64 = 60
+
+/// Whether `line` is only a link: a name of nothing.
+priv fn bare_link(line: str) -> bool {
+    let t = line.trim()
+    (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(" ")
+}
+
+/// `line` without the marks Markdown puts before a line's words: headings, quotes, list marks.
+priv fn unmarked(line: str) -> str {
+    let t = line.trim()
+    let changed = true
+    while changed && !t.is_empty() {
+        changed = false
+        for mark in ["#", ">", "-", "*", "+"] {
+            if t.starts_with(mark) {
+                t = t[mark.len()..].trim()
+                changed = true
+            }
+        }
+        // A numbered item: digits, then `.` or `)`.
+        let n: u64 = 0
+        while n < t.len() && t.byte(n) >= '0' && t.byte(n) <= '9' { n += 1 }
+        if n > 0 && n < t.len() && (t.byte(n) == '.' || t.byte(n) == ')') {
+            t = t[n + 1..].trim()
+            changed = true
+        }
+    }
+    t
+}
+
+/// `s` with emphasis and code marks taken out, and every run of blanks one space.
+priv fn plain_words(s: str) -> str {
+    let out = ""
+    let blank = false
+    for c in s.chars() {
+        if c == '`' || c == '*' || c == '_' { continue }
+        if c == ' ' || c == '\t' || c == '\r' {
+            if !blank && !out.is_empty() { out = "$out " }
+            blank = true
+            continue
+        }
+        blank = false
+        // Other control characters say nothing in a title.
+        if c < 0x20 || c == 0x7f { continue }
+        std.text.push_char(mut out, c)
+    }
+    out.trim()
+}
+
+/// At most `NAME_CHARS` characters of `s`, cut at the last word that fits, with `…` after a cut.
+priv fn cut_at_word(s: str) -> str {
+    let chars: Vec<std.text.Char> = []
+    for c in s.chars() { chars.push(c) }
+    if chars.len() <= NAME_CHARS { return s.clone() }
+    let upto = NAME_CHARS - 1
+    let at = upto
+    while at > 0 && chars[at] != ' ' { at -= 1 }
+    // One long word: cut it where it is.
+    if at == 0 { at = upto }
+    let kept = ""
+    for i in 0u64..at { std.text.push_char(mut kept, chars[i]) }
+    "${kept.trim()}…"
+}
+
+/// A first name from `prompt`: its first line that is not a code fence, a fenced block's inside, a
+/// bare link or empty, without Markdown's marks, cut at a word. "" when it has none.
+pub fn name_from_prompt(prompt: str) -> str {
+    let fenced = false
+    for line in prompt.lines() {
+        let t = line.trim()
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fenced = !fenced
+            continue
+        }
+        if fenced || t.is_empty() || bare_link(t) { continue }
+        let name = plain_words(unmarked(t))
+        if name.is_empty() { continue }
+        return cut_at_word(name)
+    }
+    ""
+}

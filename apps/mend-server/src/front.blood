@@ -726,6 +726,20 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             json_reply(200, api.StoreBytes { bytes: z.bytes, captures: z.captures, packs: z.packs, deleting: z.deleting })
         },
         .Recover => not_found(),
+        .RenameSession => {
+            let d = match move read_body<api.RenameDraft>(req) { .Ok(d) => d, .Err(refusal) => return refusal }
+            let problem = d.problem()
+            if !problem.is_empty() { return error_reply(400, "invalid", problem) }
+            let .Some(g) = g else { return not_found() }
+            match store.rename_session(g, d.name.trim())? {
+                .Done => {
+                    Hub.changed(id)
+                    json_reply(200, api.Done { result: "renamed" })
+                },
+                .Unchanged => json_reply(200, api.Done { result: "unchanged" }),
+                .NotFound => not_found(),
+            }
+        },
         .MarkSession => {
             let draft = match move read_body<api.MarkDraft>(req) {
                 .Ok(d) => d,

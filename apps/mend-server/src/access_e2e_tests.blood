@@ -291,6 +291,7 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .GetSession => .Some(.ReadSession),
         .SendPrompt => .Some(.Steer),
         .Interrupt => .Some(.Steer),
+        .RenameSession => .Some(.RenameSession),
         .Events => .Some(.ReadSession),
         .Diff => .Some(.ReadSession),
         .StopSession => .Some(.StopSession),

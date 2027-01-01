@@ -197,6 +197,7 @@ priv fn route_contract(r: Route) -> Contract {
         .Departed => plain([ok(200, .Departed)], .None, []),
         .ShareProject => on_id([ok(200, .Done)], .Json(.ShareDraft), [f(409, "others_sessions")]),
         .RenameProject => on_id([ok(200, .Done)], .Json(.RenameDraft), [f(400, "invalid")]),
+        .RenameSession => on_id([ok(200, .Done)], .Json(.RenameDraft), [f(400, "invalid")]),
         .ProjectDeletion => on_id([ok(200, .ProjectDeletion)], .None, []),
         .DeleteProject => on_id([ok(200, .ProjectDeleted)], .Json(.DeletionDraft), [f(409, "changed"), f(409, "busy"), f(409, "unsaved")]),
         .ChangeAddress => on_id([ok(200, .AddressAnswer)], .Json(.AddressDraft), [f(400, "invalid"), f(409, "no_shared_history"), f(409, "not_readable"), f(409, "unreached"), f(409, "too_large"), f(409, "unchecked"), f(409, "moved"), f(409, "landing"), f(503, "no_logins")]),

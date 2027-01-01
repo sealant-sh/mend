@@ -248,11 +248,12 @@ test "a turn steps through its lease and a restart keeps a turn that was being s
                 let events = events_after(s.id, 0, 100)?
                 let kinds: Vec<str> = []
                 for e in events { kinds.push(e.kind.clone()) }
-                assert kinds == ["turn.queued", "turn.queued", "turn.running", "turn.text", "turn.text", "turn.settled", "turn.running", "turn.stopping", "turn.settled"]
-                let text = events.get_view(3) ?? fail sql.Error.NotFound
+                // The session had no name, so its first prompt named it.
+                assert kinds == ["session.renamed", "turn.queued", "turn.queued", "turn.running", "turn.text", "turn.text", "turn.settled", "turn.running", "turn.stopping", "turn.settled"]
+                let text = events.get_view(4) ?? fail sql.Error.NotFound
                 assert text.data.contains("a\u{fffd}b") || text.data.contains("a\\ufffdb") || text.data.contains("a�b")
                 assert open_turns()?.is_empty()
-                assert_seqs_run(s.id, 9)?
+                assert_seqs_run(s.id, 10)?
 
                 // A queued turn stopped by its person settles without being sent.
                 let third = p_queue_prompt(ada.id, s.id, "three")? ?? fail sql.Error.NotFound

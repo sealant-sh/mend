@@ -167,6 +167,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
             .LoginsRemove { agent, host } => logins_remove(mut io, at, agent, host)?,
             .Send { session, json, .. } => send(mut io, at, session, prompt, json)?,
             .Attach { session, json } => attach(mut io, at, session, json)?,
+            .Rename { session, title } => rename(mut io, at, session, title)?,
             .Stop { session, json, save, wait } => if save { stop_save(mut io, at, session, json, wait)? } else { stop(mut io, at, session, json)? },
             .Saves { session, json } => saves(mut io, at, session, json)?,
             .Export { session, workspace, json, wait } => export(mut io, at, session, workspace, json, wait)?,
@@ -459,7 +460,7 @@ priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, ag
     }
     // From here the server changes things, so a first Ctrl-C waits to hear what it did.
     io.hold = true
-    let draft = api.SessionDraft { project_id: project.id.clone(), title: title_from_prompt(prompt, api.MAX_NAME_BYTES), agent: agent.clone(), approvals }
+    let draft = api.SessionDraft { project_id: project.id.clone(), title: "", agent: agent.clone(), approvals }
     let session = call_json<api.Session>(mut io, at.with_operation()?, .Post, api.Route.CreateSession.pattern(), std.json.encode(draft), 201)?
     let short = short_ids([session.id.clone()]).get_cloned(0) ?? ""
     let who = if agent == "claude" { "Claude" } else { "Codex" }
@@ -469,6 +470,16 @@ priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, ag
 }
 
 /// `mend send`.
+/// `mend rename <session> <title>`: its owner gives it a title.
+priv fn rename(mut io: Io, at: Endpoint, wanted: str, title: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+    let (session, short) = find_session(mut io, at, wanted)?
+    let r = call(mut io, at, .Post, api.Route.RenameSession.path_for(session.id), std.json.encode(api.RenameDraft { name: title.clone() }))?
+    if r.status != 200 { fail trouble_of(r) }
+    let done = std.json.decode<api.Done>(r.body) ?? api.Done { result: "" }
+    say(if done.result == "unchanged" { "session $short is already called ${clean_text(title)}." } else { "session $short is now called ${clean_text(title)}." })
+    0
+}
+
 priv fn send(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     io.hold = true
