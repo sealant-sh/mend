@@ -11,6 +11,7 @@ import type { Key } from "#/api/generated.ts";
 import { createKey, listKeys, revokeKey } from "#/api/routes.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
+import { useFocusBack } from "#/components/focus-back.ts";
 import { ShownOnce } from "#/components/shown-once.tsx";
 import { type AccessKey, KEY_DAYS, keyLine, keyRefusal, keysInOrder, madeWords } from "#/lib/keys.ts";
 import { failureOf, read } from "#/lib/queries.ts";
@@ -57,6 +58,8 @@ function MakeKey({ org }: { readonly org: string }) {
   const [failure, setFailure] = useState<Words | null>(null);
   const [pending, setPending] = useState(false);
   const first = useRef<HTMLInputElement>(null);
+  // "Make a key" comes back when the form or the key closes: focus goes back to it.
+  const opener = useFocusBack<HTMLButtonElement>();
   const id = useId();
   // The form takes the place of the button that opened it: focus goes to its first field.
   useEffect(() => {
@@ -84,7 +87,10 @@ function MakeKey({ org }: { readonly org: string }) {
     <SettingSection title="A new key">
       <div className="grid gap-3 border-b py-3.5 max-lg:px-4">
         {made === null || (made.key ?? "") === "" ? null : (
-          <ShownOnce key={made.id} what="key" value={made.key ?? ""} said={madeWords(org, made.expires_at ?? "")} onDone={() => setMade(null)}>
+          <ShownOnce key={made.id} what="key" value={made.key ?? ""} said={madeWords(org, made.expires_at ?? "")} onDone={() => {
+              opener.back();
+              setMade(null);
+            }}>
             <p className="text-meta text-foreground-2">
               For mend on another computer: run <code className="font-mono text-foreground">mend login {window.location.origin} --key-stdin</code> there, and paste it.
             </p>
@@ -113,14 +119,22 @@ function MakeKey({ org }: { readonly org: string }) {
               <Button type="submit" className="max-lg:h-11" disabled={pending}>
                 {pending ? "Making the key…" : "Make the key"}
               </Button>
-              <Button type="button" variant="outline" className="max-lg:h-11" onClick={() => setOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                className="max-lg:h-11"
+                onClick={() => {
+                  opener.back();
+                  setOpen(false);
+                }}
+              >
                 Cancel
               </Button>
             </div>
           </form>
         ) : made === null ? (
           <div>
-            <Button className="max-lg:h-11" onClick={() => setOpen(true)}>
+            <Button ref={opener.ref} className="max-lg:h-11" onClick={() => setOpen(true)}>
               Make a key
             </Button>
           </div>

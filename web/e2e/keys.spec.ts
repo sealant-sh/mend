@@ -58,9 +58,14 @@ test("a key is made with a name, shown once, works, and stops working the moment
   expect(await asKey(server, key)).toBe(401);
 });
 
-test("a key that never expires says so", async ({ page, server, ada }) => {
+test("a key that never expires says so, and focus comes back to Make a key when the form or the key closes", async ({ page, server, ada, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await signIn(page, server, ada);
   await page.goto(`${server.url}/settings/keys`);
+  // Cancelled: the button the form took the place of has the focus again.
+  await page.getByRole("button", { name: "Make a key" }).click();
+  await page.getByRole("form", { name: "Make a key" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("button", { name: "Make a key" })).toBeFocused();
   await page.getByRole("button", { name: "Make a key" }).click();
   const form = page.getByRole("form", { name: "Make a key" });
   await form.getByLabel("Name").fill("Build server");
@@ -68,4 +73,8 @@ test("a key that never expires says so", async ({ page, server, ada }) => {
   await form.getByRole("button", { name: "Make the key" }).click();
   await expect(page.getByRole("group", { name: "A key shown once" })).toContainText("and never expires");
   await expect(page.locator('[data-slot="setting-row"]').filter({ hasText: "Build server" })).toContainText("never expires");
+  const once = page.getByRole("group", { name: "A key shown once" });
+  await once.getByRole("button", { name: "Copy key" }).click();
+  await once.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("button", { name: "Make a key" })).toBeFocused();
 });

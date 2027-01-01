@@ -79,6 +79,22 @@ test("a read again that fails keeps a link shown once on the page, and says the 
   await expect(once.locator('[data-slot="copy-field-value"]')).toHaveText(link ?? "");
 });
 
+test("focus comes back to Invite someone when the form is cancelled, and when the link shown is done with", async ({ page, server, ada, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/settings/people`);
+  const inviteButton = page.getByRole("button", { name: "Invite someone" });
+  await inviteButton.click();
+  await page.getByRole("form", { name: "Invite someone" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(inviteButton).toBeFocused();
+  await inviteButton.click();
+  await page.getByRole("form", { name: "Invite someone" }).getByRole("button", { name: "Make the link" }).click();
+  const once = page.getByRole("group", { name: "A link shown once" });
+  await once.getByRole("button", { name: "Copy link" }).click();
+  await once.getByRole("button", { name: "Done" }).click();
+  await expect(inviteButton).toBeFocused();
+});
+
 test("two people with one name are each said with their login, in the list and in the removal's question, and removal says what it does", async ({ page, server, ada, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await joins(server, ada, "Ada Lovelace", "ada2");

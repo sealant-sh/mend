@@ -12,6 +12,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { newOperation } from "#/api/client.ts";
 import type { Landing, PullRequest } from "#/api/generated.ts";
 import { answerGit, askPullRequest, land, listLandings, listPullRequests, mergePullRequest } from "#/api/routes.ts";
+import { useFocusBack } from "#/components/focus-back.ts";
 import { noStore, ReadQueue } from "#/lib/change.ts";
 import { bodyNote, draftBody, emptyWords, going, landingState, landRefusal, live, forgeName, forgeOf, mergeRefusal, movedWords, numbered, requestNoun, wayChoice, waysOf, pullable, pullRefusal, pullState, readPreview, type Refusal, shortCommit } from "#/lib/landing.ts";
 import { failureOf, read } from "#/lib/queries.ts";
@@ -178,7 +179,7 @@ function LandForm({ session, projectId, under, onAsked }: { readonly session: st
 
 function LandingItem({ landing: l, session, projectId, canAsk, noun, onAsked }: { readonly landing: Landing; readonly session: string; readonly projectId: string; readonly canAsk: boolean; readonly noun: string; readonly onAsked: () => void }) {
   const [asking, setAsking] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
+  const opener = useFocusBack<HTMLButtonElement>();
   const warn = l.state === "refused" || l.state === "failed";
   const why = l.why ?? "";
   const commit = l.commit ?? "";
@@ -208,7 +209,7 @@ function LandingItem({ landing: l, session, projectId, canAsk, noun, onAsked }: 
       ) : null}
       {canAsk && !asking ? (
         <div>
-          <Button ref={opener} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setAsking(true)}>
+          <Button ref={opener.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => setAsking(true)}>
             Open a {noun}…
           </Button>
         </div>
@@ -220,10 +221,10 @@ function LandingItem({ landing: l, session, projectId, canAsk, noun, onAsked }: 
           landing={l}
           noun={noun}
           onClose={(asked) => {
+            // Back to where the form was asked from, once it is drawn again.
+            if (!asked) opener.back();
             setAsking(false);
             if (asked) onAsked();
-            // Back to where the form was asked from, once it is there again.
-            else requestAnimationFrame(() => opener.current?.focus());
           }}
         />
       ) : null}
