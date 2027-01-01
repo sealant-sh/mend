@@ -243,6 +243,19 @@ test("a session that waits for a machine says why on its page, with the way to a
   await expect(page.getByRole("heading", { name: "No machines yet" })).toBeVisible();
 });
 
+test("a session whose machines can't be read says why it waits in the server's words, as a status", async ({ page, server, ada }) => {
+  const op = await signInAs(server, ada);
+  const project = (await op.post<{ id: string }>("/projects", { name: "checkout", repositories: ["/srv/repos/checkout"] })).body.id;
+  const sid = (await op.post<{ id: string }>("/sessions", { project_id: project, title: "Fix the cart total" })).body.id;
+  expect((await op.post(`/sessions/${sid}/prompts`, { text: "Go on" })).status).toBe(202);
+  await page.route(`${server.url}/sessions/${sid}/machines`, (r) => r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "internal", message: "the server could not answer" }) }));
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${sid}`);
+  await expect(page.getByRole("status").filter({ hasText: "No machine is connected; the prompt waits until one is." })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Where it could run" })).toHaveCount(0);
+  await expectAccessible(page);
+});
+
 test("draining a machine with turns going asks first, saying how many stop; with none, one press", async ({ page, server, ada }) => {
   const asked: unknown[] = [];
   await page.route(

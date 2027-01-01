@@ -288,7 +288,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
       <>
       <div role="tabpanel" id="panel-conversation" aria-labelledby="tab-conversation" data-scroller className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
         <div className="mx-auto grid w-full max-w-conversation gap-4 px-4 pt-6 pb-4 lg:px-6">
-          {machineWait ? <WaitsFor session={s.id} /> : null}
+          {machineWait ? <WaitsFor session={s.id} waiting={c.waiting?.words ?? ""} /> : null}
           {said === null ? null : (
             <p role="status" className="text-meta text-foreground-2">
               {said}
