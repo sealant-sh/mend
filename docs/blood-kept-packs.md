@@ -55,9 +55,12 @@ fast:**
   time on the machine, each the node's own child: the bridge and git, at the lowest CPU priority
   and the idle disk class (`nice -n 19`, `ionice -c 3`), within 30 minutes in all
   (`FORGE_FETCH_MS`), ended when it gets nothing for a minute. It is ended at once when the node
-  stops (its stop writes `image.cancel`), when the workspace's proxy goes (the workspace stopped or
-  removed), and when the server's list stops naming the pair (its owner lost access, the project
-  went); each is looked at every second (`fetch_ended`), through the listing and the fetch alike.
+  stops (its stop writes `image.cancel`), when the workspace's proxy goes (the workspace removed:
+  a session deleted, or the machine removing it), and when the server's list stops naming the pair
+  (its owner lost access, the project went, its last session here deleted). A session's stop is
+  not one of those: it makes its final save and leaves its workspace, and the workspace's proxy,
+  as they are until the workspace is removed, so a fetch in the background goes on through it.
+  Each is looked at every second (`fetch_ended`), through the listing and the fetch alike.
   What it cannot end half way is the pack of a later set (`pack-objects` of the listed ids from the
   kept repository, then `index-pack`), so it is not begun once anything says to end; a node stopped
   while one runs waits for it: seconds for most repositories, and at the 2 GiB limit about as long
