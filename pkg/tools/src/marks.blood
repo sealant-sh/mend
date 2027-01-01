@@ -1,0 +1,88 @@
+namespace tools
+
+// Text the agent wrote, as a person is shown it before saying yes: each character that would hide
+// what the text is, or where it goes, is shown as a visible mark with its code point, in place.
+// Those are the controls (C0, DEL, C1), the characters that change direction, and those that take
+// no width. Everything else is as it is.
+
+/// Whether code point `c` is one a person can't see, or that changes how what follows reads.
+pub fn hidden(c: u32) -> bool {
+    if c < 0x20 && c != 0x0A { return true }
+    if c == 0x7F || (c >= 0x80 && c <= 0x9F) { return true }
+    // Direction: embeddings and overrides, isolates, and the marks.
+    if c >= 0x202A && c <= 0x202E { return true }
+    if c >= 0x2066 && c <= 0x2069 { return true }
+    if c == 0x061C { return true }
+    // No width: spaces, joiners, marks, the word joiner and invisible operators, and the BOM.
+    if c >= 0x200B && c <= 0x200F { return true }
+    if c >= 0x2060 && c <= 0x2064 { return true }
+    if c == 0x00AD || c == 0x034F || c == 0x180E || c == 0xFEFF { return true }
+    // Tags, which carry text no one sees.
+    if c >= 0xE0000 && c <= 0xE007F { return true }
+    false
+}
+
+/// `text` with each hidden character shown as `⟨U+XXXX⟩`, and each byte that is not UTF-8 as
+/// `⟨0xXX⟩`. A newline stays one; a tab is a control, marked.
+pub fn visible(text: [u8]) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let (c, n) = decode_at(text, i)
+        if n == 0 {
+            out.push("⟨0x${hex2(text[i])}⟩")
+            i += 1
+            continue
+        }
+        if hidden(c) { out.push("⟨U+${hex4(c)}⟩") } else { out.push(std.text.from_utf8_lossy(text[i..i + n])) }
+        i += n
+    }
+    out
+}
+
+/// Whether `text` holds a character `visible` marks, or bytes that are not UTF-8.
+pub fn has_hidden(text: [u8]) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let (c, n) = decode_at(text, i)
+        if n == 0 || hidden(c) { return true }
+        i += n
+    }
+    false
+}
+
+/// The code point at `i` and its length, or length 0 where the bytes there are not UTF-8
+/// (overlong, a surrogate, past U+10FFFF, or cut off).
+priv fn decode_at(b: [u8], i: u64) -> (u32, u64) {
+    let b0 = b[i].to_u32()
+    if b0 < 0x80 { return (b0, 1) }
+    let (n, min, first) = if b0 >= 0xC2 && b0 <= 0xDF { (2u64, 0x80u32, b0 & 0x1F) } else if b0 >= 0xE0 && b0 <= 0xEF { (3u64, 0x800u32, b0 & 0x0F) } else if b0 >= 0xF0 && b0 <= 0xF4 { (4u64, 0x10000u32, b0 & 0x07) } else { return (0, 0) }
+    if i + n > b.len() { return (0, 0) }
+    let c = first
+    for k in 1u64..n {
+        let x = b[i + k].to_u32()
+        if x & 0xC0 != 0x80 { return (0, 0) }
+        c = (c << 6) | (x & 0x3F)
+    }
+    if c < min || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF) { return (0, 0) }
+    (c, n)
+}
+
+priv fn hex_digit(v: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    digits[v.to_u64()..v.to_u64() + 1].clone()
+}
+
+priv fn hex2(b: u8) -> str { "${hex_digit((b >> 4).to_u32())}${hex_digit((b & 15).to_u32())}" }
+
+/// At least four hex digits, as code points are written.
+priv fn hex4(c: u32) -> str {
+    let out = ""
+    let shift: u32 = if c > 0xFFFFF { 20 } else if c > 0xFFFF { 16 } else { 12 }
+    loop {
+        out.push(hex_digit((c >> shift) & 15))
+        if shift == 0 { break }
+        shift -= 4
+    }
+    out
+}

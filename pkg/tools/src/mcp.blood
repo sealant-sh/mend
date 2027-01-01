@@ -1,0 +1,80 @@
+namespace tools
+
+// MCP over stdio, as the agent's side speaks it to `mend-guest tools`: JSON-RPC 2.0, one message
+// on each line. A client sends `initialize`, then `notifications/initialized`, then `tools/list`
+// and `tools/call`; `ping` at any time. Only what a tools server needs is read, within bounds; a
+// line that is not one is answered with JSON-RPC's own error, never by dropping it.
+
+/// The longest line read: a call's arguments are a name, a title and a description.
+pub const LINE_MAX: u64 = 1_048_576
+
+/// The versions of MCP this server speaks, newest first. A client asking another gets the newest.
+pub const PROTOCOLS: [str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"]
+
+/// One line from the client, as read.
+@derive(Eq, Show)
+pub enum Message {
+    /// A request, with its `id` as the JSON it came as (a number or a string), to be answered.
+    Request { id: str, method: str, params: std.json.Value }
+    /// A notification: nothing is answered.
+    Notification { method: str }
+    /// A line that is not a message: answered with `code` and `why`, under `id` when it had one.
+    Bad { id: str, code: i64, why: str }
+}
+
+/// JSON-RPC's codes.
+pub const PARSE_ERROR: i64 = -32700
+pub const INVALID_REQUEST: i64 = -32600
+pub const METHOD_NOT_FOUND: i64 = -32601
+pub const INVALID_PARAMS: i64 = -32602
+
+/// Reads one line: a request, a notification, or why it is neither.
+pub fn read_line(line: [u8]) -> Message {
+    if line.len() > LINE_MAX { return .Bad { id: "null", code: INVALID_REQUEST, why: "a message is at most $LINE_MAX bytes" } }
+    let parsed = try std.json.decode_value_bytes(line, 64)
+    let .Ok(v) = parsed else { return .Bad { id: "null", code: PARSE_ERROR, why: "not JSON" } }
+    let .Object { .. } = v else { return .Bad { id: "null", code: INVALID_REQUEST, why: "a message is a JSON object" } }
+    let id: str = match try v.get("id") {
+        .Ok(x) => match x {
+            .Number { .. } | .Str { .. } => x.encode(),
+            _ => return .Bad { id: "null", code: INVALID_REQUEST, why: "an id is a number or a string" },
+        },
+        .Err(_) => "",
+    }
+    let method = match try v.get("method") {
+        .Ok(.Str { value }) => value,
+        _ => return .Bad { id: if id.is_empty() { "null" } else { id }, code: INVALID_REQUEST, why: "a message names its method" },
+    }
+    if id.is_empty() { return .Notification { method } }
+    let params = (try v.get("params")).ok() ?? std.json.Value.Null
+    .Request { id, method, params }
+}
+
+/// The line that answers request `id` with `result`, JSON already.
+pub fn result_line(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}\n" }
+
+/// The line that answers request `id` with an error.
+pub fn error_line(id: str, code: i64, why: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(why)}}}\n"
+}
+
+/// The version to speak with a client that asked for `asked`.
+pub fn protocol_for(asked: str) -> str {
+    for p in PROTOCOLS { if p == asked { return p.clone() } }
+    PROTOCOLS[0].clone()
+}
+
+/// The answer to `initialize`, the client having asked for protocol `asked`.
+pub fn initialize_result(asked: str, version: str) -> str {
+    "{\"protocolVersion\":${std.json.encode(protocol_for(asked))},\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"mend\",\"version\":${std.json.encode(version)}},\"instructions\":${std.json.encode(INSTRUCTIONS)}}"
+}
+
+/// What the agent reads of the server as a whole.
+pub const INSTRUCTIONS: str = "Mend's own tools. land pushes the workspace's work, as it is now, to the project's repository as a branch, under the session owner's Git login, once they say yes."
+
+/// A tool's result, as `tools/call` answers: words for the agent, and whether it failed. A result
+/// that is not a failure may carry `structured`, JSON already.
+pub fn call_result(text: str, is_error: bool, structured: str = "") -> str {
+    let extra = if structured.is_empty() { "" } else { ",\"structuredContent\":$structured" }
+    "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$is_error$extra}"
+}

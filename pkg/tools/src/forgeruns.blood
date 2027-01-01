@@ -1,0 +1,96 @@
+namespace tools
+
+// Which files of a change the forge runs: workflows, CI configuration and the like, which a push to
+// any branch can start with the repository's secrets. It fails safe: it starts broad, folds case,
+// and counts a path reached through a symlink as the path it reaches, and a symlink whose target is
+// one of them. It covers the forge's own files only: a repository whose checks run on each push
+// also runs the tests, scripts and package files the change touched.
+
+/// The directories any file under which the forge runs, lower-cased, each with its slash.
+pub const RUN_DIRS: [str; 7] = [".github/", ".gitlab/", ".circleci/", ".buildkite/", ".azure-pipelines/", ".woodpecker/", ".devcontainer/"]
+
+/// The files at the repository's root the forge runs, lower-cased.
+pub const RUN_FILES: [str; 8] = [".gitlab-ci.yml", ".gitlab-ci.yaml", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml", ".woodpecker.yml", "cloudbuild.yaml"]
+
+/// One path of a change, and, for a symlink, the path it points at, as the commit holds it.
+@derive(Eq, Show)
+pub struct Changed {
+    pub path: str
+    pub link: str = ""
+}
+
+/// Whether the forge runs path `p` of the repository, whatever its case.
+pub fn runs(p: str) -> bool {
+    let l = ascii_lower(p)
+    for d in RUN_DIRS { if l.starts_with(d) { return true } }
+    for f in RUN_FILES { if l == f { return true } }
+    if l.starts_with("jenkinsfile") && !l.contains("/") { return true }
+    false
+}
+
+/// The paths of `changed` the forge runs, in its order: each that `runs`, each reached through a
+/// symlinked directory of the change that resolves to one (`links` holds every symlink of the
+/// commit's tree, path and target), each symlink whose target does, and each of `included` (the
+/// local files `.gitlab-ci.yml` includes; `included_unread` when they could not be read, which
+/// makes every changed YAML file count).
+pub fn forge_runs(changed: Vec<Changed>, links: Vec<Changed>, included: Vec<str>, included_unread: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in changed {
+        let real = resolve(c.path, links)
+        let hit = runs(c.path) || runs(real) || (!c.link.is_empty() && runs(resolve(join_link(c.path, c.link), links)))
+            || (included.find { i => ascii_lower(normal(i)) == ascii_lower(real) || ascii_lower(normal(i)) == ascii_lower(c.path) }) is .Some(_)
+            || (included_unread && (ascii_lower(c.path).ends_with(".yml") || ascii_lower(c.path).ends_with(".yaml")))
+        if hit && !out.contains(c.path) { out.push(c.path.clone()) }
+    }
+    out
+}
+
+/// `p` with each of its leading directories that is a symlink of `links` replaced by its target,
+/// as far as 8 links deep (past that it is left as it is, which `runs` reads as it stands).
+pub fn resolve(p: str, links: Vec<Changed>) -> str {
+    let now = normal(p)
+    for _ in 0u64..8 {
+        let moved = false
+        for l in links {
+            let dir = normal(l.path)
+            if dir.is_empty() { continue }
+            if now == dir || now.starts_with("$dir/") {
+                let target = normal(join_link(l.path, l.link))
+                let rest: str = now[dir.len()..].clone()
+                now = if target.is_empty() { normal(rest) } else { normal("$target$rest") }
+                moved = true
+                break
+            }
+        }
+        if !moved { break }
+    }
+    now
+}
+
+/// Where symlink `at` pointing at `target` leads, relative to the repository's root.
+priv fn join_link(at: str, target: str) -> str {
+    if target.starts_with("/") { return target[1..].clone() }
+    let slash: Option<u64> = try at.rfind("/")
+    match slash { .Some(i) => "${at[0..i]}/$target", .None => target.clone() }
+}
+
+/// `p` with `.` and `..` folded and no leading or doubled slash. A `..` past the root is dropped:
+/// a path the repository cannot hold is read as the nearest it can.
+pub fn normal(p: str) -> str {
+    let parts: Vec<str> = []
+    for s in std.text.split(p, "/") {
+        if s.is_empty() || s == "." { continue }
+        if s == ".." {
+            let _ = try parts.pop() // discard: a climb past the root has nothing to take off
+            continue
+        }
+        parts.push(s.clone())
+    }
+    std.text.join(parts, "/")
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    for i in 0u64..b.len() { if b[i] >= 'A' && b[i] <= 'Z' { b[i] = b[i] + 32 } }
+    std.text.from_utf8_lossy(b.view_of())
+}

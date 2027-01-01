@@ -1,0 +1,8 @@
+Package {
+    name: "tools"
+    version: "0.1.0"
+    // The tools an agent is given (docs/blood-git-logins.md, 8): MCP's lines, the tools and their
+    // arguments, the marks that make hidden characters visible, and which files a forge runs. Pure.
+    caps: []
+    deps: []
+}
