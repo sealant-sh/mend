@@ -29,9 +29,13 @@ priv fn placeholder_of(r: Rig, sid: str, on_b: Option<NodeB>) -> str needs { std
 }
 
 /// A call of the endpoint from inside the workspace with the placeholder, as the agent would make
-/// it: the status, and the X-Echo the endpoint sent back.
+/// it: the status, and the X-Echo the endpoint sent back. When it is not a 200, what the proxy said
+/// of it too: curl keeps a CONNECT answer's body to itself, so the same is asked as plain HTTP
+/// through the proxy, whose answer's body is its reason (`nxdomain`, `upstream_unavailable`, ...).
 priv fn call_endpoint(r: Rig, f: LendForge, sid: str, ph: str, on_b: Option<NodeB>) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    let script = "curl -sS --max-time 20 -D - -o /dev/null -H 'Authorization: Bearer $ph' https://api.test:${f.https}/echo 2>&1 | tr -d '\\r' | grep -Ei '^(HTTP/|x-echo:)|curl:' | tr '\\n' ' '"
+    let call = "curl -sS --max-time 20 -D - -o /dev/null -H 'Authorization: Bearer $ph' https://api.test:${f.https}/echo 2>&1 | tr -d '\\r' | grep -Ei '^(HTTP/|x-echo:)|curl:' | tr '\\n' ' '"
+    let reason = "curl -s --max-time 10 -x \"$$HTTPS_PROXY\" http://api.test:${f.https}/ 2>&1 | head -c 200 | tr '\\n' ' '"
+    let script = "got=$$($call); printf '%s' \"$$got\"; case \"$$got\" in *' 200 '*) ;; *) printf ' | the proxy said: %s' \"$$($reason)\" ;; esac"
     let out = match on_b { .Some(b) => try in_workspace_b(r, b, sid, "agent", script), .None => try in_workspace(r, sid, "agent", script) }
     match out { .Ok(o) => o.stdout.trim(), .Err(e) => "no answer: ${std.text.show(e.kind)}" }
 }
@@ -61,6 +65,10 @@ priv fn moved_restricted(name: str) -> bool needs { linux.Sys, std.sys.Net, std.
         end_saving(s0, srv, node0, ["the endpoint or its image did not start"])
         return false
     }
+    // The stand-in's DNS answers from its names.json, read at each question, which names only
+    // forge.test: the endpoint's name goes there too, on the same address.
+    let named = try std.sys.Fs.write(std.path.join(f.dir, "names.json"), std.bytes.of_str("{\"forge.test\": [\"${f.addr}\"], \"api.test\": [\"${f.addr}\"]}"))
+    check(mut failures, named.is_ok(), "the endpoint's name is in the stand-in's DNS")
     let rk = s0.r.kit.clone()
     rk.image = image.clone()
     let r = Rig { kit: rk, db: s0.r.db.clone(), db_url: s0.r.db_url.clone(), key: s0.r.key.clone(), dir: s0.r.dir.clone() }
