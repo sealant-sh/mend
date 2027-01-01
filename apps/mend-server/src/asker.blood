@@ -153,7 +153,7 @@ pub fn bounded_ask(ask: api.PublishAsk) -> str {
 }
 
 /// Every path the change touches, both sides of each rename, as git says them.
-priv fn all_changed(g: gitrepo.Git, dir: str, base: str, commit: str) -> Result<Vec<str>, str> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+pub fn all_changed(g: gitrepo.Git, dir: str, base: str, commit: str) -> Result<Vec<str>, str> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
     let d = gitrepo.run(g, dir, ["diff", "--name-only", "--no-renames", "-z", "--no-color", "--no-ext-diff", "--end-of-options", base.clone(), commit.clone(), "--"], "", ASK_READ_MAX, [])
     if d.code == -2 { return .Err("the change touches more files than the server reads to ask about it") }
     if !d.ok() { return .Err("the server's git could not list the change's files (${d.why()})") }
@@ -164,7 +164,7 @@ priv fn all_changed(g: gitrepo.Git, dir: str, base: str, commit: str) -> Result<
 
 /// The symlinks of `commit`'s tree and where each points, or `None` when that cannot be told
 /// whole: git failed, there are more than `ASK_LINKS_MAX`, or a link's target was not read.
-priv fn commit_links(g: gitrepo.Git, dir: str, commit: str) -> Option<Vec<tools.Changed>> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+pub fn commit_links(g: gitrepo.Git, dir: str, commit: str) -> Option<Vec<tools.Changed>> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
     let t = gitrepo.run(g, dir, ["ls-tree", "-r", "-z", "--full-tree", "--end-of-options", commit.clone()], "", ASK_READ_MAX, [])
     if !t.ok() { return .None }
     let ids: Vec<str> = []
@@ -230,14 +230,11 @@ pub struct Pushed {
     pub objects: u64
 }
 
-priv fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Result<Pushed, str> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Result<Pushed, str> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
     // `--not base` only for a base that is a commit: a session that started from nothing sends all.
     let is_commit = gitrepo.run(g, dir, ["cat-file", "-e", "--end-of-options", "$base^{commit}"], "", 4_096, []).ok()
     let args: Vec<str> = ["rev-list", "--objects", "--end-of-options", commit.clone()]
-    if is_commit {
-        args.push("--not")
-        args.push(base.clone())
-    }
+    if is_commit { args.push("^$base") }
     let l = gitrepo.run(g, dir, args.view_of(), "", ASK_READ_MAX, [])
     if l.code == -2 { return .Err("the push holds more objects than the server reads to search it") }
     if !l.ok() { return .Err("the server's git could not list what the push sends (${l.why()})") }
