@@ -96,16 +96,23 @@ memory:
   `terminal.closed` (0 s, 0 bytes, "never connected"), so the audit shows no terminal that never
   ends.
 - The owner may be removed, or the key revoked, between the `POST` and the 101, and the reactor
-  cannot ask the database. So the terminal's own thread decides again before it relays the first
-  byte, and every second after that (below).
+  cannot ask the database. So access is decided again before the first byte, and every second
+  after that (below). This happens in one pass for all terminals, on a worker that is never the
+  thread moving the bytes: the feeder, beside its recheck of the event streams
+  (`recheck_streams`, one read for each credential and each session). It hands each answer back.
+  A slow database never holds up anyone's typing. While the database can't be asked, terminals do
+  what event streams do: an open one goes on, and a new one sends no byte until its first check
+  has answered.
 - The ticket travels in `Sec-WebSocket-Protocol`. No access log, span, error report or refusal
   holds that header, and it is never echoed back. The server's secrets test checks this with a
   marker, and `blood-secrets.md` gives the ticket a row.
 - `attach` is checked in the `POST`: it must be a terminal of this session in the workspace's
   incarnation (below), and the ticket is bound to it.
-- The server keeps tickets in memory, so a server that starts again has none. The console and
-  `mend shell` take a 403 `ticket` as that, ask for a new one once, and say so only if that also
-  fails.
+- The server keeps tickets in memory, so a server that starts again has none. `mend shell` reads
+  the 403 `ticket`, asks for a new ticket once, and says so only if that fails too. The console
+  can't read a refused handshake, so its rule is about the socket: one that closes before it
+  opened gets one new ticket (with `attach` when it had an id). If that one fails too, the
+  console shows the words of the second `POST`'s answer.
 
 The pinned `http` has the handshake and the frames but no socket: a probe built with the pinned
 toolchain gave `http.websocket_accept_key("dGhlIHNhbXBsZSBub25jZQ==")` as RFC 6455's
