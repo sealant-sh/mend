@@ -64,10 +64,12 @@ test "cli rows N: each command that needs a turn, run as built" {
                 let api_diff = call(s.port, "GET", "/sessions/${s.sid}/diff$query", s.r.key, "")?
                 check(mut failures, dok && dout.trim() == api_diff.body.trim(), "62: mend diff$flag is the API's diff: ${dout.len()} bytes against ${api_diff.body.len()}, $derr")
             }
-            // 38: the project's store, with saves in it.
-            let (pok, pout, perr) = at_run(at, "project store repo", "")?
+            // 38: the project's store, with saves in it, by the project's own name.
+            let projects = call(s.port, "GET", "/projects", s.r.key, "")?
+            let pname = first_project_name(projects.body)
+            let (pok, pout, perr) = at_run(at, "project store '$pname'", "")?
             check(mut failures, pok, "38: mend project store: $pout$perr")
-            let (pjok, pjout, pjerr) = at_run(at, "project store repo --json", "")?
+            let (pjok, pjout, pjerr) = at_run(at, "project store '$pname' --json", "")?
             check(mut failures, pjok && !json_values(pjout).is_empty(), "38: mend project store --json is JSON: $pjout$pjerr")
             // 55: saves, as JSON.
             let (sjok, sjout, sjerr) = at_run(at, "saves ${s.sid} --json", "")?
@@ -84,13 +86,14 @@ test "cli rows N: each command that needs a turn, run as built" {
             check(mut failures, kok, "42: mend connect claude takes a setup token: $kerr")
             let (clok, clout, clerr) = at_run(at, "claude 'hello claude'", "")?
             check(mut failures, clok && !clout.is_empty(), "47: mend claude completes a turn: $clout$clerr")
+            let first_claude = newest_session_of(call(s.port, "GET", "/summaries", s.r.key, "")?.body, "claude", "")
             // 49: a question the agent waits on, answered with mend answer.
             let bg = rig_path(s.r, "claude-ask")
             let _ = sh_run("($at claude --json ask >'$bg.out' 2>'$bg.err' </dev/null; echo $$? >'$bg.code') >/dev/null 2>&1 &")?
             let asked = wait_for_ms(120_000, { => (std.sys.Fs.read_text("$bg.out") ?? "").contains("turn.request") })
             check(mut failures, asked, "49: the Claude session asks its question: ${std.sys.Fs.read_text("$bg.out") ?? ""}${std.sys.Fs.read_text("$bg.err") ?? ""}")
             let sessions = call(s.port, "GET", "/summaries", s.r.key, "")?
-            let claude_sid = newest_session_of(sessions.body, "claude")
+            let claude_sid = newest_session_of(sessions.body, "claude", first_claude)
             let (ansok, ansout, anserr) = at_run(at, "answer $claude_sid blue", "")?
             check(mut failures, ansok, "49: mend answer takes the answer: $ansout$anserr")
             let done = wait_for_ms(120_000, { => !(std.sys.Fs.read_text("$bg.code") ?? "").is_empty() })
@@ -125,8 +128,16 @@ priv fn wait_for_ms(ms: u64, ready: () -> bool) -> bool needs { std.sys.Clock } 
     }
 }
 
-/// The id of the newest session in a `/summaries` body whose agent is `agent`, or "".
-priv fn newest_session_of(body: str, agent: str) -> str {
+/// The name of the first project in a `/projects` body, or "".
+priv fn first_project_name(body: str) -> str {
+    let v = (try std.json.decode_value_bytes(std.bytes.of_str(body).view_of(), 64)).ok() ?? return ""
+    let list = (try v.get("projects")).ok() ?? v
+    let first = (try list.at(0)).ok() ?? return ""
+    ((try first.get("name")).ok() ?? std.json.Value.Null).as_str() ?? ""
+}
+
+/// The id of a session in a `/summaries` body whose agent is `agent`, other than `but`, or "".
+priv fn newest_session_of(body: str, agent: str, but: str) -> str {
     let found = ""
     let v = (try std.json.decode_value_bytes(std.bytes.of_str(body).view_of(), 64)).ok() ?? return ""
     let list = (try v.get("sessions")).ok() ?? v
@@ -134,7 +145,8 @@ priv fn newest_session_of(body: str, agent: str) -> str {
     while i < list.len() {
         let item = (try list.at(i)).ok() ?? return found
         let a = ((try item.get("agent")).ok() ?? std.json.Value.Null).as_str() ?? ""
-        if a == agent { found = ((try item.get("id")).ok() ?? std.json.Value.Null).as_str() ?? found }
+        let id = ((try item.get("id")).ok() ?? std.json.Value.Null).as_str() ?? ""
+        if a == agent && id != but && !id.is_empty() { found = id }
         i += 1
     }
     found
