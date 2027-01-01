@@ -181,7 +181,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
             .EnvSecretReady { project, name, moves, rule } => env_set_secret(mut io, at, project, name, secret, moves, rule)?,
             .EnvRemove { project, name } => env_remove(mut io, at, project, name)?,
             .EnvLoad { project, file, secrets, all_secret, yes, skip, rename, skip_unread, moves, variables } => env_load(mut io, at, project, file, LoadChoices { secrets: secrets.clone(), all_secret, skip: skip.clone(), rename: rename.clone(), skip_unread, moves: moves.clone(), variables: variables.clone() }, yes)?,
-            .Diff { session, turn } => diff(mut io, at, session, turn)?,
+            .Diff { session, turn, checkpoint } => diff(mut io, at, session, turn, checkpoint)?,
             .Checkpoints { session, json } => checkpoints(mut io, at, session, json)?,
             .Land { session, name, json, wait, pr, base, title, body } => {
                 let landed = land(mut io, at, session, name, json, wait || pr)?
@@ -637,9 +637,9 @@ priv fn saves(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { s
 }
 
 /// `mend diff`.
-priv fn diff(mut io: Io, at: Endpoint, wanted: str, turn: str) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn diff(mut io: Io, at: Endpoint, wanted: str, turn: str, checkpoint: str = "") -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
-    let path = if turn.is_empty() { api.Route.Diff.path_for(session.id) } else { "${api.Route.Diff.path_for(session.id)}?turn=$turn" }
+    let path = if !checkpoint.is_empty() { "${api.Route.Diff.path_for(session.id)}?checkpoint=$checkpoint" } else if turn.is_empty() { api.Route.Diff.path_for(session.id) } else { "${api.Route.Diff.path_for(session.id)}?turn=$turn" }
     let (status, bytes) = call_raw(mut io, at, .Get, path, "")?
     // A turn that just ended has its checkpoint on the way: it is waited for, not refused.
     let deadline = now_ms() + DIFF_WAIT_MS
@@ -657,8 +657,8 @@ priv fn diff(mut io: Io, at: Endpoint, wanted: str, turn: str) -> u8 needs { std
     if status == 200 {
         // As git writes it, so `mend diff | git apply` works.
         std.sys.Stdio.write_out(bytes.view_of()) ?? ()
-        if bytes.is_empty() { say(if turn.is_empty() { "session $short has changed nothing since the commit it started from." } else { "turn $turn of session $short changed nothing." }) }
-        if turn.is_empty() {
+        if bytes.is_empty() { say(if !checkpoint.is_empty() { "checkpoint $checkpoint of session $short changes nothing since the commit it started from." } else if turn.is_empty() { "session $short has changed nothing since the commit it started from." } else { "turn $turn of session $short changed nothing." }) }
+        if turn.is_empty() && checkpoint.is_empty() {
             // Whose and when: the newest checkpoint made, and one that is not yet.
             let list = (try call_json<api.CheckpointList>(mut io, at, .Get, api.Route.Checkpoints.path_for(session.id), "", 200)).ok()
             if list is .Some(l) && l.checkpoints.len() > 0 {
@@ -1644,6 +1644,17 @@ priv fn answer(mut io: Io, at: Endpoint, wanted: str, request: str, decision: st
     }
     let r = open[0].clone()
     let pairs: Vec<api.AnswerPair> = []
+    // A publish is shown whole, and asked on its own: yes or no.
+    if r.kind == "publish" {
+        if decision.is_empty() {
+            if r.publish is .Some(a) { out_text(publish_text(a, short)) } else { say("the agent asks to publish: ${clean_text(r.title)}. Answer it with --accept or --decline.") }
+            fail done(2)
+        }
+        if decision != "accept" && decision != "decline" {
+            say("each publish is asked on its own: answer it with --accept or --decline.")
+            fail done(2)
+        }
+    }
     if decision.is_empty() {
         if r.ask != "question" {
             say("the agent asks whether it may ${clean_text(r.title)}: answer it with --accept, --accept-session, --decline or --cancel.")
