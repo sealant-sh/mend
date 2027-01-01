@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { appendEvent, askedFor, invite, type Session, signInAs } from "./api.ts";
+import { appendEvent, askedFor, invite, personId, type Session, signInAs } from "./api.ts";
 import { sessionWithChange } from "./changes.ts";
 import { githubSession, openPull, pushed } from "./landings.ts";
 import { BUILD_A } from "./builds.ts";
@@ -880,6 +880,52 @@ const STATES: ReadonlyArray<State> = [
       await signIn(page, server, ada);
       await page.goto(`${server.url}/settings/activity`);
       await expect(page.getByRole("list", { name: "Activity" })).toContainText("made the access key");
+    },
+  },
+  {
+    name: "settings-server",
+    says: "The operator's organizations and accounts: one just made with its first owner's link, a limit, a disabled account",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      const made = await op.post<{ id: string }>("/operator/organizations", { name: "Acme", days: 7 });
+      expect(made.status).toBe(201);
+      expect((await op.post(`/operator/organizations/${made.body.id}/limit`, { max_open_sessions: 10 })).status).toBe(200);
+      const link = await invite(op);
+      expect((await fetch(`${server.url}/invitations/accept`, { method: "POST", headers: { "Content-Type": "application/json", Origin: server.url }, body: JSON.stringify({ token: link.token, name: "Bea Example", login: "bea", password: madeUpPassword() }) })).status).toBe(201);
+      const people = await op.get<{ people: ReadonlyArray<{ id: string; login?: string }> }>("/operator/people");
+      const bea = people.body.people.find((p) => p.login === "bea")?.id ?? "";
+      expect((await op.post(`/operator/people/${bea}/disable`, {})).status).toBe(200);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/server`);
+      await page.getByRole("button", { name: "Make an organization" }).click();
+      await page.getByLabel("Name").fill("Globex");
+      await page.getByRole("button", { name: "Make it, with its first owner's invitation" }).click();
+      await expect(page.getByRole("group", { name: "A link shown once" })).toBeVisible();
+    },
+  },
+  {
+    name: "settings-server-accounts",
+    says: "The operator's accounts, a long list: long names and logins, several organizations, the operator, disabled ones",
+    reach: async ({ page, server, ada }) => {
+      // A server of many accounts, as the server answers; the rig makes a few.
+      const first = ["Ada", "Bea", "Cy", "Dana", "Emeka", "Farah", "Gwen", "Hiro", "Ines", "Jonas", "Kalani", "Lucía", "Mateo", "Nadia", "Oluwaseun", "Priya", "Quentin", "Rosa", "Søren", "Tanvi", "Umar", "Valentina", "Wei", "Ximena", "Yusuf", "Zofia", "Anneliese-Marguerite", "Bartholomew"];
+      const last = ["Lovelace", "Example", "Okafor", "Nakamura", "Fernández-Castillo", "Ólafsdóttir", "Van der Berg", "Kowalczyk-Wiśniewska", "Haddad", "Brennan"];
+      const me = await personId(await signInAs(server, ada), "ada");
+      const people = first.map((f, i) => ({
+        id: i === 0 ? me : `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+        name: i === 0 ? "Ada Lovelace" : `${f} ${last[i % last.length]}`,
+        login: i === 0 ? "ada" : `${f.toLowerCase().normalize("NFD").replace(/ø/g, "o").replace(/[^a-z-]/g, "")}${i % 3 === 0 ? ".contractor-2027" : ""}`,
+        organizations: i % 5 === 0 ? 3 : i % 7 === 0 ? 0 : 1,
+        operator: i === 0,
+        disabled: i % 9 === 4,
+      }));
+      await page.route(
+        (url) => url.pathname === "/operator/people",
+        (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ people }) }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/server`);
+      await expect(page.getByRole("region", { name: "Accounts" })).toContainText("Bartholomew");
     },
   },
   {

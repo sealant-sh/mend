@@ -1,0 +1,35 @@
+- main:
+  - link "Back to Settings":
+    - /url: /settings
+  - paragraph: Organizations and accounts
+  - paragraph: Server
+  - heading "Organizations and accounts" [level=1]
+  - paragraph: Only this server's operator
+  - paragraph: This server's organizations and accounts. You make an organization with its first owner's invitation, and can give any account a reset link; what an organization holds stays its own.
+  - region "Organizations":
+    - heading "Organizations" [level=2]
+    - paragraph: Each has its own people, projects and machines.
+    - group "A link shown once":
+      - paragraph: "This link makes whoever you give it to the first owner of Globex, for 7 days. It's shown once: copy it now."
+      - paragraph: http://HOST/join#TOKEN
+      - button "Copy link"
+      - button "Done"
+    - paragraph: Ada Lovelace
+    - text: 2 members, 1 owner · 0 sessions open, no limit · made DAY
+    - button "Invite an owner of Ada Lovelace": Invite an owner
+    - button "Limit of Ada Lovelace…": Limit…
+    - paragraph: Acme
+    - text: 0 members, 0 owners · 0 sessions open, of at most 10 · made DAY
+    - button "Invite an owner of Acme": Invite an owner
+    - button "Limit of Acme…": Limit…
+    - paragraph: Globex
+    - text: 0 members, 0 owners · 0 sessions open, no limit · made DAY
+    - button "Invite an owner of Globex": Invite an owner
+    - button "Limit of Globex…": Limit…
+  - region "Accounts":
+    - heading "Accounts" [level=2]
+    - paragraph: Everyone with an account on this server, in any organization or none.
+    - paragraph: Ada Lovelace (ada), you
+    - text: In 1 organization · this server's operator
+    - paragraph: Bea Example (bea)
+    - text: In 1 organization · disabled

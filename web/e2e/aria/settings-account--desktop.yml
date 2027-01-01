@@ -21,6 +21,11 @@
   - listitem:
     - link "Activity":
       - /url: /settings/activity
+- text: Server
+- list:
+  - listitem:
+    - link "Organizations and accounts":
+      - /url: /settings/server
 - button "Ada Lovelace ada , account menu"
 - main:
   - navigation "Breadcrumb":

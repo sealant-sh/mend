@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, Org, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, Org, OrgDraft, OrgMade, Project, ProjectDraft, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -149,3 +149,24 @@ export const revokeKey = (id: string): Promise<Result<Done>> => request("RevokeK
 
 /** `GET /org/audit?before=`: the organization's log, for its owners, newest first, 200 at a time before row `before` (0: from the newest). */
 export const readAudit = (before: number): Promise<Result<AuditPage>> => request("Audit", { query: { before: String(before) } });
+
+/** `GET /operator/organizations`: every organization on the server, with its counts, for its operator. */
+export const operatorOrgs = (): Promise<Result<OperatorOrgList>> => request("OperatorOrgs");
+
+/** `POST /operator/organizations`: an organization, and its first owner's invitation, shown once. */
+export const operatorCreateOrg = (draft: OrgDraft): Promise<Result<OrgMade>> => request("OperatorCreateOrg", { body: draft });
+
+/** `POST /operator/organizations/{id}/limit`: how many sessions it may have open at once; -1 for no limit. */
+export const operatorLimit = (id: string, draft: LimitDraft): Promise<Result<Done>> => request("OperatorLimit", { id, body: draft });
+
+/** `POST /operator/organizations/{id}/invite`: an invitation to join it as an owner, shown once. */
+export const operatorInviteOwner = (id: string): Promise<Result<Link>> => request("OperatorInviteOwner", { id });
+
+/** `GET /operator/people`: every account on the server. */
+export const operatorPeople = (): Promise<Result<OperatorPeople>> => request("OperatorPeople");
+
+/** `POST /operator/people/{id}/reset`: a reset link for any account, recorded in each of its organizations' logs. */
+export const operatorReset = (id: string): Promise<Result<Link>> => request("OperatorReset", { id });
+
+/** `POST /operator/people/{id}/disable`: the account opens nothing; its streams end and its sessions are saved and stopped. */
+export const operatorDisable = (id: string): Promise<Result<Done>> => request("OperatorDisable", { id });

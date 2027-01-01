@@ -6,7 +6,7 @@ import { useState } from "react";
 import { ArrowLeftIcon, ChevronRight, LogOutIcon } from "lucide-react";
 
 import { meQuery } from "#/lib/session.ts";
-import { GROUP_NAMES, SETTINGS_PAGES, type SettingsGroup } from "#/lib/settings-pages.ts";
+import { GROUP_NAMES, groupsFor, SETTINGS_PAGES } from "#/lib/settings-pages.ts";
 import type { Me } from "#/api/generated.ts";
 import type { Words } from "#/lib/words.ts";
 
@@ -18,7 +18,7 @@ import { initialsOf, OrganizationMenu, showsOrganizations, useSignOut } from "..
  */
 export function SettingsNav() {
   const pathname = useLocation({ select: (l) => l.pathname });
-  const groups: ReadonlyArray<SettingsGroup> = ["account", "organization"];
+  const groups = groupsFor(useSuspenseQuery(meQuery()).data);
   return (
     <>
       <SidebarHeader className="p-0">
@@ -56,8 +56,8 @@ export function SettingsNav() {
  * which a desk has in its sidebar, then each group and its pages.
  */
 export function SettingsList() {
-  const groups: ReadonlyArray<SettingsGroup> = ["account", "organization"];
   const me = useSuspenseQuery(meQuery()).data;
+  const groups = groupsFor(me);
   const [failure, setFailure] = useState<Words | null>(null);
   return (
     <div className="lg:hidden">
