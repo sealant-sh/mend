@@ -454,15 +454,16 @@ pub fn kept_sweep(root: str, now_ms: u64, grace_ms: u64 = KEPT_GRACE_MS, margin:
     n
 }
 
-/// Removes what says a pair is too big (`<key>.big`, forge_fetch.blood): every one with `all`,
-/// else each a day old. Returns how many it removed.
+/// Removes what says a pair is too big or too slow (`<key>.big`, `<key>.slow`,
+/// forge_fetch.blood): every one with `all`, else each a day old. Returns how many it removed.
 pub fn kept_clear_big(root: str, now_ms: u64, all: bool, grace_ms: u64 = KEPT_GRACE_MS) -> u64 needs { std.sys.Fs } {
     let n: u64 = 0
     for p in std.sys.Fs.list(keep_root(root)) ?? [] {
         if p.name.len() != 36 { continue }
         let parent = std.path.join(keep_root(root), p.name)
         for e in std.sys.Fs.list(parent) ?? [] {
-            if !e.name.ends_with(".big") || !kept_key_ok(e.name[0..e.name.len() - 4]) { continue }
+            let marked = (e.name.ends_with(".big") && kept_key_ok(e.name[0..e.name.len() - 4])) || (e.name.ends_with(".slow") && e.name.len() > 5 && kept_key_ok(e.name[0..e.name.len() - 5]))
+            if !marked { continue }
             let path = std.path.join(parent, e.name)
             let old = match kept_big_of(std.sys.Fs.read_text(path) ?? "") {
                 .Some(b) => now_ms >= b.at_ms + grace_ms,

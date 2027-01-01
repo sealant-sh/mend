@@ -193,3 +193,10 @@ pub fn kept_big_of(text: str) -> Option<KeptBig> {
 pub fn kept_big_holds(b: KeptBig, now_ms: u64, limit: u64, grace_ms: u64 = KEPT_GRACE_MS) -> bool {
     now_ms < b.at_ms + grace_ms && limit <= b.bytes
 }
+
+/// Whether git's words for a fetch say it ran out of time: its own limit
+/// (`http.lowSpeedTime`) or the node's (`forge_git_in`). Pure.
+pub fn forge_too_slow(said: str) -> bool {
+    let s = said.lower()
+    s.contains("did not end within") || s.contains("operation too slow") || s.contains("curl 28") || s.contains("timed out")
+}

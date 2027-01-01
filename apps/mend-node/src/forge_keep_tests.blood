@@ -85,6 +85,10 @@ test "only a ref that moved is fetched again, and a pair too big waits a day or 
     assert forge_ref_moved("error: Server does not allow request for unadvertised object $C1")
     assert !forge_ref_moved("error: RPC failed; curl 28 Operation too slow. Less than 1024 bytes/sec transferred the last 30 seconds")
     assert !forge_ref_moved("fatal: unable to access 'https://git.test/a/': Received HTTP code 403 from proxy after CONNECT")
+    // Out of time, by git's limit or the node's: remembered for a day.
+    assert forge_too_slow("error: RPC failed; curl 28 Operation too slow. Less than 1024 bytes/sec transferred the last 30 seconds")
+    assert forge_too_slow("git did not end within 300 s: ")
+    assert !forge_too_slow("fatal: remote error: upload-pack: not our ref $C1")
     let b = KeptBig { bytes: 2_000, at_ms: 10_000 }
     assert kept_big_of(kept_big_text(b)) == .Some(b.clone())
     assert kept_big_of("") == .None && kept_big_of("x 1") == .None
@@ -132,5 +136,24 @@ test "a first fetch into an empty kept repository keeps one pack, holding exactl
         // A repository holding more than that one pack is packed again: a loose object beside it.
         fresh_sh("printf 'x\\n' | git -C '$bare' hash-object -w --stdin >/dev/null")?
         assert forge_one_pack(bare).is_empty()
+    }
+}
+
+test "git's words are read while it runs and kept within their bound, so a refusal of thousands of objects is said, not waited out" {
+    provide { std.sys.Host } {
+        // A git that says 2 MB on its standard error and fails: more than a pipe holds.
+        let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=/nonexistent"]
+        let flood = "!f() { i=0; while [ $$i -lt 40000 ]; do echo \"error: object $$i: badTimezone: invalid author/committer line\"; i=$$((i + 1)); done >&2; echo 'fatal: fsck error in packed object' >&2; exit 128; }; f"
+        let t0 = std.sys.Clock.now()
+        let got = forge_git_in(["-c", "alias.flood=$flood", "flood"], env, "", std.Redacted.new("tok"), 20_000)
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+        assert got is .Err(_)
+        let why = match got { .Err(w) => w, .Ok(_) => "" }
+        // Said as git said it, long before the time is up, and read as the refusal it is.
+        assert ms < 15_000
+        assert !why.contains("did not end")
+        assert forge_fsck_refused(why)
+        // Its head and its tail, within the bound.
+        assert why.contains("error: object 0:") && why.contains("[...]") && why.len() < FORGE_SAID_MAX + 1_024
     }
 }

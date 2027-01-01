@@ -46,6 +46,7 @@ pub fn words() -> Vec<str> {
         "kept.refused",
         "kept.replaced",
         "kept.room",
+        "kept.slow",
         "kept.too_big",
         "kept.unbridged",
         "kept.unfetched",
