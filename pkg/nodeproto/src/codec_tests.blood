@@ -146,7 +146,7 @@ test "ids, sizes and positions are checked" {
     // Every repository of a project of several, each under a name of the store's shape, once, the
     // first the one `repo` names; never a list of one, which `repo` says already.
     let two: Vec<RunRepo> = [RunRepo { name: "api", url: "/r" }, RunRepo { name: "web", url: "/w" }]
-    assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, repos: two.clone() }.problem().is_none()
+    assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, repos: two }.problem().is_none()
     let bads: Vec<Vec<RunRepo>> = [
         [RunRepo { name: "api", url: "/r" }],
         [RunRepo { name: "api", url: "/r" }, RunRepo { name: "api", url: "/w" }],

@@ -121,8 +121,8 @@ priv fn tm_signed(person: str, act: access.Action, subject: str) -> access.Grant
 @tag("access")
 test "a terminal a machine still holds goes on only where its session runs, in that incarnation, and while whoever opened it owns the session" {
     provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
-        let .Some(url) = store.test_database_url("terminal adopt") else {
-            assert store.database_unset()
+        let .Some(url) = server_database_url("terminal adopt") else {
+            assert server_database_unset()
             return
         }
         let base = store.pg_config(url)?
