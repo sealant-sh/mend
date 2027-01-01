@@ -29,21 +29,62 @@ pub fn running_turn(session: str) -> str needs { sql.Db } fails { sql.Error } {
     sql"SELECT id::text FROM turns WHERE session_id = $session::uuid AND phase IN ('sending', 'running') ORDER BY ordinal DESC LIMIT 1".scalar_opt<str>()? ?? ""
 }
 
+/// What an agent's call of a tool can come to, as its audit row says it: only these words are
+/// written, never what the agent or a forge wrote.
+pub const TOOL_OUTCOMES: [str; 12] = ["refused", "there", "declined", "no_answer", "turn_over", "gone", "pushed", "nothing", "opened", "pushed_no_pull", "failed", "more"]
+
+/// How many calls of one turn are audited each with a row of its own; past them, one row of the
+/// turn (outcome `more`) counts the rest, so an agent stuck calling writes a bounded number.
+pub const TOOL_AUDIT_PER_TURN: i64 = 20
+
 /// Call `op` of session `session` to `tool`, in turn `turn` ("" for none), answered at once with
 /// `result` (refused before anything was done): whether this is the first of it. One taken before
-/// is left as it is, and its answer stands.
-pub fn tool_call_done(session: str, op: str, tool: str, turn: str, result: str) -> bool needs { sql.Db } fails { sql.Error } {
+/// is left as it is, and its answer stands. Audited as `outcome`, once.
+pub fn tool_call_done(session: str, op: str, tool: str, turn: str, result: str, outcome: str = "refused") -> bool needs { sql.Db } fails { sql.Error } {
     let t: Option<str> = if turn.is_empty() { .None } else { .Some(turn.clone()) }
     let r = without_nul(result)
-    let made = sql"INSERT INTO tool_calls (session_id, op, tool, turn_id, state, result, done_at) VALUES ($session::uuid, $op, $tool, $t::uuid, 'done', $r, now()) ON CONFLICT DO NOTHING RETURNING op".scalar_opt<str>()?
-    made.is_some()
+    sql.tx({ mut tx =>
+        let made = tx.scalar_opt<str>(sql"INSERT INTO tool_calls (session_id, op, tool, turn_id, state, result, done_at) VALUES ($session::uuid, $op, $tool, $t::uuid, 'done', $r, now()) ON CONFLICT DO NOTHING RETURNING op")?
+        if made.is_some() { audit_tool_call(tx, session, tool, turn, outcome, "", "")? }
+        made.is_some()
+    })?
 }
 
-/// Call `op` is answered with `result`, once: whether this answered it.
-pub fn finish_tool_call(session: str, op: str, result: str) -> bool needs { sql.Db } fails { sql.Error } {
+/// Call `op` is answered with `result`, once: whether this answered it. Audited as `outcome`, with
+/// the landing and pull request it made, once.
+pub fn finish_tool_call(session: str, op: str, result: str, outcome: str = "", pull: str = "") -> bool needs { sql.Db } fails { sql.Error } {
     let r = if result.len() > 65_536 { "{\"content\":[{\"type\":\"text\",\"text\":\"Mend's answer was too long to give\"}],\"isError\":true}" } else { without_nul(result) }
-    let moved = sql"UPDATE tool_calls SET state = 'done', result = $r, done_at = now() WHERE session_id = $session::uuid AND op = $op AND state = 'working' RETURNING op".scalar_opt<str>()?
-    moved.is_some()
+    sql.tx({ mut tx =>
+        let .Some(done) = tx.query_opt<DoneCall>(sql"UPDATE tool_calls SET state = 'done', result = $r, done_at = now() WHERE session_id = $session::uuid AND op = $op AND state = 'working' RETURNING tool, coalesce(turn_id::text, '') AS turn, coalesce(landing_id::text, '') AS landing")? else { return false }
+        if !outcome.is_empty() { audit_tool_call(tx, session, done.tool, done.turn, outcome, done.landing, pull)? }
+        true
+    })?
+}
+
+@derive(sql.Row)
+priv struct DoneCall { tool: str, turn: str, landing: str }
+
+@derive(sql.Row)
+priv struct CallOwner { owner: str, org: str }
+
+/// The audit row of a call of `tool` in `turn` that came to `outcome`, in `tx`: one of its own
+/// while the turn has fewer than `TOOL_AUDIT_PER_TURN`, and past them the count on the turn's
+/// `more` row. Only words of `TOOL_OUTCOMES`, and ids.
+priv fn audit_tool_call(tx: sql.Tx, session: str, tool: str, turn: str, outcome: str, landing: str, pull: str) needs { sql.Db } fails { sql.Error } {
+    let .Some(who) = tx.query_opt<CallOwner>(sql"SELECT s.owner_id::text AS owner, coalesce(p.organization_id::text, '') AS org FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $session::uuid")? else { return }
+    let known = TOOL_OUTCOMES.any { o => o == outcome }
+    let word = if known { outcome.clone() } else { "failed" }
+    let kind = if tool == "land" || tool == "pull_request" { tool.clone() } else { "other" }
+    let code = api.AuditAction.AgentToolCalled.code()
+    let so_far = if turn.is_empty() { 0i64 } else { tx.scalar<i64>(sql"SELECT count(*)::bigint FROM audit_events WHERE action = $code AND subject = $session AND detail->>'turn' = $turn")? }
+    if turn.is_empty() || so_far < TOOL_AUDIT_PER_TURN {
+        audit(tx, who.org, who.owner, api.AuditAction.AgentToolCalled, session, sql"jsonb_build_object('tool', $kind::text, 'outcome', $word::text, 'turn', $turn::text, 'landing', $landing::text, 'pull_request', $pull::text)")?
+        return
+    }
+    let counted = tx.scalar_opt<str>(sql"UPDATE audit_events SET detail = jsonb_set(detail, '{count}', to_jsonb(coalesce((detail->>'count')::bigint, 0) + 1)) WHERE action = $code AND subject = $session AND detail->>'turn' = $turn AND detail->>'outcome' = 'more' RETURNING id::text")?
+    if counted.is_none() {
+        audit(tx, who.org, who.owner, api.AuditAction.AgentToolCalled, session, sql"jsonb_build_object('tool', 'any', 'outcome', 'more', 'turn', $turn::text, 'count', 1)")?
+    }
 }
 
 /// The node session `session` is placed on now, "" when none.

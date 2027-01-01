@@ -9,6 +9,10 @@ namespace mend.server
 // one there. Its title and body are the agent's own commits' words (`pull_words_for`), which a
 // person sees before asking (`PullRequestPreview`).
 
+/// Why a pull request an agent's call asked for was not made: what its person was shown changed.
+pub const PULL_LOGIN_CHANGED: str = "the Git login changed since this was asked, so no pull request was opened: the branch is pushed; the agent can call pull_request again, and its person is asked again"
+pub const PULL_REPOSITORY_CHANGED: str = "the project's repository changed since this was asked, so no pull request was opened; the agent can call pull_request again, and its person is asked again"
+
 /// How often an open pull request is read again from its forge, at most, when someone looks.
 pub const PULL_READ_SECS: i64 = 60
 
@@ -292,6 +296,19 @@ pub fn push_pull(logins: Option<LoginKey>, p: store.PullRow) -> bool needs { std
     }
     let d = push_decision(p.by_id, p.session_id, p.repository)?
     let usable = d.plan == .Push && d.url.is_some() && d.login.is_some()
+    // One an agent's call asked for opens only as the person was shown: under the same Git
+    // login, on the same repository. What changed is said, and none is made.
+    if p.state == "asked" && !p.landing_id.is_empty() {
+        if store.publish_request_of(p.landing_id)? is .Some(q) && (try std.json.decode<api.PublishAsk>(q.data)).ok() is .Some(a) {
+            let now = match d.login { .Some(gl) => gl.account.clone(), .None => "" }
+            let repo_now = match store.change_by_id(p.session_id)? { .Some(c) => c.repo.clone(), .None => "" }
+            match shown_now(a.login, a.repository, now, repo_now) {
+                .LoginChanged => return end_pull(p, "refused", PULL_LOGIN_CHANGED)?,
+                .RepositoryChanged => return end_pull(p, "refused", PULL_REPOSITORY_CHANGED)?,
+                .Holds => {},
+            }
+        }
+    }
     if !usable {
         if p.state == "asked" { return end_pull(p, "refused", d.words)? }
         store.pull_read(p.id, "its Git login is gone, so it is not read again: ${d.words}")?

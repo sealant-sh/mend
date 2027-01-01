@@ -91,6 +91,26 @@ pub fn landing_view(l: store.LandingRow, repo: str) -> api.Landing {
 /// its person said yes to.
 pub const LOGIN_CHANGED: str = "the Git login changed since this was asked: nothing was pushed; the agent can call land again, and its person is asked again"
 
+/// What of an agent's call's ask no longer holds when its push or its pull request is made.
+@derive(Eq, Show, Copy)
+pub enum ShownNow { Holds, LoginChanged, RepositoryChanged }
+
+/// Whether what the person was shown (the Git login's account, the project's repository as the
+/// ask named it) is what would be used now. The repository by the same rule as the project's own
+/// change of address (`store.change_address`): the address as the project keeps it, exactly, so
+/// one spelt otherwise is another address there and here alike. The base the pull request goes
+/// into is the ask's own, kept with it (`ask_tool_pull`), so a default branch changed since cannot
+/// move it.
+pub fn shown_now(shown_login: str, shown_repo: str, login_now: str, repo_now: str) -> ShownNow {
+    if shown_repo != repo_now { return .RepositoryChanged }
+    if shown_login != login_now { return .LoginChanged }
+    .Holds
+}
+
+/// What an agent's call's landing ends with when the project's repository changed since its
+/// person was asked: nothing goes anywhere they were not shown.
+pub const REPOSITORY_CHANGED: str = "the project's repository changed since this was asked: nothing was pushed; the agent can call land again, and its person is asked again"
+
 priv fn short(c: str) -> str { if c.len() > 12 { c[0..12].clone() } else { c.clone() } }
 
 /// `POST /sessions/{id}/land` and `GET /sessions/{id}/landings`.
@@ -349,6 +369,14 @@ priv fn commit_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.Landi
     let l_in_h = !last.is_empty() && !h.is_empty() && is_ancestor(g, dir, last, h)
     let (commit, mine) = match plan_landing(cp.tree_id, h, last, tree_h, tree_l, h_in_l, l_in_h, base, tree_base) {
         .Nothing(why) => {
+            // A call of `pull_request` whose branch holds this work already, pushed by an earlier
+            // landing: nothing new to push, and its pull request is still asked of the person,
+            // from the commit the branch has.
+            if !l.pull_ask.is_empty() && !last.is_empty() {
+                let _ = store.landing_step(l.id, "committing", "asking", "", l.mark_n, l.checkpoint_n, last, false)?
+                Hub.changed(l.session_id)
+                return
+            }
             let _ = store.landing_step(l.id, "committing", "nothing", why, l.mark_n, l.checkpoint_n, last, false)?
             Hub.changed(l.session_id)
             return
@@ -410,12 +438,18 @@ priv fn push_landing(r: Repos, cfg: LandCfg, logins: Option<LoginKey>, c: store.
         let d = push_decision(l.by_id, l.session_id, c.repo)?
         // An agent's call pushes under the login its person said yes to, and no other.
         if l.by_tool {
-            let asked = match store.publish_request_of(l.id)? {
-                .Some(q) => match (try std.json.decode<api.PublishAsk>(q.data)).ok() { .Some(a) => a.login.clone(), .None => "" },
-                .None => "",
-            }
+            let shown: Option<api.PublishAsk> = match store.publish_request_of(l.id)? { .Some(q) => (try std.json.decode<api.PublishAsk>(q.data)).ok(), .None => .None }
+            let asked = match shown { .Some(a) => a.login.clone(), .None => "" }
+            let asked_repo = match shown { .Some(a) => a.repository.clone(), .None => "" }
             let now = match d.login { .Some(gl) => gl.account.clone(), .None => "" }
-            if asked != now {
+            let holds = shown_now(asked, asked_repo, now, c.repo)
+            if holds == ShownNow.RepositoryChanged {
+                let _ = store.landing_step(l.id, "pushing", "refused", REPOSITORY_CHANGED, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit)?
+                std.Log.log(.Warn, "server.landing", "landing ${l.id} of session ${l.session_id}: the project's repository changed since it was asked; nothing pushed", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "refused")])
+                Hub.changed(l.session_id)
+                return
+            }
+            if holds == ShownNow.LoginChanged {
                 let _ = store.landing_step(l.id, "pushing", "refused", LOGIN_CHANGED, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit)?
                 std.Log.log(.Warn, "server.landing", "landing ${l.id} of session ${l.session_id}: the Git login changed since it was asked; nothing pushed", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "refused")])
                 Hub.changed(l.session_id)

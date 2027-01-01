@@ -4,7 +4,7 @@ import { answerWords } from "#/components/request-card.tsx";
 
 import { whichQuery } from "./change.ts";
 import { EMPTY, fold, type PublishAsk, type Request, type SessionEvent } from "./conversation.ts";
-import { commitsWords, descriptionWords, filesCount, firstMarks, forgeRunsCount, forgeRunsWords, hostOf, linksUnknownWords, noAnswerWords, publishOutcome, savedAt, yesWords } from "./publish.ts";
+import { baseNotDefault, commitsWords, descriptionWords, filesCount, firstMarks, forgeRunsCount, forgeRunsWords, hostOf, linksUnknownWords, noAnswerWords, notifiesWords, publishOutcome, savedAt, yesWords } from "./publish.ts";
 
 /** An ask to push, as 8a's `turn.request` says it (docs/blood-git-logins.md, 8). */
 const land: PublishAsk = {
@@ -43,6 +43,13 @@ describe("an ask to publish", () => {
   it("says yes in the words of what it does", () => {
     expect(yesWords(land)).toBe("Push it");
     expect(yesWords(pull)).toBe("Open it");
+    // A base that is not the default is marked; one that is, or none known, is not.
+    expect(baseNotDefault({ ...pull, base: "release", base_default: "main" })).toBe(true);
+    expect(baseNotDefault({ ...pull, base: "main", base_default: "main" })).toBe(false);
+    expect(baseNotDefault({ ...pull, base: "release" })).toBe(false);
+    expect(baseNotDefault({ ...land, base: "release", base_default: "main" })).toBe(false);
+    expect(notifiesWords(pull)).toBe("It would notify, or close:");
+    expect(notifiesWords(land)).toBe("Its commits' messages would notify, or close:");
   });
 
   it("says what became of it, and that nothing was published when it wasn't", () => {

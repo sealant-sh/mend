@@ -1,0 +1,14 @@
+namespace store
+
+/// An agent's call of `pull_request` (docs/blood-git-logins.md, 8b): a landing of the session's,
+/// as `land`'s is, that carries what its pull request is to be (`pull_ask`: the title and the
+/// description as the agent wrote them, the base, the repository and the forge). The person is
+/// asked about both at once; the landing, once it pushed, asks for the pull request in the same
+/// transaction, so a cut or a restart never makes a second. NULL for every other landing.
+pub const M0030_PULL_TOOL: str = r#"
+ALTER TABLE landings ADD COLUMN pull_ask jsonb;
+ALTER TABLE landings ADD CONSTRAINT landings_pull_by_tool CHECK (pull_ask IS NULL OR by_tool);
+-- Each agent's call is audited, at most so many a turn (`TOOL_AUDIT_PER_TURN`): counted by its turn.
+CREATE INDEX audit_events_tool_turn ON audit_events (subject, (detail->>'turn')) WHERE action = 'agent.tool_called';
+ALTER TABLE landings ADD CONSTRAINT landings_pull_ask_shape CHECK (pull_ask IS NULL OR (jsonb_typeof(pull_ask) = 'object' AND pull_ask ? 'title' AND pull_ask ? 'body' AND pull_ask ? 'base' AND pull_ask ? 'repository' AND pull_ask ? 'forge'));
+"#

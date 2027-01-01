@@ -15,6 +15,20 @@ priv fn push_server(r: Rig, f: LendForge, port: u16, log: str) -> Bg needs { std
     )?
 }
 
+/// The open `publish` request of session `sid`, within `ms`.
+priv fn open_publish(port: u16, key: str, sid: str, ms: u64) -> Option<api.AgentRequest> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let body = (try call(port, "GET", "/sessions/$sid", key, "")).ok().map { move r => r.body } ?? ""
+        let d: Option<api.SessionDetail> = try std.json.decode<api.SessionDetail>(body)
+        if d is .Some(x) {
+            if (x.requests.find { q => q.kind == "publish" && q.state == "open" }) is .Some(q) { return .Some(q.clone()) }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(250)
+    }
+}
+
 /// Lands session `sid` as `mend/<name>`: the reply.
 priv fn land_as(port: u16, key: str, sid: str, name: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     call(port, "POST", "/sessions/$sid/land", key, "{\"name\":${std.json.encode(name)}}")?
@@ -230,9 +244,24 @@ test "a landing pushes with the person's Git login: pinned, never forced, once w
             let without = land_as(port, r.key, in_bobs, "without")?
             check(mut failures, without.status == 409 && without.body.contains("git_without"), "and a landing is refused, saying why: ${without.status} ${without.body}")
 
+            // An agent's call of land, asked of her with her Git login named; the login goes before
+            // her yes comes: the push is refused, and nothing reaches the forge.
+            let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'tool\\n' >> landed.txt")?
+            let tt = prompt(port, r.key, sid, "land:from-tool", mut failures)?
+            let q = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, q is .Some(x) && x.publish is .Some(a) && !a.login.is_empty(), "the agent's call is asked of her, naming her Git login: ${std.text.show(q)}")
+
             // Her login taken away: a landing is refused at its asking, naming what to connect.
             let gone = call(port, "POST", "/git-logins/forge.test:${f.https}/remove", r.key, "{}")?
             check(mut failures, gone.status == 200, "she removes her Git login: ${gone.status} ${gone.body}")
+            if q is .Some(x) && x.publish is .Some(a) {
+                let yes = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
+                check(mut failures, yes.status == 200, "she says yes after: ${yes.status} ${yes.body}")
+                let over = landing_done(port, r.key, sid, a.landing, 240_000)
+                check(mut failures, over is .Some(l) && l.state == "refused" && l.why.contains("Git login changed"), "a login changed since the ask pushes nothing: ${std.text.show(over)}")
+                check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/from-tool").is_empty(), "and mend/from-tool is not on the forge")
+            }
+            let _ = read_until_settled(port, r.key, sid, tt, 240_000)?
             let _ = in_workspace(r, sid, "agent", "cd /workspace/repo && printf 'after\\n' >> landed.txt")?
             let none = land_as(port, r.key, sid, "after")?
             check(mut failures, none.status == 409 && none.body.contains("git_login") && none.body.contains("mend connect github"), "with no login a landing is refused: ${none.status} ${none.body}")

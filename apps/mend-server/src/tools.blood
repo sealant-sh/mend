@@ -27,10 +27,38 @@ priv fn not_done(words: str) -> str { tools.call_result(words, true) }
 pub fn tool_result(l: store.LandingRow, repo: str) -> str {
     match l.state {
         "pushed" => tools.call_result("Pushed ${l.branch} to ${if repo.is_empty() { "the project's repository" } else { repo }}: commit ${l.commit_id}.", false, "{\"branch\":${std.json.encode(l.branch)},\"commit\":${std.json.encode(l.commit_id)}}"),
-        "nothing" => tools.call_result("Nothing was pushed: ${l.why}", false, "{\"branch\":${std.json.encode(l.branch)},\"commit\":\"\"}"),
+        "nothing" => if l.pull_ask.is_empty() { tools.call_result("Nothing was pushed: ${l.why}", false, "{\"branch\":${std.json.encode(l.branch)},\"commit\":\"\"}") } else { not_done("Nothing was pushed, and no pull request was opened: ${l.why}") },
         "declined" => not_done(l.why),
         "refused" => not_done("Not pushed: ${l.why}"),
         _ => not_done("The landing failed: ${l.why}"),
+    }
+}
+
+/// What the agent is told of a pull request its call asked for, once the branch is pushed: open
+/// (or merged or closed by then), with its number and address; or the branch on the forge and, in
+/// the forge's words, why there is no pull request. That is half done, never "not done": the
+/// branch is there for anyone to see.
+pub fn pull_result(l: store.LandingRow, p: store.PullRow, repo: str) -> str {
+    let k = forge.kind_named(p.forge)
+    let noun = forge.noun(k)
+    let where_ = if repo.is_empty() { "the project's repository" } else { repo }
+    if p.state == "refused" || p.state == "failed" {
+        let words = "Pushed ${l.branch} to $where_ (commit ${l.commit_id}), but there is no $noun: ${p.why}. The branch is on ${k.words()} for anyone who can read the repository; the person sees why too. Call pull_request again with the same name (and, say, another base): nothing new is pushed, the person is asked again, and one $noun opens."
+        return tools.call_result(words, false, "{\"branch\":${std.json.encode(l.branch)},\"commit\":${std.json.encode(l.commit_id)},\"pull_request\":null,\"why\":${std.json.encode(p.why)}}")
+    }
+    let n = forge.numbered(k, p.number)
+    let words = "Pushed ${l.branch} to $where_ (commit ${l.commit_id}) and opened $noun $n: ${p.url} (${pull_words(p)})."
+    tools.call_result(words, false, "{\"branch\":${std.json.encode(l.branch)},\"commit\":${std.json.encode(l.commit_id)},\"pull_request\":{\"number\":${p.number},\"url\":${std.json.encode(p.url)},\"state\":${std.json.encode(p.state)}}}")
+}
+
+/// What a call's landing that ended came to, as its audit row says it (`store.TOOL_OUTCOMES`).
+pub fn landing_outcome(l: store.LandingRow) -> str {
+    match l.state {
+        "pushed" => "pushed",
+        "nothing" => "nothing",
+        "declined" => if l.why == DECLINED_BY_PERSON { "declined" } else if l.why == DECLINED_NO_ANSWER { "no_answer" } else if l.why == DECLINED_GONE { "gone" } else { "turn_over" },
+        "refused" => "refused",
+        _ => "failed",
     }
 }
 
@@ -75,15 +103,26 @@ priv fn where_it_stands(call: store.ToolCallRow, gone: bool, keep: Option<Keepin
     // A call taken with no landing (a server from before the two were one transaction, stopped
     // between them) never goes on: it is answered, not done.
     if call.landing_id.is_empty() {
-        let _ = store.finish_tool_call(call.session_id, call.op, not_done("Mend lost this call before it began: nothing was done; call again"))?
+        let _ = store.finish_tool_call(call.session_id, call.op, not_done("Mend lost this call before it began: nothing was done; call again"), "failed")?
         let after = store.tool_call(call.session_id, call.op)? ?? call
         return tools_reply("done", after.result)
     }
     let .Some(l) = store.landing(call.landing_id)? else { return tools_reply("waiting", "") }
     let repo = match store.change_by_id(call.session_id)? { .Some(c) => c.repo.clone(), .None => "" }
     if store.landing_done(l.state) {
+        // A pull request's landing that pushed: the call's answer is the pull request's.
+        if l.state == "pushed" && !l.pull_ask.is_empty() {
+            let mine = store.pull_of_landing(l.id)?
+            let p: Option<store.PullRow> = if mine.is_some() { mine } else { store.live_pull_of(l.session_id, l.branch)? }
+            let .Some(pr) = p else { return tools_reply("waiting", "") }
+            if pr.state == "asked" { return tools_reply("waiting", "") }
+            let result = pull_result(l, pr, repo)
+            let _ = store.finish_tool_call(call.session_id, call.op, result, if pr.state == "refused" || pr.state == "failed" { "pushed_no_pull" } else { "opened" }, pr.id)?
+            let after = store.tool_call(call.session_id, call.op)? ?? call
+            return tools_reply("done", after.result)
+        }
         let result = tool_result(l, repo)
-        let _ = store.finish_tool_call(call.session_id, call.op, result)?
+        let _ = store.finish_tool_call(call.session_id, call.op, result, landing_outcome(l))?
         let after = store.tool_call(call.session_id, call.op)? ?? call
         return tools_reply("done", after.result)
     }
@@ -93,7 +132,9 @@ priv fn where_it_stands(call: store.ToolCallRow, gone: bool, keep: Option<Keepin
         let _ = store.landing_step(l.id, l.state, "declined", DECLINED_GONE, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit)?
         Hub.changed(l.session_id)
     }
-    std.Log.log(.Info, "server.tools", "session ${l.session_id}: the agent gave up its call of land; the landing was ${l.state}", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "gone")])
+    std.Log.log(.Info, "server.tools", "session ${l.session_id}: the agent gave up its call of ${call.tool}; the landing was ${l.state}", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "gone")])
+    // Answered, so a repeat of it is given the same, and audited as given up.
+    let _ = store.finish_tool_call(call.session_id, call.op, not_done(DECLINED_GONE), "gone")?
     tools_reply("done", "")
 }
 
@@ -109,56 +150,100 @@ priv fn take_call(word: nodeproto.ToolWord, owner: str, org: str, keep: Option<K
     let .Ok(g) = asked else { return refuse_call(word, turn, "the session's owner may not have their agent call Mend's tools here: nothing was done")? }
     if turn.is_empty() { return refuse_call(word, turn, "Mend's tools take calls only while a turn runs: nothing was done")? }
     let .Some(tool) = tools.tool_named(word.tool) else { return refuse_call(word, turn, "Mend has no tool called ${word.tool}: nothing was done")? }
+    let .Some(k) = keep else { return refuse_call(word, turn, "this server keeps no saves, so it lands nothing: nothing was done")? }
+    let .Some(r) = k.repos.clone() else { return refuse_call(word, turn, "this server keeps no git repositories for checkpoints, so it lands nothing: nothing was done")? }
+    let parsed = try std.json.decode_value_bytes(std.bytes.of_str(word.arguments).view_of(), 16)
+    let args = match parsed { .Ok(v) => v, .Err(_) => std.json.Value.Null }
     match tool {
         .Land => {
-            let .Some(k) = keep else { return refuse_call(word, turn, "this server keeps no saves, so it lands nothing: nothing was done")? }
-            let .Some(r) = k.repos.clone() else { return refuse_call(word, turn, "this server keeps no git repositories for checkpoints, so it lands nothing: nothing was done")? }
-            if word.n == 0 { return refuse_call(word, turn, "the workspace could not save its files as they are now (${if word.why.is_empty() { "it did not say why" } else { word.why }}): nothing was done")? }
-            let parsed = try std.json.decode_value_bytes(std.bytes.of_str(word.arguments).view_of(), 16)
-            let args = match parsed { .Ok(v) => v, .Err(_) => std.json.Value.Null }
             let name = match tools.land_args(args) {
                 .Ok(x) => x.name.clone(),
                 .Err(why) => return refuse_call(word, turn, why)?,
             }
-            if !landing_name_ok(name) { return refuse_call(word, turn, "'$name' is not a name a landing takes: a short lowercase name like fix-login, of letters, digits, '.', '_' and '-'. Nothing was done")? }
-            let branch = "mend/$name"
+            start_landing_call(word, owner, turn, g, r, name, .None)?
+        },
+        .PullRequest => {
+            let a = match tools.pull_args(args) {
+                .Ok(x) => x,
+                .Err(why) => return refuse_call(word, turn, why)?,
+            }
+            if !landing_name_ok(a.name) { return refuse_call(word, turn, "'${a.name}' is not a name a landing takes: a short lowercase name like fix-login, of letters, digits, '.', '_' and '-'. Nothing was done")? }
+            let base = a.base.clone()
+            if !base.is_empty() && (base.starts_with("-") || base.contains("..") || !gitdata.ref_name_ok(std.bytes.of_str("refs/heads/$base").view_of(), false)) {
+                return refuse_call(word, turn, "'${tools.visible(std.bytes.of_str(base).view_of())}' is not a branch's name for the base: nothing was done")?
+            }
+            let branch = "mend/${a.name}"
+            // One the session has open already for the branch: answered with it, nothing done.
+            if store.live_pull_of(session, branch)? is .Some(p) { return refuse_call(word, turn, "", pull_there_result(p))? }
             let .Some(c) = store.change_by_id(session)? else { return refuse_call(word, turn, "the session is gone: nothing was done")? }
-            if c.repo.is_empty() { return refuse_call(word, turn, "the project has no repository to land into: nothing was done")? }
-            let default = gitrepo.default_branch(r.git, c.repo)
-            if !default.is_empty() && default == branch { return refuse_call(word, turn, "$branch is the project's default branch, which a landing never touches: call land with another name")? }
-            if store.newest_checkpoint(c.id, true)? is .Some(cp) && cp.branch == "refs/heads/$branch" { return refuse_call(word, turn, "$branch is the branch this session's workspace works on, which a landing never overwrites: call land with another name")? }
-            if gitrepo.is_url(c.repo) {
-                let d = push_decision(owner, session, c.repo)?
-                if d.plan != .Push { return refuse_call(word, turn, "nothing was done: ${d.words}")? }
-            }
-            let when = std.sys.Clock.wall().ns / 1_000_000_000
-            let busy = not_done("another landing of the session is under way: wait for it to end, then call again. Nothing was done")
-            match store.start_tool_call(g, session, word.op, turn, branch, when, std.num.min(word.n, std.i64.MAX.to_u64()).to_i64(), busy, DECLINED_TURN_OVER, DECLINED_GONE)? {
-                .Gone => refuse_call(word, turn, "the session is gone: nothing was done")?,
-                .Busy(l) => {
-                    std.Log.log(.Info, "server.tools", "session $session: its agent's call of land found landing ${l.id} under way", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.OUTCOME, "refused")])
-                    ("done", busy)
-                },
-                .Repeat => match store.tool_call(session, word.op)? {
-                    .Some(call) => if call.state == "done" { ("done", call.result.clone()) } else { ("waiting", "") },
-                    .None => ("waiting", ""),
-                },
-                .Started(l) => {
-                    std.Log.log(.Info, "server.tools", "session $session: its agent's call of land is landing ${l.id} to $branch, from capture ${word.n}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "started")])
-                    Hub.changed(session)
-                    Hub.kick()
-                    ("waiting", "")
-                },
-            }
+            if !gitrepo.is_url(c.repo) { return refuse_call(word, turn, "a pull request needs a project whose repository is on GitHub or GitLab: nothing was done")? }
+            let d = push_decision(owner, session, c.repo)?
+            if d.plan != .Push { return refuse_call(word, turn, "nothing was done: ${d.words}")? }
+            let .Some(u) = d.url else { return refuse_call(word, turn, "a pull request needs a project whose repository is on GitHub or GitLab: nothing was done")? }
+            let .Some(login) = d.login else { return refuse_call(word, turn, "nothing was done: ${d.words}")? }
+            let .Some(kind) = forge.Kind.parse(login.forge) else { return refuse_call(word, turn, "Mend opens pull requests on GitHub and merge requests on GitLab only: nothing was done")? }
+            if forge.repo_ref(kind, u) is .None { return refuse_call(word, turn, "the project's repository is not one ${kind.words()} names by its path: nothing was done")? }
+            let ask = store.PullAsk { title: a.title.clone(), body: a.body.clone(), base, repository: u.text(), forge: kind.name() }
+            start_landing_call(word, owner, turn, g, r, a.name, .Some(ask))?
+        },
+    }
+}
+
+/// What a call of `pull_request` answers when the session has one asked, open or being merged
+/// from its branch already: that one and its state, and plainly that nothing was pushed and this
+/// call's title and description were not used.
+pub fn pull_there_result(p: store.PullRow) -> str {
+    let k = forge.kind_named(p.forge)
+    let noun = forge.noun(k)
+    let which = if p.number > 0 { forge.numbered(k, p.number) } else { "being made" }
+    let words = "Nothing was pushed, and this title and description were not used: the session already has a $noun from ${p.head} (${pull_words(p)})${if p.url.is_empty() { "" } else { ", ${p.url}" }}. It shows the branch as it is: to change what it holds, call land with the same name."
+    tools.call_result(words, false, "{\"pull_request\":{\"number\":${if p.number > 0 { p.number } else { 0 }},\"url\":${std.json.encode(p.url)},\"state\":${std.json.encode(p.state)},\"head\":${std.json.encode(p.head)},\"which\":${std.json.encode(which)}},\"pushed\":false}")
+}
+
+/// A call's landing started, of `land` or of `pull_request` (`pull`): its name checked, the
+/// session's repository, default branch and workspace branch kept from, its Git login's push plan,
+/// and then the call and its landing in one transaction.
+priv fn start_landing_call(word: nodeproto.ToolWord, owner: str, turn: str, g: access.Grant, r: Repos, name: str, pull: Option<store.PullAsk>) -> (str, str) needs { std.Log, sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    let session = word.session.clone()
+    let tool_name = if pull.is_some() { "pull_request" } else { "land" }
+    if word.n == 0 { return refuse_call(word, turn, "the workspace could not save its files as they are now (${if word.why.is_empty() { "it did not say why" } else { word.why }}): nothing was done")? }
+    if !landing_name_ok(name) { return refuse_call(word, turn, "'$name' is not a name a landing takes: a short lowercase name like fix-login, of letters, digits, '.', '_' and '-'. Nothing was done")? }
+    let branch = "mend/$name"
+    let .Some(c) = store.change_by_id(session)? else { return refuse_call(word, turn, "the session is gone: nothing was done")? }
+    if c.repo.is_empty() { return refuse_call(word, turn, "the project has no repository to land into: nothing was done")? }
+    let default = gitrepo.default_branch(r.git, c.repo)
+    if !default.is_empty() && default == branch { return refuse_call(word, turn, "$branch is the project's default branch, which a landing never touches: call land with another name")? }
+    if store.newest_checkpoint(c.id, true)? is .Some(cp) && cp.branch == "refs/heads/$branch" { return refuse_call(word, turn, "$branch is the branch this session's workspace works on, which a landing never overwrites: call land with another name")? }
+    if gitrepo.is_url(c.repo) {
+        let d = push_decision(owner, session, c.repo)?
+        if d.plan != .Push { return refuse_call(word, turn, "nothing was done: ${d.words}")? }
+    }
+    let when = std.sys.Clock.wall().ns / 1_000_000_000
+    let busy = not_done("another landing of the session is under way: wait for it to end, then call again. Nothing was done")
+    match store.start_tool_call(g, session, word.op, turn, branch, when, std.num.min(word.n, std.i64.MAX.to_u64()).to_i64(), busy, DECLINED_TURN_OVER, DECLINED_GONE, pull)? {
+        .Gone => refuse_call(word, turn, "the session is gone: nothing was done")?,
+        .Busy(l) => {
+            std.Log.log(.Info, "server.tools", "session $session: its agent's call of $tool_name found landing ${l.id} under way", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.OUTCOME, "refused")])
+            ("done", busy)
+        },
+        .Repeat => match store.tool_call(session, word.op)? {
+            .Some(call) => if call.state == "done" { ("done", call.result.clone()) } else { ("waiting", "") },
+            .None => ("waiting", ""),
+        },
+        .Started(l) => {
+            std.Log.log(.Info, "server.tools", "session $session: its agent's call of $tool_name is landing ${l.id} to $branch, from capture ${word.n}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "started")])
+            Hub.changed(session)
+            Hub.kick()
+            ("waiting", "")
         },
     }
 }
 
 /// Call `word.op` answered at once, not done, with `why`, in one statement; a repeat is given its
 /// first answer.
-priv fn refuse_call(word: nodeproto.ToolWord, turn: str, why: str) -> (str, str) needs { std.Log, sql.Db } fails { sql.Error } {
-    let result = not_done(why)
-    if store.tool_call_done(word.session, word.op, word.tool, turn, result)? {
+priv fn refuse_call(word: nodeproto.ToolWord, turn: str, why: str, made: str = "") -> (str, str) needs { std.Log, sql.Db } fails { sql.Error } {
+    let result = if made.is_empty() { not_done(why) } else { made.clone() }
+    if store.tool_call_done(word.session, word.op, word.tool, turn, result, if made.is_empty() { "refused" } else { "there" })? {
         std.Log.log(.Info, "server.tools", "session ${word.session}: an agent's call was refused: $why", [.Str(telemetry.SESSION_ID, word.session), .Str(telemetry.OUTCOME, "refused")])
         return ("done", result)
     }

@@ -7,6 +7,7 @@ mend.server.a budget is spent at its end and after, never before
 mend.server.a build larger than the bound is refused before it is all read
 mend.server.a bundle file's SHA-256 is read in pieces, the same as the whole
 mend.server.a bundle whose base the server lacks is told apart from one git cannot read
+mend.server.a call for a branch with a pull request open already says it, and that nothing was pushed and its text was not used
 mend.server.a change by file: statuses, renames, binary files and counts, in git's order
 mend.server.a console that cannot be served says why, and its pages say how to fix it, at 503
 mend.server.a database URL gets another database name
@@ -29,6 +30,7 @@ mend.server.a project's network policy shows as stored, and hosts that do not re
 mend.server.a project's secret opens only for its own project and name, under its own key
 mend.server.a push goes only to an address the guard allows, pinned to it, with the login in git's environment alone
 mend.server.a push to a URL is refused in words by a git older than 2.37, which would look the name up again
+mend.server.a pushed branch whose pull request the forge refused is half done: the branch is there, and the agent is told why there is no pull request
 mend.server.a pusher goes on past each landing it does nothing with, and stops at the first it pushes
 mend.server.a refusal is said once for each host and kind in a turn, again in the next, and outside a turn once until the next
 mend.server.a refusal of several changes names each at fault, and a name that is not one only by its place
@@ -70,6 +72,7 @@ mend.server.an export its node never sends ends in words a person can act on
 mend.server.an unborn HEAD commits the tree on nothing
 mend.server.anyone who sees a project reads its variables and the names of its secrets, and a shared one says who its secrets reach
 mend.server.df's answer gives the bytes free, and anything else gives none
+mend.server.each way a call's landing ends is audited in a word of the fixed list, never its words
 mend.server.events render as SSE frames with the sequence number as their id
 mend.server.every changed path counts for the files a forge runs, and links are read whole or said unread
 mend.server.every code the server's sources send is one of its words
@@ -100,9 +103,11 @@ mend.server.the repositories cloned with no login are one binding for each host 
 mend.server.the smallest frames are taken at most a turn's worth at a time, the rest left whole for the next
 mend.server.the stand-in echoes, answers a resize, and obeys its own lines
 mend.server.the store's slow calls take at most STORE_SLOTS workers, and a recover's walk at most RECOVER_SLOTS of them
+mend.server.the tools' bounds are the forges': a title and a description as long as a pull request takes, and no longer
 mend.server.the words a session waits with for a Git answer give the commands as mend reads them, the project by its id
 mend.server.tickets count against a session's 4 and the server's 64, and one that expires frees its place and is recorded
 mend.server.two changes of where reports go, given out of order, leave what the later one said
 mend.server.two servers whose key files lie in one directory refresh in directories of their own
 mend.server.what git and the forge said of a failed push keeps no part of the login, and a refusal the forge explains has its own words
 mend.server.what the agent left uncommitted is committed on its commits
+mend.server.what the person was shown holds, or says what changed between their yes and the push or the pull request: the login's account, the repository's address, exactly as the project keeps it

@@ -14,6 +14,12 @@ export const opensPull = (p: PublishAsk): boolean => p.tool === "pull_request";
 /** The yes, in the words of what it does. */
 export const yesWords = (p: PublishAsk): string => (opensPull(p) ? "Open it" : "Push it");
 
+/** A pull request into a branch that is not the repository's default, which the card marks. */
+export const baseNotDefault = (p: PublishAsk): boolean => opensPull(p) && (p.base ?? "") !== "" && (p.base_default ?? "") !== "" && p.base !== p.base_default;
+
+/** What the list of whom an ask would notify is called: a pull request's text and its commits, or a push's commits alone. */
+export const notifiesWords = (p: PublishAsk): string => (opensPull(p) ? "It would notify, or close:" : "Its commits' messages would notify, or close:");
+
 /**
  * When the change was saved, on the reader's own clock: "14:02" today, "2 Jan, 14:02" another day
  * this year, "2 Jan 2026, 14:02" before. A time that cannot be read is said as it came.

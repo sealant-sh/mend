@@ -805,6 +805,16 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
             fail_waiting(mut s, up, "the node was not told which repository the session holds")?
             continue
         }
+        // A workspace its final save froze, whose login was withdrawn since: never opened for a
+        // turn. The open would thaw it, nothing would save it again, and its removal, which waits
+        // for that save, would never come; the agent could not start without a login anyway. The
+        // turn ends with the login's own words, as an agent's start would end it.
+        let refused = refused_unopened(s.login, final_saved(load_lease(workspace_dir(s.cfg.ctx.root, s.st.workspace))))
+        if !refused.is_empty() && has_work(s) {
+            std.Log.log(.Info, "node.slot", "session ${s.st.session}: a turn for its workspace, frozen by its final save, is not opened: its login was withdrawn", [.Str(telemetry.SESSION_ID, s.st.session)])
+            fail_waiting(mut s, up, refused)?
+            continue
+        }
         // A workspace being removed, or removed, is never started again: its turns end here.
         if being_removed(s.cfg.ctx.root, s.st.workspace, s.st.inc) {
             fail_waiting(mut s, up, "its workspace on this machine is being removed; the next prompt comes back from the saves")?
@@ -1276,6 +1286,14 @@ pub fn not_saved_words(why: guestproto.SaveFault, detail: str, count: u64) -> st
 /// the stop was the stop's to end. A stop that asked nothing of this workspace (`stop_wask` 0: none
 /// was live, or it was of another incarnation) is never overtaken: no turn can be ordered against it.
 pub fn overtakes(stop_ask: u64, stop_wask: u64, ask: u64) -> bool { stop_ask > 0 && stop_wask > 0 && ask > stop_wask }
+
+/// The words a turn ends with, unopened, when the session's login is withdrawn (`login`'s refusal)
+/// and its workspace is frozen by its final save (`saved`); "" when it may be opened.
+pub fn refused_unopened(login: Option<LoginNow>, saved: bool) -> str {
+    let .Some(l) = login else { return "" }
+    if !saved { return "" }
+    l.refused.clone()
+}
 
 /// Whether a lease says its workspace's final save froze it: every process stopped for a stop, and
 /// for stop `pending` (or a later one) when one is pending. A workspace an earlier stop froze and

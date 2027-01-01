@@ -415,6 +415,31 @@ by running them with no network:
      - "not asked" audited;
      - the owner's switch off stops it for everyone at once.
 
+### 8b as built: `pull_request`
+
+- **Its arguments** (`tools.pull_args`):
+  - `name`: the branch is `mend/<name>`, as for `land`.
+  - `title`: one line. A line break, a tab or any other control character is refused, not marked.
+  - `description`: optional.
+  - `base`: optional. It goes through the branch-name rules (no leading `-`, no `..`, a ref git takes). When it is left out, the pull request goes into the default branch.
+  - A title over 256 bytes, a description over 60,000 bytes (the forges' own bounds, held equal to `forge.TITLE_MAX` and `BODY_MAX`) or a NUL in the description is refused at the call, never cut. So what the person reads is what the forge is sent.
+- **One ask for the push and the pull request together.** The call lands as `land` does: the mid-turn save, the checkpoint and the commit. Its landing carries what the pull request is to be (`landings.pull_ask`, migration 30).
+  - The `publish` request shows, with `tool: "pull_request"`:
+    - the title and description raw, every hidden character made visible;
+    - the base, marked when it is not the repository's default (`base_default`);
+    - whom it would notify, and each link's words beside its real address.
+  - The console and `mend answer` draw it from the same server-made lists.
+  - The secrets search takes the title and the description as two more places.
+  - A branch that already holds this work, from an earlier landing, is asked about all the same; it is never "nothing".
+- **Once it is pushed, the pull request is asked for in the same transaction** that marks the landing pushed, as the person who said yes saw it. A pusher makes it through the forge's API, as JSON, with that person's login (`push_pull`), and finds an open one before it makes one. So a cut channel, a repeated call or a server started again never makes a second.
+- **One already open.** A call for a branch whose pull request is asked, open or being merged answers at once with it (its number, address and state). It pushes nothing and asks nothing, and says plainly that this call's title and description were not used. To change what the branch holds, the agent calls `land` with the same name.
+- **Half done is said so.** The forge may refuse the pull request after the push: a base that does not exist, no right to open one. The agent is then told that the branch is on the forge and why there is no pull request, and the person reads the same in the pull request's state. That is not "not done".
+- **Whom it notifies** (`tools.notifies`, `tools.links_in`) is read from the title, the description and every commit message the push sends. The last is also true of `land`, whose ask lists them as its commits'.
+  - When Mend writes the only commit (work the agent left uncommitted), its message names no one, and the list is what the title and description name.
+  - The forge's kind decides the reading. GitLab adds `!12`, nested `group/sub/project#1`, `@group/sub/team`, closing words such as `Implements` and `Closing`, and a list after one keyword. A kind not known reads both ways.
+  - Leaving one out is worse than listing one too many, since the person says yes to this list. So only code that is surely code is left out: a fence that closes, a backtick span that closes. An unclosed fence, a stray backtick and HTML all count as text.
+- **Audited.** Every call's end writes `agent.tool_called`, for `land` too. The row holds the tool, the outcome in a word of `store.TOOL_OUTCOMES`, the turn, and the landing and pull request by id. It never holds the title, the description or a forge's words. A turn writes at most 20 rows of its own; past them, one row of the turn (`more`) counts the rest.
+
 ## GitLab: merge requests from a landing, and merging them
 
 The forge of the person's Git login decides: a GitHub login makes a pull request and a GitLab

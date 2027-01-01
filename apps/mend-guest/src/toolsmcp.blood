@@ -127,6 +127,9 @@ priv fn start_call(dir: str, params: std.json.Value) -> (i32, str) needs { Sys }
         .Land => {
             if tools.land_args(arguments) is .Err(why) { return (-1, tools.call_result(why, true)) }
         },
+        .PullRequest => {
+            if tools.pull_args(arguments) is .Err(why) { return (-1, tools.call_result(why, true)) }
+        },
     }
     let op = new_op()
     if op.is_empty() { return (-1, tools.call_result("the workspace could not make an id for the call: nothing was done", true)) }

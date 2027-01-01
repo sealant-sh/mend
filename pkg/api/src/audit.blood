@@ -77,10 +77,15 @@ pub enum AuditAction {
     TerminalOpened
     /// A terminal ended: how long it was open, the bytes each way, and why.
     TerminalClosed
+    /// An agent's call of one of Mend's tools ended: the tool, what it came to (one of
+    /// `store.TOOL_OUTCOMES`), its turn, and the landing and pull request it made, by id. Never the
+    /// title, the description or anything a forge said. At most `store.TOOL_AUDIT_PER_TURN` a
+    /// turn; past them one row of the turn counts the rest (outcome `more`).
+    AgentToolCalled
 }
 
 pub fn AuditAction.all() -> Vec<AuditAction> {
-    [.OrganizationCreated, .OrganizationLimitSet, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccountEnabled, .ServerErrorReportingChanged, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectRenamed, .ProjectTakenOver, .ProjectRepositoryChanged, .ProjectDeleted, .ProjectNetworkChanged, .ProjectEnvChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff, .TerminalOpened, .TerminalClosed]
+    [.OrganizationCreated, .OrganizationLimitSet, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccountEnabled, .ServerErrorReportingChanged, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectRenamed, .ProjectTakenOver, .ProjectRepositoryChanged, .ProjectDeleted, .ProjectNetworkChanged, .ProjectEnvChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff, .TerminalOpened, .TerminalClosed, .AgentToolCalled]
 }
 
 /// The code an audit row holds, and `AuditEvent.action` says.
@@ -122,6 +127,7 @@ pub fn AuditAction.code(a: AuditAction) -> str {
         .MachineCutOff => "machine.cut_off",
         .TerminalOpened => "terminal.opened",
         .TerminalClosed => "terminal.closed",
+        .AgentToolCalled => "agent.tool_called",
     }
 }
 
@@ -148,7 +154,7 @@ pub fn AuditAction.subject(a: AuditAction) -> AuditSubject {
         .MemberAdded | .MemberRoleChanged | .MemberRemoved | .MemberLeft | .MemberPasswordResetIssued | .RecoveryPasswordResetIssued | .AccountPasswordChanged | .AccountDisabled | .AccountEnabled => .Person,
         .AccessKeyCreated | .AccessKeyRevoked => .Key,
         .ProjectVisibilityChanged | .ProjectRenamed | .ProjectTakenOver | .ProjectRepositoryChanged | .ProjectDeleted | .ProjectNetworkChanged | .ProjectEnvChanged | .GitLoginConsented => .Project,
-        .SessionStoppedNoAccess | .TerminalOpened | .TerminalClosed => .SessionOwner,
+        .SessionStoppedNoAccess | .TerminalOpened | .TerminalClosed | .AgentToolCalled => .SessionOwner,
         .ServerErrorReportingChanged => .Server,
         .MachinePaired | .MachineRenamed | .MachineDrained | .MachineUndrained | .MachineLimited | .MachineForgotten | .MachineRemoved | .MachineCutOff => .Machine,
     }

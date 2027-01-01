@@ -1,0 +1,78 @@
+namespace node
+
+// A repository's or the agent's own `mend` cannot stand in for Mend's, with the pinned Claude Code
+// in the workspace image ($MEND_NODE_TEST_IMAGE), no network and a made-up login
+// (testdata/claude-wait/shadow.sh). Each stand-in server says its name when it starts and in its
+// tool's answer: given the node's words, the call is answered by ours, the repository's other
+// server starts, and neither the repository's `mend` nor the agent's own does. Without our words,
+// another `mend` answers, which shows the test can fail. Tagged `docker`.
+
+/// What came back to the model and which servers started, with Claude Code run under `words`.
+priv fn shadow_run(image: str, name: str, words: Vec<str>, repo_mend: bool = true) -> Result<(str, str), str> needs { std.sys.Process, std.sys.Fs } {
+    let scripts = match sh_out("cd '${wait_dir()}' && pwd") { .Ok(d) => d, .Err(why) => return .Err(why) }
+    // The image's agent (uid 1000) writes here whoever runs the test (`claude_run` says why).
+    let out = match sh_out("d=$$(mktemp -d \"$${TMPDIR:-/tmp}/mend-claude-shadow.XXXXXX\") && chmod 0777 \"$$d\" && printf '%s' \"$$d\"") { .Ok(d) => d, .Err(why) => return .Err(why) }
+    let lines: Vec<str> = []
+    for w in words { lines.push(w.clone()) }
+    let words_file = std.path.join(out, "words")
+    let text = if lines.is_empty() { "" } else { "${std.text.join(lines, "\n")}\n" }
+    std.sys.Fs.write(words_file, std.bytes.of_str(text)) catch { e => return .Err("$words_file could not be written: ${std.text.show(e.kind)}") }
+    if sh_out("chmod 0644 '$words_file'") is .Err(why) { return .Err(why) }
+    let run = "docker run --rm --name 'mend-test-claude-shadow-$name' --network none -v '$scripts:/t:ro' -v '$out:/out' '$image' sh /t/shadow.sh /out/words ${if repo_mend { "" } else { "no-repo-mend" }}"
+    if sh_out(run) is .Err(why) {
+        let claude = std.sys.Fs.read_text(std.path.join(out, "claude.err")) ?? ""
+        return .Err("$why\nClaude Code's standard error: $claude")
+    }
+    .Ok((std.sys.Fs.read_text(std.path.join(out, "results")) ?? "", std.sys.Fs.read_text(std.path.join(out, "started")) ?? ""))
+}
+
+@tag("docker")
+@timeout(ms: 600_000)
+test "a repository's mend and the agent's own cannot stand in for Mend's, and the repository's other servers still start" {
+    provide { std.sys.Host } {
+        let image = std.sys.Env.var("MEND_NODE_TEST_IMAGE") ?? ""
+        if image.is_empty() || wait_dir().is_empty() || !testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty() {
+            std.test.skip("needs docker and MEND_NODE_TEST_IMAGE, the workspace image with the pinned Claude Code, and a run that may start and signal processes (MEND_TEST_MAY_KILL=1: gates.py run sets it)")
+            return
+        }
+        // The node's own words, with a stand-in in Mend's server's place that says it is ours.
+        let ours = claude_tools_with("perl", ["/t/named.pl", "ours"])
+        let (given, started) = match shadow_run(image, "ours", ours) {
+            .Ok(g) => g,
+            .Err(why) => {
+                std.sys.Stdio.eprintln("Claude Code did not run with our words: $why")
+                assert false
+                return
+            },
+        }
+        let _ = dbg("with ours: started ${started.trim()}; ${given}")
+        assert given.contains("from ours") && given.contains("exit 0")
+        assert !given.contains("from theirs") && !given.contains("from home")
+        let names = started.lines()
+        assert names.contains("ours") && names.contains("other")
+        assert !names.contains("theirs") && !names.contains("home")
+        // Without ours, another `mend` answers the same call: the test sees a shadow when there is one.
+        let (bare, bare_started) = match shadow_run(image, "bare", []) {
+            .Ok(g) => g,
+            .Err(why) => {
+                std.sys.Stdio.eprintln("Claude Code did not run without our words: $why")
+                assert false
+                return
+            },
+        }
+        let _ = dbg("without ours: started ${bare_started.trim()}; ${bare}")
+        assert bare.contains("from theirs")
+        // And with no `mend` in the repository either, the agent's own answers: the place the test
+        // writes it to is one Claude reads, so its not starting above means something.
+        let (own, own_started) = match shadow_run(image, "own", [], false) {
+            .Ok(g) => g,
+            .Err(why) => {
+                std.sys.Stdio.eprintln("Claude Code did not run with the agent's own mend alone: $why")
+                assert false
+                return
+            },
+        }
+        let _ = dbg("the agent's own alone: started ${own_started.trim()}; ${own}")
+        assert own.contains("from home")
+    }
+}

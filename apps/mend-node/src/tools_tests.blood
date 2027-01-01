@@ -61,6 +61,16 @@ test "a call waits only for one of its own turn under way, never for a call of a
     assert !holds_up([], "turn-4")
 }
 
+test "a call that waited and was given up is forgotten, and one the guest still holds is kept" {
+    let busy: Map<str, u64> = Map.new()
+    busy.insert("op-given-up", 100)
+    busy.insert("op-waiting", 200)
+    let calls: Vec<guestproto.ToolCall> = [guestproto.ToolCall { op: "op-waiting", tool: "land", arguments: "{}", at_ms: 0 }]
+    assert gone_from(busy, calls) == ["op-given-up"]
+    assert gone_from(busy, []).len() == 2
+    assert gone_from(Map.new(), calls).is_empty()
+}
+
 test "Claude Code is given Mend's MCP server by the guest's link, and allowed to call it" {
     let words = claude_tools()
     assert words.len() == 4 && words[0] == "--mcp-config" && words[2] == "--allowedTools" && words[3] == "mcp__mend"
@@ -87,6 +97,6 @@ test "the replay agents' scripts, land: included, are bash that parses" {
         }
         dir.close()?
         assert parsed?
-        assert replay_script("codex").contains("land:*)") && replay_script("codex").contains("mcp_servers.mend")
+        assert replay_script("codex").contains("land:*|pr:*)") && replay_script("codex").contains("tool=pull_request") && replay_script("codex").contains("mcp_servers.mend")
     }
 }

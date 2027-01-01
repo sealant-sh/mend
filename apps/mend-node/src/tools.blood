@@ -32,6 +32,13 @@ pub const ONE_AT_A_TIME: str = "one of Mend's tools is already under way in this
 /// call whose answer is on its way is not refused for it.
 pub const TOOL_BUSY_WAIT_MS: u64 = 1_000
 
+/// The calls `busy` counts as waiting that the guest holds no more: given up while they waited.
+pub fn gone_from(busy: Map<str, u64>, calls: Vec<guestproto.ToolCall>) -> Vec<str> {
+    let gone: Vec<str> = []
+    for op in busy.keys_view() { if (calls.find { k => k.op == op }) is .None { gone.push(op.clone()) } }
+    gone
+}
+
 /// Whether a call the agent makes now, in turn `turn`, waits for one the node took: one of the
 /// same turn still under way does; one of a turn that has ended, or that the agent gave up, does
 /// not. A call taken before the node kept its turn counts as the running turn's.
@@ -98,6 +105,8 @@ pub fn tend_tools(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>) needs { s
         return
     }
     let changed = false
+    // A call that waited for another of its turn and was given up meanwhile is forgotten.
+    for op in gone_from(s.tools_busy, calls) { let _ = s.tools_busy.remove(op) }
     // Those it took that the guest holds no more were given up.
     for r in mut s.st.tool_ops {
         if r.state == "taken" && (calls.find { k => k.op == r.op }) is .None {

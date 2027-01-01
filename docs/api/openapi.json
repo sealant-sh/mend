@@ -11882,7 +11882,11 @@
                     "base": {
                       "type": "string",
                       "default": "",
-                      "description": "For `pull_request`: the base it goes into, and the title and description as the forge is\nsent them."
+                      "description": "For `pull_request`: the base it goes into, and the title and description as the forge is\nsent them. `base_default` is the repository's default branch as the server knows it: a base\nthat is not it is shown marked."
+                    },
+                    "base_default": {
+                      "type": "string",
+                      "default": ""
                     },
                     "title": {
                       "type": "string",
@@ -11897,7 +11901,7 @@
                       "items": {
                         "type": "string"
                       },
-                      "description": "For `pull_request`, read from the title and description by the server: whom it would\nnotify (each `@name`, `@org/team`, and each issue or pull request it would close, as\n`Fixes #41`), and each link as its words and its real address."
+                      "description": "Read by the server from the title and description (`pull_request`) and from every commit\nmessage the push sends (either tool): whom it would notify, by the forge's reading (each\n`@name` and `@group/team`, each reference such as `#41` or GitLab's `!12`, and each closing\nkeyword with what it would close, as written: `Fixes #41`); and, for `pull_request`, each\nlink of the title and description as its words and its real address."
                     },
                     "links": {
                       "type": "array",
@@ -16347,7 +16351,11 @@
                   "base": {
                     "type": "string",
                     "default": "",
-                    "description": "For `pull_request`: the base it goes into, and the title and description as the forge is\nsent them."
+                    "description": "For `pull_request`: the base it goes into, and the title and description as the forge is\nsent them. `base_default` is the repository's default branch as the server knows it: a base\nthat is not it is shown marked."
+                  },
+                  "base_default": {
+                    "type": "string",
+                    "default": ""
                   },
                   "title": {
                     "type": "string",
@@ -16362,7 +16370,7 @@
                     "items": {
                       "type": "string"
                     },
-                    "description": "For `pull_request`, read from the title and description by the server: whom it would\nnotify (each `@name`, `@org/team`, and each issue or pull request it would close, as\n`Fixes #41`), and each link as its words and its real address."
+                    "description": "Read by the server from the title and description (`pull_request`) and from every commit\nmessage the push sends (either tool): whom it would notify, by the forge's reading (each\n`@name` and `@group/team`, each reference such as `#41` or GitLab's `!12`, and each closing\nkeyword with what it would close, as written: `Fixes #41`); and, for `pull_request`, each\nlink of the title and description as its words and its real address."
                   },
                   "links": {
                     "type": "array",
@@ -17136,6 +17144,7 @@
     "machine.removed",
     "machine.cut_off",
     "terminal.opened",
-    "terminal.closed"
+    "terminal.closed",
+    "agent.tool_called"
   ]
 }

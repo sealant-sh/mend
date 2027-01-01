@@ -87,22 +87,55 @@ pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: sto
         .Ok(n) => n,
         .Err(why) => return end_asking(l, "refused", "nothing was pushed: $why")?,
     }
+    let pull = l.pull()
     let places: Vec<(str, Vec<u8>)> = [("the branch's name", std.bytes.of_str(l.branch))]
+    if pull is .Some(p) {
+        places.push(("the pull request's title", std.bytes.of_str(p.title)))
+        places.push(("the pull request's description", std.bytes.of_str(p.body)))
+    }
     for (what, bytes) in pushed.places { places.push((what.clone(), bytes.clone())) }
     let found = tools.find_secrets(places, needles)
     std.Log.log(if found.is_empty() { .Info } else { .Warn }, "server.tools", "landing ${l.id}: searched ${pushed.objects} objects for ${needles.len()} secrets and logins before asking: ${found.len()} found", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Uint(telemetry.COUNT, found.len()), .Str(telemetry.OUTCOME, if found.is_empty() { "clean" } else { "refused" })])
     if !found.is_empty() { return end_asking(l, "refused", tools.found_words(found))? }
     let (forge_runs, earlier, earlier_cut) = ask_lists(all, runs, ends.files, pushed.paths)
-    let login = if gitrepo.is_url(c.repo) { match push_decision(l.by_id, l.session_id, c.repo)?.login { .Some(gl) => gl.account.clone(), .None => "" } } else { "" }
+    let login = ""
+    let kind = tools.Forge.Unknown
+    if gitrepo.is_url(c.repo) && push_decision(l.by_id, l.session_id, c.repo)?.login is .Some(gl) {
+        login = gl.account.clone()
+        kind = match forge.Kind.parse(gl.forge) { .Some(k) => if k == forge.Kind.GitLab { tools.Forge.GitLab } else { tools.Forge.GitHub }, .None => tools.Forge.Unknown }
+    }
+    // Whom the text that goes out notifies: a pull request's title and description, and every
+    // commit message the push sends (the agent's own; Mend's names no one).
+    let texts: Vec<str> = []
+    if pull is .Some(p) {
+        texts.push(p.title.clone())
+        texts.push(p.body.clone())
+    }
+    for m in pushed.messages { texts.push(m.clone()) }
+    let links: Vec<api.AskLink> = []
+    if pull is .Some(p) {
+        for t in [p.title.clone(), p.body.clone()] {
+            for x in tools.links_in(t) { links.push(api.AskLink { words: x.words.clone(), address: x.address.clone(), image: x.image }) }
+        }
+    }
+    let default_base = gitrepo.default_branch(r.git, c.repo)
     let ask = api.PublishAsk {
-        tool: "land", landing: l.id.clone(), branch: l.branch.clone(), repository: c.repo.clone(), login,
+        tool: if pull.is_some() { "pull_request" } else { "land" }, landing: l.id.clone(), branch: l.branch.clone(), repository: c.repo.clone(), login,
         checkpoint: if l.checkpoint_n > 0 { l.checkpoint_n.to_u64() } else { 0 }, commit: l.commit_id.clone(), saved_at: cp.registered_at.clone(),
         files: ends.files.clone(), cut: ends.cut, files_count: all.len(),
         forge_runs_count: forge_runs.len(), forge_runs, forge_runs_unknown: unknown,
         commits: pushed.commits, earlier, earlier_cut,
+        base: match pull { .Some(p) => if p.base.is_empty() { default_base.clone() } else { p.base.clone() }, .None => "" },
+        base_default: if pull.is_some() { default_base.clone() } else { "" },
+        title: match pull { .Some(p) => p.title.clone(), .None => "" },
+        body: match pull { .Some(p) => p.body.clone(), .None => "" },
+        notifies: tools.notifies(texts, kind), links,
     }
     let data = bounded_ask(ask)
-    let title = "The agent wants to push ${l.branch} to ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}"
+    let title = match pull {
+        .Some(p) => "The agent wants to open a pull request from ${l.branch} into ${if p.base.is_empty() { if default_base.is_empty() { "the default branch" } else { default_base } } else { p.base }} of ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}",
+        .None => "The agent wants to push ${l.branch} to ${if c.repo.is_empty() { "the project's repository" } else { c.repo }}",
+    }
     if !store.open_publish_request(l.session_id, l.turn_id, l.id, "publish-${l.id}", title, data, store.REQUEST_WAIT_S)? {
         return end_asking(l, "declined", DECLINED_TURN_OVER)?
     }
@@ -247,6 +280,8 @@ pub struct Pushed {
     pub paths: Vec<str>
     pub commits: u64
     pub objects: u64
+    /// Each commit's message, for whom it notifies.
+    pub messages: Vec<str> = []
 }
 
 pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Result<Pushed, str> needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
@@ -268,6 +303,7 @@ pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Resul
         if sp is .Some(i) { path_of.insert(id, line[i + 1..].clone()) }
     }
     if ids.is_empty() { return .Ok(Pushed { places: [], paths: [], commits: 0, objects: 0 }) }
+    let messages: Vec<str> = []
     let .Some(objs) = batch_read(g, dir, ids) else { return .Err("what the push sends is more than the server searches (${ASK_READ_MAX / 1_048_576} MiB), or could not be read whole") }
     let places: Vec<(str, Vec<u8>)> = []
     let paths: Vec<str> = []
@@ -279,6 +315,7 @@ pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Resul
         if kind == "commit" {
             commits += 1
             places.push(("a commit", body.clone()))
+            messages.push(tools.commit_message(body.view_of()))
         } else if kind == "blob" {
             places.push(("the file ${if path.is_empty() { "with no name" } else { path }}", body.clone()))
             if !path.is_empty() && !named.contains(path) {
@@ -290,7 +327,7 @@ pub fn pushed_objects(g: gitrepo.Git, dir: str, base: str, commit: str) -> Resul
         }
     }
     places.push(("the files' names", std.bytes.of_str(std.text.join(paths, "\n"))))
-    .Ok(Pushed { places, paths, commits, objects: ids.len() })
+    .Ok(Pushed { places, paths, commits, objects: ids.len(), messages })
 }
 
 /// What the push is searched for: each of the project's secrets, every Git login the server keeps,

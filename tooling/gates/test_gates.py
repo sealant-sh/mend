@@ -246,6 +246,11 @@ class Binaries(Tree):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         subprocess.run(["git", "-C", str(self.root), *args], env=env, check=True, capture_output=True)
 
+    def test_outside_a_git_checkout_it_fails_in_words_and_never_passes(self):
+        self.put("apps/a/src/main.blood", "fn main() {}\n")
+        said = self.fails(gates.binaries, says=("needs a git checkout", str(self.root)))
+        self.assertNotIn("Traceback", said)
+
     def test_a_tracked_program_or_big_file_fails_and_an_ignored_or_allowed_one_passes(self):
         self.git("init", "-q")
         self.put("apps/a/src/main.blood", "fn main() {}\n")

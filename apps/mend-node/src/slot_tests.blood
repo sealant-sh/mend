@@ -1,5 +1,16 @@
 namespace node
 
+test "a turn for a workspace its final save froze is refused unopened, with the login's words, only while the login is withdrawn" {
+    let withdrawn = LoginNow { version: 9, files: [], env: [], args: [], brokered: [], refused: "the machine it ran on is drained: the session goes on on another machine" }
+    let usable = LoginNow { version: 10, files: [], env: [], args: [], brokered: [], refused: "" }
+    assert refused_unopened(.Some(withdrawn.clone()), true) == "the machine it ran on is drained: the session goes on on another machine"
+    // Not frozen by a final save: opened, and the agent's start says the same words then.
+    assert refused_unopened(.Some(withdrawn), false) == ""
+    // A usable login, or none yet: opened, and it thaws for the turn.
+    assert refused_unopened(.Some(usable), true) == ""
+    assert refused_unopened(.None, true) == ""
+}
+
 /// A lease whose final save of stop `ask` froze its workspace.
 priv fn frozen_by(ask: u64) -> Option<LeaseFile> { .Some(LeaseFile { session: "s", workspace: "w", worktree: "t", project: "p", epoch: 1, recipient: "", stop_ask: ask, frozen: true }) }
 

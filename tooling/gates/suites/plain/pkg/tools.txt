@@ -1,12 +1,22 @@
 # The tests of pkg/tools that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+tools.GitHub's closing words and references: each keyword with what it closes, as written, and references by themselves
+tools.GitLab's: more closing words, a list after one, `!` merge requests and nested paths
+tools.a commit's message is what follows its headers
+tools.a description that hides what it does is read whole: an HTML comment's mention, a link whose words name another address, a direction override, a team
+tools.a forge not known reads both ways: every closing word and every reference either forge takes
 tools.a path counts where a symlink at or under a run path leads, and a run directory's own name counts
 tools.a secret's value is found wherever it is, long enough, and never said
 tools.an MCP line is a request with its id as it came, a notification, or an error JSON-RPC names
 tools.each character that hides what text is or where it goes is shown as its code point, in place
 tools.every case of the marks in the file web's tests read too is shown as it says
 tools.land's arguments are a name, or words that say what it takes
+tools.links in code that surely is are left out, and ones in code that may not be are listed
+tools.links: inline with a title, an image, reference links, autolinks, bare addresses, HTML, each with its real address
+tools.mentions: a name, a team, a nested group on GitLab; never an address's user, never one in code that surely is
+tools.pull_request's arguments: a name and a title, a description and a base if given, each byte for byte; refused in words otherwise
 tools.random lines never trap MCP's reader, and each is a message, a notification or said bad
 tools.the files a forge runs are found broadly, whatever their case, and through a symlink either way
 tools.the files a forge runs are found in a large change with many links at once
 tools.the secrets search reads 16 MiB against hundreds of values at once
+tools.what is unsure to be code counts as text: an unclosed fence, a stray backtick, HTML's code

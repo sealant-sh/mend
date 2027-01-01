@@ -165,13 +165,17 @@ pub struct PublishAsk {
     pub earlier: Vec<str> = []
     pub earlier_cut: bool = false
     /// For `pull_request`: the base it goes into, and the title and description as the forge is
-    /// sent them.
+    /// sent them. `base_default` is the repository's default branch as the server knows it: a base
+    /// that is not it is shown marked.
     @std.Json(omit_empty) pub base: str = ""
+    @std.Json(omit_empty) pub base_default: str = ""
     @std.Json(omit_empty) pub title: str = ""
     @std.Json(omit_empty) pub body: str = ""
-    /// For `pull_request`, read from the title and description by the server: whom it would
-    /// notify (each `@name`, `@org/team`, and each issue or pull request it would close, as
-    /// `Fixes #41`), and each link as its words and its real address.
+    /// Read by the server from the title and description (`pull_request`) and from every commit
+    /// message the push sends (either tool): whom it would notify, by the forge's reading (each
+    /// `@name` and `@group/team`, each reference such as `#41` or GitLab's `!12`, and each closing
+    /// keyword with what it would close, as written: `Fixes #41`); and, for `pull_request`, each
+    /// link of the title and description as its words and its real address.
     pub notifies: Vec<str> = []
     pub links: Vec<AskLink> = []
 }

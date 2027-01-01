@@ -36,12 +36,37 @@ pub fn publish_refusal(shown: bool, decision: str) -> Option<str> {
     .None
 }
 
+priv fn shown(s: str) -> str { tools.visible(std.bytes.of_str(s).view_of()) }
+
 /// What `mend answer` prints of publish ask `a` of session `short`.
 pub fn publish_text(a: api.PublishAsk, short: str) -> str {
     let lines: Vec<str> = []
-    let under = if a.login.is_empty() { "" } else { ", under your Git login `${tools.visible(std.bytes.of_str(a.login).view_of())}`" }
-    let repo = if a.repository.is_empty() { "the project's repository" } else { tools.visible(std.bytes.of_str(a.repository).view_of()) }
-    lines.push("The agent wants to push `${a.branch}` to $repo$under, with the change saved at ${saved_words(a.saved_at)} (commit `${short_commit(a.commit)}`).")
+    let under = if a.login.is_empty() { "" } else { ", under your Git login `${shown(a.login)}`" }
+    let repo = if a.repository.is_empty() { "the project's repository" } else { shown(a.repository) }
+    if a.tool == "pull_request" {
+        let into = if a.base.is_empty() { "the default branch" } else { "`${shown(a.base)}`" }
+        let marked = if !a.base.is_empty() && !a.base_default.is_empty() && a.base != a.base_default { " (NOT the default branch, `${shown(a.base_default)}`)" } else { "" }
+        lines.push("The agent wants to open a pull request from `${a.branch}` into $into$marked on $repo$under, pushing the change saved at ${saved_words(a.saved_at)} (commit `${short_commit(a.commit)}`) first.")
+        lines.push("Its title and description are the agent's, exactly as the forge is sent them; each character that hides what they are is shown as its code point.")
+        lines.push("Title: ${shown(a.title)}")
+        if a.body.is_empty() {
+            lines.push("Description: none.")
+        } else {
+            lines.push("Description:")
+            for l in shown(a.body).split("\n") { lines.push("  | $l") }
+        }
+        if !a.links.is_empty() {
+            lines.push("Its links go to:")
+            for k in a.links { lines.push("  ${if k.image { "an image, " } else { "" }}\"${shown(k.words)}\" -> ${shown(k.address)}") }
+        }
+    } else {
+        lines.push("The agent wants to push `${a.branch}` to $repo$under, with the change saved at ${saved_words(a.saved_at)} (commit `${short_commit(a.commit)}`).")
+    }
+    if !a.notifies.is_empty() {
+        let who: Vec<str> = []
+        for n in a.notifies { who.push(shown(n)) }
+        lines.push("${if a.tool == "pull_request" { "It" } else { "Its commits' messages" }} would notify, or close: ${std.text.join(who, ", ")}")
+    }
     lines.push("If this repository runs checks on each push, this code runs there.")
     let n = if a.files_count > 0 { a.files_count } else { a.files.len() }
     lines.push("It changes $n file${if n == 1 { "" } else { "s" }}${if a.cut { ", ${a.files.len()} of them shown" } else { "" }}:")

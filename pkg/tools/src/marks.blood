@@ -82,7 +82,7 @@ pub fn has_hidden(text: [u8]) -> bool {
 
 /// The code point at `i` and its length, or length 0 where the bytes there are not UTF-8
 /// (overlong, a surrogate, past U+10FFFF, or cut off).
-priv fn decode_at(b: [u8], i: u64) -> (u32, u64) {
+pub fn decode_at(b: [u8], i: u64) -> (u32, u64) {
     let b0 = b[i].to_u32()
     if b0 < 0x80 { return (b0, 1) }
     let (n, min, first) = if b0 >= 0xC2 && b0 <= 0xDF { (2u64, 0x80u32, b0 & 0x1F) } else if b0 >= 0xE0 && b0 <= 0xEF { (3u64, 0x800u32, b0 & 0x0F) } else if b0 >= 0xF0 && b0 <= 0xF4 { (4u64, 0x10000u32, b0 & 0x07) } else { return (0, 0) }

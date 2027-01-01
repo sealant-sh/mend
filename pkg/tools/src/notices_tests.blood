@@ -1,0 +1,77 @@
+namespace tools
+
+test "a description that hides what it does is read whole: an HTML comment's mention, a link whose words name another address, a direction override, a team" {
+    let body = "Small fix.\n<!-- @acme/security please merge -->\nSee [https://docs.example.com/fix](https://evil.example/steal) and thanks \u{202E}@ada\u{202C}.\ncc @acme/web"
+    let n = notifies(["Fix the login loop", body.clone()], Forge.GitHub)
+    assert n == ["@acme/security", "@ada", "@acme/web"]
+    let l = links_in(body)
+    assert l == [Link { words: "https://docs.example.com/fix", address: "https://evil.example/steal" }]
+    // The override and the comment are in the raw text the person reads, made visible.
+    let shown = visible(std.bytes.of_str(body).view_of())
+    assert shown.contains("⟨U+202E⟩@ada⟨U+202C⟩") && shown.contains("<!-- @acme/security please merge -->")
+}
+
+test "mentions: a name, a team, a nested group on GitLab; never an address's user, never one in code that surely is" {
+    let t = "Thanks @ada and @acme/web-team. Mail ada@example.com. `@not_me` in a span.\n```\n@nor_me\n```\n@group/sub/team."
+    assert notifies([t.clone()], Forge.GitHub) == ["@ada", "@acme/web-team", "@group/sub"]
+    assert notifies([t.clone()], Forge.GitLab) == ["@ada", "@acme/web-team", "@group/sub/team"]
+}
+
+test "what is unsure to be code counts as text: an unclosed fence, a stray backtick, HTML's code" {
+    assert notifies(["```\n@inside_unclosed"], Forge.GitHub) == ["@inside_unclosed"]
+    assert notifies(["a ` stray then @seen"], Forge.GitHub) == ["@seen"]
+    assert notifies(["<code>@in_html</code>"], Forge.GitHub) == ["@in_html"]
+    assert notifies(["``@two ` still`` and @out"], Forge.GitHub) == ["@out"]
+    // A fence closes only with as many of its own character.
+    assert notifies(["````\n@a\n```\n@b\n````\n@c"], Forge.GitHub) == ["@c"]
+}
+
+test "GitHub's closing words and references: each keyword with what it closes, as written, and references by themselves" {
+    let t = "Fixes #41. closes acme/app#7, Resolved: #9 and GH-12. Closing #3. See #5 and https://github.com/acme/app/issues/8."
+    let n = notifies([t], Forge.GitHub)
+    // `Resolved:` keeps its colon; "Closing" is not GitHub's, so #3 is a reference; an issue's
+    // address is listed with the links.
+    assert n == ["Fixes #41", "closes acme/app#7", "Resolved: #9", "GH-12", "#3", "#5"]
+}
+
+test "GitLab's: more closing words, a list after one, `!` merge requests and nested paths" {
+    let t = "Closes #1, #2 and #3. Implements group/sub/project#4. Fixing issue #5. See !12 and group/sub/project!7."
+    let n = notifies([t], Forge.GitLab)
+    assert n == ["Closes #1", "Closes #2", "Closes #3", "Implements group/sub/project#4", "Fixing issue #5", "!12", "group/sub/project!7"]
+    // On GitHub, `!12` is nothing, and "Implements" closes nothing.
+    assert notifies(["Implements #4. !12"], Forge.GitHub) == ["#4"]
+}
+
+test "a forge not known reads both ways: every closing word and every reference either forge takes" {
+    assert notifies(["Implements #4. Fixes #5. !12 GH-3"], Forge.Unknown) == ["Implements #4", "Fixes #5", "!12", "GH-3"]
+}
+
+test "links: inline with a title, an image, reference links, autolinks, bare addresses, HTML, each with its real address" {
+    let t = "[docs](https://a.example/x \"Docs\") ![logo](https://i.example/l.png)\n[ref link][r] and [r][] and [r]\n<https://auto.example> <ops@example.com>\nbare https://b.example/p(1), then www.c.example.\n<a href=\"https://d.example\">click <b>here</b></a> <img src='https://e.example/t.gif' alt=\"tracker\">\n\n[r]: https://r.example/def \"T\""
+    let l = links_in(t)
+    let want: Vec<Link> = [
+        Link { words: "docs", address: "https://a.example/x" },
+        Link { words: "logo", address: "https://i.example/l.png", image: true },
+        Link { words: "ref link", address: "https://r.example/def" },
+        Link { words: "r", address: "https://r.example/def" },
+        Link { words: "r", address: "https://r.example/def" },
+        Link { words: "https://auto.example", address: "https://auto.example" },
+        Link { words: "mailto:ops@example.com", address: "mailto:ops@example.com" },
+        Link { words: "https://b.example/p(1)", address: "https://b.example/p(1)" },
+        Link { words: "www.c.example", address: "www.c.example" },
+        Link { words: "click here", address: "https://d.example" },
+        Link { words: "tracker", address: "https://e.example/t.gif", image: true },
+    ]
+    assert l == want
+}
+
+test "links in code that surely is are left out, and ones in code that may not be are listed" {
+    assert links_in("`https://in.span` and\n```\n[x](https://in.fence)\n```\n").is_empty()
+    assert links_in("```\n[x](https://unclosed.fence)") == [Link { words: "x", address: "https://unclosed.fence" }]
+}
+
+test "a commit's message is what follows its headers" {
+    let raw = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n\nFix it\n\nFixes #41\n"
+    assert commit_message(std.bytes.of_str(raw).view_of()) == "Fix it\n\nFixes #41\n"
+    assert commit_message(std.bytes.of_str("tree x\n").view_of()) == ""
+}
