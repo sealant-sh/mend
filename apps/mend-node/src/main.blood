@@ -277,6 +277,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
     c.codes = words()
     c.codes.append_move(ending_words())
     let q = telemetry.export.Queue.of(c)
+    // Until its server says where reports go (docs/blood-error-reporting.md, "Its nodes"), a node
+    // sends them to a Sentry its own operator named, as before, and never to Mend's makers.
+    if c.sentry.is_some() { q.set_reports(.Own) }
     // A layer that calls C is provided here, in `main`, and nowhere else. Standard output and
     // error wait for room when a parent left them non-blocking (`stdwrite.Waiting`).
     let code = provide { std.tasks.PoolTasks, linux.Sys, ossl.Sys, stdwrite.Sys, stdwrite.Waiting } {

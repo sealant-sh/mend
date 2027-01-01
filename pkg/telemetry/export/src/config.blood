@@ -7,8 +7,12 @@ namespace telemetry.export
 //   `OTEL_EXPORTER_OTLP_HEADERS` (`key=value,...`), `OTEL_EXPORTER_OTLP_CERTIFICATE` (a PEM file of
 //   the CAs its certificate must chain to) and `OTEL_EXPORTER_OTLP_TIMEOUT` (ms) as the
 //   specification says.
-// - `SENTRY_DSN`: errors, as Sentry envelopes. `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`, and
-//   `MEND_SENTRY_CA_FILE` for a Sentry with a CA of its own.
+// - `SENTRY_DSN`: errors, as Sentry envelopes, to the operator's own Sentry. `SENTRY_ENVIRONMENT`,
+//   `SENTRY_RELEASE`, and `MEND_SENTRY_CA_FILE` for a Sentry with a CA of its own.
+// - With no DSN named, the program's built-in one, `MAKERS_DSN`: to the people who make Mend.
+//
+// Neither sends anything until the program is told where reports go (`Queue.set_reports`): errors
+// are off until then (docs/blood-error-reporting.md).
 //
 // Neither a DSN nor a header value is ever in an error's words or a record: both are held in
 // `std.Redacted`.
@@ -22,10 +26,37 @@ pub struct Otlp {
     pub timeout_ms: u64 = 10_000
 }
 
+/// The DSN of the Sentry of the people who make Mend: where a program's errors go when its
+/// operator chose to send them there and named no Sentry of their own. Empty until Mend's owner
+/// gives its value, in a commit of its own: with it empty, a program with no DSN named has nowhere
+/// to send errors. No other DSN is written in the code, its tests or its pages.
+pub const MAKERS_DSN: str = ""
+
+/// Where a program's error reports go: nowhere, to Mend's makers (`MAKERS_DSN`), or to the
+/// operator's own Sentry.
+@derive(Copy, Eq, Show)
+pub enum ReportsTo {
+    Off
+    Makers
+    Own
+}
+
+/// `off`, `makers` or `own`: the word the API, the audit log and records use.
+pub fn ReportsTo.name(r: ReportsTo) -> str {
+    match r { .Off => "off", .Makers => "makers", .Own => "own" }
+}
+
+/// The destination named `name`, or `None`.
+pub fn ReportsTo.parse(name: str) -> Option<ReportsTo> {
+    match name { "off" => .Some(.Off), "makers" => .Some(.Makers), "own" => .Some(.Own), _ => .None }
+}
+
 /// Sentry.
 pub struct Sentry {
     /// Where envelopes go: `https://host[:port]/api/<project>/envelope/`.
     pub url: str
+    /// The DSN's host and port, as a person reads which Sentry it is: nothing of its key or project.
+    pub host: str = ""
     /// The DSN's public key.
     pub key: std.Redacted<str>
     pub environment: str = ""
@@ -39,7 +70,10 @@ pub struct Config {
     pub service: str
     pub version: str
     pub otlp: Option<Otlp> = .None
+    /// The operator's own Sentry, named by `SENTRY_DSN` (or the program's `--sentry-dsn-file`).
     pub sentry: Option<Sentry> = .None
+    /// Mend's makers' Sentry, from `MAKERS_DSN`: only when no DSN is named.
+    pub makers: Option<Sentry> = .None
     /// Records the queue holds before it drops new ones.
     pub capacity: u64 = 2_048
     /// Records sent in one request.
@@ -68,15 +102,38 @@ pub struct ConfigError {
 }
 
 /// Whether anything is exported at all.
-pub fn Config.enabled(c: Config) -> bool { c.otlp.is_some() || c.sentry.is_some() }
+pub fn Config.enabled(c: Config) -> bool { c.otlp.is_some() || c.sentry.is_some() || c.makers.is_some() }
+
+/// Where this program's error reports may go, as it started: its operator's own Sentry when one is
+/// named, else Mend's makers' when the program has their DSN, else nowhere. A DSN named that does
+/// not parse never gets here: `from_env` refuses it, and the program stops.
+pub fn Config.destination(c: Config) -> ReportsTo {
+    if c.sentry.is_some() { return .Own }
+    if c.makers.is_some() { return .Makers }
+    .Off
+}
+
+/// The host of the operator's own Sentry, "" for any other destination.
+pub fn Config.own_host(c: Config) -> str { match c.sentry { .Some(s) => s.host.clone(), .None => "" } }
 
 /// The configuration of `service` at `version`, from the environment.
 pub fn Config.from_env(service: str, version: str) -> Config needs { std.sys.Env } fails { ConfigError } {
+    Config.from_env_with(service, version, std.Redacted.new(""))?
+}
+
+/// `from_env`, with `file_dsn` the DSN a program read from its `--sentry-dsn-file` ("" for none):
+/// named both ways is refused, as is one that does not parse. With none named, the built-in one
+/// (`MAKERS_DSN`, or in a test `MEND_TEST_MAKERS_DSN`) is the makers' destination.
+pub fn Config.from_env_with(service: str, version: str, file_dsn: std.Redacted<str>) -> Config needs { std.sys.Env } fails { ConfigError } {
     let otlp: Option<Otlp> = match nonempty(std.sys.Env.var("OTEL_EXPORTER_OTLP_ENDPOINT")) {
         .Some(endpoint) => .Some(otlp_of(endpoint, nonempty(std.sys.Env.var("OTEL_EXPORTER_OTLP_HEADERS")), nonempty(std.sys.Env.var("OTEL_EXPORTER_OTLP_CERTIFICATE")), nonempty(std.sys.Env.var("OTEL_EXPORTER_OTLP_TIMEOUT")))?),
         .None => .None,
     }
-    let sentry: Option<Sentry> = match nonempty(std.sys.Env.var("SENTRY_DSN")) {
+    let from_file = file_dsn.expose().trim()
+    let env_dsn = nonempty(std.sys.Env.var("SENTRY_DSN"))
+    if env_dsn.is_some() && !from_file.is_empty() { fail ConfigError { why: "a Sentry DSN is named twice, by SENTRY_DSN and by --sentry-dsn-file: name it once" } }
+    let named: Option<str> = if !from_file.is_empty() { .Some(from_file.clone()) } else { env_dsn }
+    let sentry: Option<Sentry> = match named {
         .Some(dsn) => {
             let s = sentry_of(std.Redacted.new(move dsn))?
             .Some(Sentry {
@@ -88,6 +145,17 @@ pub fn Config.from_env(service: str, version: str) -> Config needs { std.sys.Env
         },
         .None => .None,
     }
+    // The makers' only with no DSN named: a named one that does not parse has failed above, and
+    // never falls back to theirs.
+    let makers: Option<Sentry> = if sentry.is_some() { .None } else {
+        let built_in = nonempty(std.sys.Env.var("MEND_TEST_MAKERS_DSN")) ?? MAKERS_DSN
+        if built_in.is_empty() { .None } else {
+            match try sentry_of(std.Redacted.new(built_in)) {
+                .Ok(s) => .Some(Sentry { release: version.clone(), ..s }),
+                .Err(_) => .None,
+            }
+        }
+    }
     let ratio: f64 = match nonempty(std.sys.Env.var("MEND_TRACE_SAMPLE")) {
         .Some(r) => {
             let v = std.num.parse_f64(r) catch { _ => fail ConfigError { why: "MEND_TRACE_SAMPLE is not a number from 0 to 1" } }
@@ -96,7 +164,7 @@ pub fn Config.from_env(service: str, version: str) -> Config needs { std.sys.Env
         },
         .None => 1.0,
     }
-    Config { service: service.clone(), version: version.clone(), otlp, sentry, sample_ratio: ratio }
+    Config { service: service.clone(), version: version.clone(), otlp, sentry, makers, sample_ratio: ratio }
 }
 
 priv fn nonempty(v: Option<str>) -> Option<str> {
@@ -149,7 +217,7 @@ pub fn sentry_of(dsn: std.Redacted<str>) -> Sentry fails { ConfigError } {
     for i in 0..project.len() { if project.byte(i) < '0' || project.byte(i) > '9' { fail bad } }
     let url = "${if tls { "https" } else { "http" }}://$host$prefix/api/$project/envelope/"
     let _ = objstore.parse_url(url) catch { _ => fail bad }
-    Sentry { url, key: std.Redacted.new(move key) }
+    Sentry { url, host: host.clone(), key: std.Redacted.new(move key) }
 }
 
 /// The server's answer to whether a trace is kept: `MEND_TRACE_SAMPLE`'s ratio on the trace's
