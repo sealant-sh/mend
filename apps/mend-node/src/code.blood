@@ -43,52 +43,102 @@ priv enum Poured {
     Cut { why: str, bytes: u64 }
 }
 
-/// git's bundle of `path`, written into process `name`'s input as git makes it, a piece at a
-/// time. The guest refuses more while it has `MAX_INPUT` unwritten, and `write_input` waits for
-/// room, so however slow the guest is the node holds one piece and git waits on its pipe.
-priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str, mut times: PourTimes) -> Poured needs { std.sys.Process, std.sys.Clock } {
+/// What the reader of git's bundle hands on: a piece of exactly `BUNDLE_PIECE` bytes (the last
+/// may be shorter), or how git ended.
+priv enum GitPiece {
+    Bytes(Vec<u8>)
+    Done { ok: bool, why: str }
+}
+
+/// git's bundle of `path`, read on a thread of its own a piece at a time and handed on through
+/// `pieces`, whose one place lets it read the next piece while the node writes the last. Each
+/// piece is exactly `BUNDLE_PIECE` bytes, one `Write` to the guest. A `pieces` closed by the node
+/// (the guest took no more) stops git.
+priv fn read_bundle(path: str, pieces: std.sync.Channel<GitPiece>) needs { std.sys.Process } {
     let cmd = std.sys.command("git")
     cmd.args = bundle_args(path)
     let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
     let child = match move started {
         .Ok(ch) => ch,
-        .Err(e) => return .Cut { why: "cannot run git: ${std.text.show(e.kind)}", bytes: 0 },
+        .Err(e) => {
+            let _ = pieces.send(.Done { ok: false, why: "cannot run git: ${std.text.show(e.kind)}" })
+            return
+        },
     }
     child.close_stdin()
     let piece = std.bytes.Bytes.with_capacity(BUNDLE_PIECE)
-    let bytes: u64 = 0
     let eof = false
     while !eof {
-        let r0 = std.sys.Clock.now()
         let n = try child.read_stdout_some(mut piece)
-        times.git_ns += std.sys.Clock.now() - r0
         match n {
             .Ok(0) => eof = true,
             .Ok(_) => {},
             .Err(e) => {
                 child.abort()
-                return .Cut { why: "reading git's bundle: ${std.text.show(e.kind)}", bytes }
+                let _ = pieces.send(.Done { ok: false, why: "reading git's bundle: ${std.text.show(e.kind)}" })
+                return
             },
         }
-        if piece.len() >= BUNDLE_PIECE || (eof && piece.len() > 0) {
-            let p0 = std.sys.Clock.now()
-            let wrote = try c.write_input_counted(name, piece.view_of(), mut times.waits)
-            times.put_ns += std.sys.Clock.now() - p0
-            times.pieces += 1
-            if wrote is .Err(e) {
+        // Exactly a piece at a time: what git gave past it waits for the next.
+        while piece.len() >= BUNDLE_PIECE || (eof && piece.len() > 0) {
+            let take = std.num.min(BUNDLE_PIECE, piece.len())
+            let out: Vec<u8> = piece.view_range(0, take).to_vec()
+            let rest = piece.len() - take
+            piece.copy_within(0, take, rest)
+            piece.truncate(rest)
+            if pieces.send(.Bytes(out)).is_err() {
                 child.abort()
-                return .Cut { why: "the workspace took no more of it: ${show_error(e)}", bytes }
+                return
             }
-            bytes += piece.len()
-            piece.truncate(0)
         }
     }
-    let out = try child.close()
-    match out {
-        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => .Whole { bytes },
-        .Ok(o) => .Cut { why: "git bundle create: ${std.text.show(o.status)}: ${o.stderr.trim()}", bytes },
-        .Err(e) => .Cut { why: "git bundle create: ${std.text.show(e.kind)}", bytes },
+    let closed = try child.close()
+    let _ = match closed {
+        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => pieces.send(.Done { ok: true, why: "" }),
+        .Ok(o) => pieces.send(.Done { ok: false, why: "git bundle create: ${std.text.show(o.status)}: ${o.stderr.trim()}" }),
+        .Err(e) => pieces.send(.Done { ok: false, why: "git bundle create: ${std.text.show(e.kind)}" }),
     }
+}
+
+/// git's bundle of `path`, written into process `name`'s input as git makes it, a piece at a
+/// time, git reading the next piece while the guest takes the last (`read_bundle`). The guest
+/// refuses more while it has `MAX_INPUT` unwritten, and `write_input` waits for room, so however
+/// slow the guest is the node holds two pieces and git waits on its pipe.
+priv fn pour(mut c: guesthost.Conn<runtime.Channel>, name: str, path: str, mut times: PourTimes) -> Poured needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let pieces: std.sync.Channel<GitPiece> = std.sync.Channel.new(1)
+    let bytes: u64 = 0
+    let result: Poured = .Cut { why: "git's bundle ended before git said how", bytes: 0 }
+    scope {
+        let reader = fork { read_bundle(path, pieces) }
+        loop {
+            let r0 = std.sys.Clock.now()
+            let got = try pieces.recv()
+            times.git_ns += std.sys.Clock.now() - r0
+            match move got {
+                .Ok(.Bytes(b)) => {
+                    let p0 = std.sys.Clock.now()
+                    let wrote = try c.write_input_counted(name, b.view_of(), mut times.waits)
+                    times.put_ns += std.sys.Clock.now() - p0
+                    times.pieces += 1
+                    if wrote is .Err(e) {
+                        result = .Cut { why: "the workspace took no more of it: ${show_error(e)}", bytes }
+                        break
+                    }
+                    bytes += b.len()
+                },
+                .Ok(.Done { ok, why }) => {
+                    result = if ok { Poured.Whole { bytes } } else { Poured.Cut { why: why.clone(), bytes } }
+                    break
+                },
+                .Err(_) => break,
+            }
+        }
+        // A reader still sending (the guest took no more) finds the channel closed, and stops git.
+        std.sync.Channel.close(pieces)
+        std.tasks.Task.join_ok(move reader)
+    }
+    std.sync.Channel.close_drain(move pieces, { move _ => () })
+    result
 }
 
 /// Whether a process's words say a disk was full.
@@ -104,7 +154,7 @@ priv fn mib(bytes: u64) -> str { "${bytes / 1_048_576} MiB" }
 /// closed, and so may be cloned, only once git has exited 0: a bundle git cut short (an object
 /// it could not read, the repository repacked under it) never is. Then the guest's process is
 /// stopped, what it wrote removed, and git's own words said. Returns the bundle's size.
-priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str, mut times: PourTimes) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Random } fails { Broke } {
+priv fn send_bundle(mut c: guesthost.Conn<runtime.Channel>, user: str, path: str, to: str, mut times: PourTimes) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Broke } {
     let name = exec_start(mut c, user, ["sh", "-c", "umask 077 && exec cat > \"$1\"", "mend-bundle", to.clone()], "/", [])?
     match pour(mut c, name, path, mut times) {
         .Whole { bytes } => {
@@ -145,7 +195,7 @@ priv fn is_shallow(path: str) -> bool needs { std.sys.Process } {
 /// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
-pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broke } {
+pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str) -> str needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     // A start cut short (a node that died mid-stream) may have left its bundle, under a name of
     // its own, up to the repository's size: it goes with the clone.
     need(exec(mut c, user, ["sh", "-c", "rm -rf \"$1\" /tmp/mend-code-*.bundle", "mend-clear", REPO], "/", [])?, "clear $REPO and any bundle left in /tmp")?
