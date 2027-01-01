@@ -314,6 +314,123 @@ nothing to the clipboard (OSC 52 off), opens no link without a click that shows 
 and keeps a title a program sets inside its own tab; its renderer writes no HTML and passes
 Trusted Types. In `mend shell` the bytes are the person's terminal's, as above.
 
+## The console
+
+**The emulator, in a frame of its own.** The console draws a terminal with xterm.js 6.0.0 in
+`<iframe sandbox="allow-scripts" src="/frame/terminal">`, a page of its own (`web/terminal.html`, a
+second entry of the console's build), with no origin of its own. What a shell prints, the agent's
+or a repository's, then reaches no cookie, no storage and no API even through a hole in the
+emulator. The console keeps the WebSocket and its ticket; the frame never sees either. Nothing in
+the frame scrolls but xterm's own viewport: its html, body and `#terminal` are `overflow: clip`,
+since a box that is only `hidden` is still scrolled to bring a focused element into view, and a
+narrowed frame's textarea, still at the wide screen's cursor until xterm draws again, shifted every
+row some 70 px left on a phone.
+
+- **Its policy** (`FRAME_CSP`, `apps/mend-server/src/console.blood`): `default-src 'none';
+  script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self';
+  connect-src 'none'; frame-ancestors 'self'`, Trusted Types as in the console, and `sandbox
+  allow-scripts`, so the page has no origin even when opened directly at `/frame/terminal`. Inline styles are
+  the emulator's, and only here: the console's own policy (`CONSOLE_CSP`) stays as it was, with
+  `frame-src 'self'` added.
+- **Its files, by name.** A frame with no origin loads its script and stylesheet as cross-origin
+  requests. The build's `manifest.json` names the frame's files (`frame`: its page, and what Vite's
+  manifest says it loads, followed through its imports), and the server gives those alone
+  `Access-Control-Allow-Origin: *`, never a path or a pattern. They hold nothing of anyone's. A
+  manifest that names a frame file the build lacks is a console not served.
+- **Its messages** (`web/src/terminal/messages.ts`), each side taking only these shapes, only from
+  the other's window (the console checks `e.source` and the opaque origin `"null"`; the frame checks
+  `window.parent` and posts to the console's origin, read from its own address):
+  - to the frame: `out` (bytes, at most 1 MiB, with the console's epoch), `reset`, `ended`, `key`
+    (a phone's arrow, by name), `theme` (plain colours, the 16 ANSI ones among them, and a font
+    size), `focus`;
+  - from the frame: `ready` and `size` (rows 1–500, cols 1–1,000), `themed`, `in` (keys, at most
+    64 KiB, and whether a person's event gave them; a longer paste comes in pieces, never
+    splitting a surrogate pair), `title` (200), `link`
+    (an address, 2,048), `drawn` (bytes, and the epoch they came with), `copied`, `copy` (1 MiB),
+    `leave`.
+- **Back-pressure.** A browser can't stop reading a WebSocket, so the server's 1 MiB cut for a slow
+  viewer may never come (a hidden tab's timers slow its drawing). The frame says what it drew
+  (xterm's `write` callback). The console gives it at most 1 MiB it hasn't drawn, whatever was
+  started afresh since, and holds the rest (`Backlog`, `web/src/lib/terminal.ts`, tested with a
+  frame that draws slowly however often too much is held). Past 8 MiB held, it drops what it holds,
+  says output was skipped (in a line of its own outside the terminal's text), closes with 4100 and
+  attaches again to the same terminal, once the page is shown: the node replays the screen as it
+  is, with the modes in force (the alternate screen, a hidden cursor, bracketed paste, application
+  keys), which a tail kept in the browser could not set again. A reset from the server goes to
+  xterm as `ESC c`, written in its turn, so nothing given before it is drawn after it (xterm's own
+  `reset()` leaves its write buffer to be drawn after).
+- **Old questions drawn again.** A replay may hold questions to the terminal (`ESC[6n`, `ESC[c`,
+  colour queries), which xterm answers as if typed. From `replay` until the frame has drawn
+  everything before `live` (by the frame's `drawn`, not `live`'s arrival), the console drops what
+  is both shaped, as a whole, like one of xterm 6.0.0's answers (cursor place, device attributes,
+  status, mode reports, window reports, colours, DECRQSS; `answerShaped` names the lines of
+  xterm's source) and not given by a person's key, paste, input or composition event (the frame
+  tags each `in` it gives while one is under way). Everything else is a person's and goes, in
+  order: keys typed as a line comes back (between the socket's `open` and the attach's `replay`,
+  and inside it), and a phone's or an input method's text, which xterm gives after its event.
+- **Copy, paste, links, titles.** Ctrl+Shift+C (⌘C) copies the selection, at most 1 MiB, with the
+  browser's own copy in the frame (`execCommand("copy")` on the person's key), which needs no https:
+  many people reach their own server over plain http, where the page has no `navigator.clipboard`.
+  Where the frame's copy is refused, it sends the selection to the console, which writes it only
+  while `navigator.userActivation.isActive`; where it can't (plain http, or the browser refuses),
+  it says so in words. Either way a key in the frame allows a copy for a few seconds, so a
+  compromised frame could put text of its own on the clipboard just after any key typed in it:
+  paste what came from a terminal with the care owed to what a program printed. Paste is the
+  browser's own, Ctrl+Shift+V (⌘V); Ctrl+V is the shell's ^V. A link the shell prints (OSC 8) is only reported: the console shows its address in a
+  dialog of its own and opens http and https alone, with `noopener`. OSC 52 is off (no clipboard
+  add-on). A title a program sets stays in its terminal's entry; the shell's own `user@host:
+  directory`, which every prompt sets, does not (a workspace's host name is `mend`, so the prompt
+  is `agent@mend:/workspace/repo$`).
+- **Keyboard.** Tab is the shell's; Esc then Tab, with nothing typed between, leaves the terminal
+  (Esc then Shift+Tab goes back), so no keyboard is trapped. On a phone a row of keys a phone lacks:
+  Ctrl+C, Esc, Tab, the arrows, `/`, `-`, `|`, and a Ctrl that takes the next key and goes off. An
+  arrow goes to the frame by name, which sends `ESC O A` once a program turned on application
+  cursor keys (less, htop, anything with ncurses) and `ESC [ A` otherwise.
+- **Ending and leaving.** Only a terminal's × ends its shell: "End Terminal N" closes with 1000.
+  Looking at Change or Conversation only hides the terminals (kept mounted, their frames never
+  moved, never fitted to no size). Leaving the session or the page detaches them: the console
+  closes with 4100 (a page closing, with 1001), and the shell runs on. × while the ticket is asked
+  for opens nothing and closes the terminal the ticket names (`CloseTerminal`), so its place among
+  the four is free at once; × while the socket connects closes it with 1000 as it opens. A socket
+  that closes before it opens (a server started again forgets its tickets) is asked for once more,
+  with the same `attach`: a fresh one fresh, since the server frees a terminal whose socket never
+  opened.
+- **A line that drops.** A close that isn't an ending the server said (1006, 1005, 1001 while the
+  server starts again, 1011 when a machine's line goes) keeps the pane and its last screen,
+  dimmed, with "Connection lost. Reconnecting…" in a line of its own, and attaches again to the
+  same terminal: at once, then after 1, 2, 4, 8 and 15 s, for a minute. It tries at once when the
+  page is shown or the browser is online again, and never while the page is hidden. Keys typed
+  meanwhile go nowhere, and nothing types them later. The server not there yet, or there before
+  its machine (`not_running`), is another try; `no_terminal` says "The shell ended while the
+  connection was down." and stops, as access gone does, in its words. After the minute: "Couldn't
+  reconnect. The shell keeps running for 10 minutes.", with Try again. A pane whose shell may still
+  run keeps its terminal; an ended one never hides it from the list of those running without a
+  window.
+- **Coming back.** The tab remembers which terminals it left, and when (its session storage).
+  Back on the session's Terminal tab it attaches to them at once: each attach answers `replay`, the
+  recent output, then `live`. It reads the list first only so as not to take a terminal another
+  window shows: one still shown attached more than 5 s after this tab left it is left to that
+  window; sooner, it is this tab's own old viewer, not yet seen gone, and the new attach wins. The
+  list of those running without a window offers Close (`CloseTerminal`) and Open again for the rest.
+- **Colours.** The terminal follows the console's light or dark theme from its first paint (the
+  frame is shown once it says `themed`). Its 16 ANSI colours are chosen to read at 4.5:1 or more on
+  each background (`web/src/lib/terminal.ts`, measured in its test).
+- **Tests** run against the server's stand-in shell (`MEND_SERVER_TEST_TERMINALS`): the browser
+  suite's `terminal.spec.ts` reads what the console sends off the socket itself, holds a ticket or a
+  socket at each moment (`page.route`, `page.routeWebSocket`), and the states `terminal-*` picture
+  each state in light and dark at 1280 and 390 px. The stand-in's terminals never detach, so
+  leaving and coming back is tested on a real node: `console_node_e2e_tests.blood` (suite
+  `console-node`, in CI's `landing` job) starts the server with the console's build, a node and a
+  Docker workspace, and runs `web/e2e/node` in Chromium: typed in a real shell and read back, a
+  coloured listing and diff, a resize reaching the PTY, `top` and `vi` run and left, the session
+  left and the same shell attached to again, the server stopped and started again while the
+  terminal is open and the same shell taking keys with no click, with pictures kept three days.
+
+**Two checks need what the browser suite hasn't:** a real phone, for its keyboard over the terminal
+(the key row staying above it and the prompt in view), and a real screen reader (VoiceOver or
+NVDA), for new output heard as it comes without the whole screen read again. Both are asked of a
+person once it is built.
+
 ## The pieces, in order
 
 1. **Access and the API, with the WebSocket** (one PR, #2440): `OpenTerminal`, the audit

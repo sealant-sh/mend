@@ -32,6 +32,7 @@
     - tab "Conversation" [selected]
     - tab "Change"
     - tab "Saves"
+    - tab "Terminal"
   - tabpanel "Conversation":
     - region "Where it could run":
       - paragraph: "No machine can run it: none is paired for you or the organization; pair one with mend node pair."

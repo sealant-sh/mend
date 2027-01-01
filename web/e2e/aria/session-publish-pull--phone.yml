@@ -8,6 +8,7 @@
     - tab "Conversation" [selected]
     - tab "Change"
     - tab "Saves"
+    - tab "Terminal"
   - tabpanel "Conversation":
     - article "Turn 1":
       - paragraph: Fix the login redirect loop and open a pull request.

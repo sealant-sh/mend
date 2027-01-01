@@ -14,3 +14,7 @@ pub fn console_pages() -> Vec<str> {
 
 /// The path the console's files answer at: `/assets/<name>`, `*file` the rest.
 pub const CONSOLE_ASSETS: str = "/assets/*file"
+
+/// The terminal's frame: a page of its own, which the console embeds sandboxed
+/// (docs/blood-terminals.md, "The console").
+pub const CONSOLE_FRAME: str = "/frame/terminal"

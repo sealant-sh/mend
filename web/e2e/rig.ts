@@ -193,6 +193,8 @@ export interface ServerOptions {
   readonly settle?: () => Promise<void>;
   /** A store and repositories of its own (`--store`, `--repos`, with the key), so it answers a session's change. */
   readonly keepsChanges?: boolean;
+  /** Terminals answered by the server's stand-in shell, with no node (`MEND_SERVER_TEST_TERMINALS`): it echoes, and obeys `:emit N`, `:skip N`, `:replay N` and `:end WHY [STATUS]`. */
+  readonly terminals?: boolean;
 }
 
 /** Where a server with `keepsChanges` keeps its repositories: `<repos>/<project>.git` is a project's. */
@@ -283,7 +285,7 @@ export const startServer = async (db: string, web: string, scratch: string, opti
     const forgeArgs = options.forge === undefined ? [] : ["--forge-host", "forge.localhost", "--forge-host", "gitlab.localhost", "--forge-ca-file", options.forge.caFile];
     child = spawn(SERVER_BIN, ["--listen", `127.0.0.1:${port}`, "--database-url", db, "--web", dir, ...keyArgs, ...changeArgs, ...forgeArgs], {
       // A clean environment: nothing of the machine's own Mend reaches the server under test.
-      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", MEND_LOG_FORMAT: "json", HOME: scratch, ...(process.env["LD_LIBRARY_PATH"] === undefined ? {} : { LD_LIBRARY_PATH: process.env["LD_LIBRARY_PATH"] }) },
+      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", MEND_LOG_FORMAT: "json", HOME: scratch, ...(options.terminals === true ? { MEND_SERVER_TEST_TERMINALS: "1" } : {}), ...(process.env["LD_LIBRARY_PATH"] === undefined ? {} : { LD_LIBRARY_PATH: process.env["LD_LIBRARY_PATH"] }) },
       stdio: ["ignore", fd, fd],
     });
     closeSync(fd);

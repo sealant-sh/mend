@@ -123,6 +123,7 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
             b.add_with_plan(.Get, pages[i], CONSOLE_PAGE_FIRST + i.to_u32(), .Discard)?
         }
         b.add_with_plan(.Get, api.CONSOLE_ASSETS, CONSOLE_ASSETS_ROUTE, .Discard)?
+        b.add_with_plan(.Get, api.CONSOLE_FRAME, CONSOLE_FRAME_ROUTE, .Discard)?
         for r in api.Route.all() {
             let plan: http.BodyPlan = if r == api.Route.Health {
                 .Discard
@@ -149,6 +150,7 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
         if meta.route_id == NODE_TERMINAL_ROUTE { return node_terminal_upgrade(meta, req) }
         if is_console_page(meta.route_id) { return .Reply(console_page(console, req)) }
         if meta.route_id == CONSOLE_ASSETS_ROUTE { return .Reply(console_asset(console, req)) }
+        if meta.route_id == CONSOLE_FRAME_ROUTE { return .Reply(console_frame(console, req)) }
         // Worker routes only land here when no worker lane is wired.
         error_reply(503, "unavailable", "the server is starting or stopping")
     }

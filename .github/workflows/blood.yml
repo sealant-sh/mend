@@ -747,6 +747,41 @@ jobs:
           MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
           MEND_NODE_TEST_IMAGE: mend-base:ci
         run: python3 -I tooling/gates/gates.py run landing
+      # The console's terminal on the same kit, in a browser (console_node_e2e_tests.blood): a
+      # real shell typed in and read back, coloured, resized, top and vi run and left. Its pictures
+      # are kept a few days; everything in them is made up.
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: web/.node-version
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: The console's build and Chromium
+        run: |
+          pnpm -C web install --frozen-lockfile
+          pnpm -C web build
+          pnpm -C web exec playwright install --with-deps chromium
+      - name: The console's terminal on a real node
+        shell: bash
+        env:
+          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_WEB_DIST: ${{ github.workspace }}/web/dist
+          MEND_WEB_DIR: ${{ github.workspace }}/web
+        run: python3 -I tooling/gates/gates.py run console-node
+      - name: Keep the terminal's pictures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: console-terminal-node
+          path: web/e2e/.out/node
+          retention-days: 3
+          if-no-files-found: warn
   # People, organizations and access on the real server: every route as two organizations'
   # people, a stranger and no one; tokens where they do not belong; races of invitations, roles
   # and a removal; links used twice; ten thousand wrong passwords and a hundred sign-ins at once,

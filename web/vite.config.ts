@@ -26,7 +26,7 @@ const buildId = (): string => {
   const given = process.env["MEND_BUILD_ID"];
   if (given !== undefined && given !== "") return given;
   const hash = createHash("sha256");
-  for (const file of [...filesOf(join(here, "src")), ...filesOf(join(here, "ui", "src")), join(here, "pnpm-lock.yaml"), join(here, "index.html")].sort()) {
+  for (const file of [...filesOf(join(here, "src")), ...filesOf(join(here, "ui", "src")), join(here, "pnpm-lock.yaml"), join(here, "index.html"), join(here, "terminal.html")].sort()) {
     hash.update(relative(here, file));
     hash.update(readFileSync(file));
   }
@@ -58,6 +58,13 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     // The first load's budget is scripts/budget.mjs's, gzipped; Vite's own warning counts raw bytes.
     chunkSizeWarningLimit: 1024,
+    // Two pages: the console, and the terminal's frame, a document of its own the console embeds
+    // sandboxed (docs/blood-terminals.md). Vite's manifest says which files the frame loads, for
+    // scripts/manifest.mjs to name them to the server.
+    manifest: true,
+    rollupOptions: {
+      input: { main: join(here, "index.html"), terminal: join(here, "terminal.html") },
+    },
   },
   server: {
     // `pnpm dev` against a server on this machine: the API and the console from one origin, as
