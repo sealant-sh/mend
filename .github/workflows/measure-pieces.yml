@@ -63,6 +63,12 @@ jobs:
           sleep 1
           for p in 524288 524288 32768; do ./out/mend-guest-static bench --socket "$RUNNER_TEMP/h.sock" --mib 82 --piece $p; done
           docker rm -f mend-bench
+          # The node's own Conn, into a guest started with the workspace's own flags: to nothing,
+          # and to a file on the container's disk, as a bundle goes.
+          docker run -d --name mend-bench2 --network none --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add FOWNER --security-opt no-new-privileges --pids-limit 4096 --log-driver local -v "$PWD/out/mend-guest-static:/g:ro" --entrypoint /g mend-base:ci serve --socket /tmp/g.sock --state /tmp/gs
+          sleep 2
+          for t in /dev/null /dev/null /tmp/b1.bundle /tmp/b2.bundle /tmp/b3.bundle; do ./out/mend-node bench-pour mend-bench2 82 $t; done
+          docker rm -f mend-bench2
       - name: Five new sessions of the common shape, in containers
         shell: bash
         env:

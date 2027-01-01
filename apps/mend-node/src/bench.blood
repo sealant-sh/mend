@@ -1,0 +1,52 @@
+namespace node
+
+// MEASURING ONLY, never merged: `mend-node bench-pour CONTAINER MIB` pours MIB MiB into a
+// `cat > /dev/null` of the guest in CONTAINER (started as `/g serve --socket /tmp/g.sock`), through
+// the node's own `guesthost.Conn` over a `runtime.Channel` to `docker exec -i ... /g connect`, as a
+// start's bundle goes, a piece of `BUNDLE_PIECE` at a time. It says the encoding's own time for a
+// piece apart from the calls' sending and replies.
+
+pub fn bench_pour(container: str, mib: u64, to: str = "/dev/null") -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let cmd = std.sys.command("docker")
+    cmd.args = ["exec", "--interactive", "--user", "0:0", container.clone(), "/g", "connect", "--socket", "/tmp/g.sock"]
+    let spawned = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+    let .Ok(child) = spawned else {
+        std.sys.Stdio.eprintln("bench: cannot run docker")
+        return 1
+    }
+    let c = guesthost.Conn.open(runtime.Channel.from_process(child))
+    let name = "pour-${std.sys.Clock.now()}"
+    let started = try c.start(guestproto.Start { name: name.clone(), argv: ["sh", "-c", "exec cat > \"$1\"", "bench", to.clone()], env: ["PATH=/usr/bin:/bin"], cwd: "/", user: .Current, io: .Pipes })
+    let data: Vec<u8> = []
+    for i in 0..BUNDLE_PIECE { data.push((i % 251).to_u8()) }
+    // The encoding alone: the request's copy, its encoding and its frame, as `Conn.send` makes them.
+    let e0 = std.sys.Clock.now()
+    let frames: u64 = 20
+    let frame_bad = false
+    for k in 0..frames {
+        let body = guestproto.encode_call(guestproto.Call { id: k, request: guestproto.Request.Write { name: name.clone(), data: data.clone() } })
+        let framed = try wire.frame(body.view_of(), guesthost.FRAME_MAX)
+        if framed.is_err() { frame_bad = true }
+    }
+    let enc_ns = (std.sys.Clock.now() - e0) / frames
+    let waits = guesthost.InputWaits {}
+    let pieces = mib * 2
+    let t0 = std.sys.Clock.now()
+    let failed = if frame_bad { "a frame over the limit" } else { "" }
+    if started.is_ok() && !frame_bad {
+        for _ in 0..pieces {
+            let wrote = try c.write_input_counted(name, data.view_of(), mut waits)
+            if wrote is .Err(e) {
+                failed = std.text.show(e)
+                break
+            }
+        }
+    } else {
+        failed = "start: ${std.text.show(started)}"
+    }
+    let all = std.sys.Clock.now() - t0
+    let n = std.num.max(waits.calls, 1)
+    std.sys.Stdio.eprintln("bench-pour: $mib MiB in ${waits.calls} calls in ${all / 1_000_000} ms, ${all / n / 1000} us a call (sending ${waits.send_ns / n / 1000} us, of it encoding ${enc_ns / 1000} us; the reply after ${waits.reply_ns / n / 1000} us); input full ${waits.full} times${if failed.is_empty() { "" } else { "; failed: $failed" }}")
+    runtime.Channel.close(c.into_stream())
+    if failed.is_empty() { 0 } else { 1 }
+}

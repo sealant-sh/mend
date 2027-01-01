@@ -307,6 +307,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Proc
 /// Runs `command`: `serve`, or one a person runs.
 priv fn node_main(name: str, command: str, rest: Vec<str>, q: telemetry.export.Queue, level: std.log.Level) -> u8 needs { std.Log, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, linux.Sys, ossl.Sys, stdwrite.Sys } {
     {
+        // MEASURING DRAFT ONLY.
+        if command == "bench-pour" && rest.len() >= 2 { return bench_pour(rest[0], std.num.parse_u64(rest[1]) ?? 82, rest.get_cloned(2) ?? "/dev/null") }
         // A machine's own commands: no runtime is needed.
         if command == "pair" || command == "rotate-token" || command == "install" || command == "uninstall" {
             let done = try machine_command(command, rest)
