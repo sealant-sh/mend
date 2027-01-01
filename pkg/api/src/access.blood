@@ -220,6 +220,13 @@ pub struct Departed {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct ShareDraft { pub shared: bool }
 
+/// `POST /projects/{id}/name`: the project's new name, checked as a new project's is.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct RenameDraft { pub name: str }
+
+/// Why a rename is refused, or "".
+pub fn RenameDraft.problem(d: RenameDraft) -> str { check_name("name", d.name, false) }
+
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct KeyDraft {
     pub name: str

@@ -342,6 +342,13 @@ test "a host a Restricted workspace is refused is said once in its session, with
                 check(mut failures, shared.status == (std.sys.Exit.Code { code: 0 }), "mend project share by name worked: ${shared.stdout}")
                 let projects = call(port, "GET", "/projects", r.key, "")?
                 check(mut failures, projects.body.contains("\"shared\":true") || projects.body.contains("\"shared\": true"), "the project reads as shared: ${projects.body}")
+                // Renamed by key, by its name; read back, and its policy still found by the new one.
+                let renamed = sh_run("$at project rename net 'net two' 2>&1")?
+                check(mut failures, renamed.status == (std.sys.Exit.Code { code: 0 }), "mend project rename worked: ${renamed.stdout}")
+                let after_rename = call(port, "GET", "/projects", r.key, "")?
+                check(mut failures, after_rename.body.contains("net two"), "the project reads as renamed: ${after_rename.body}")
+                let by_new = sh_run("$at project network 'net two' 2>&1")?
+                check(mut failures, by_new.status == (std.sys.Exit.Code { code: 0 }) && by_new.stdout.contains("pypi.org"), "the renamed project is found by its new name: ${by_new.stdout}")
             }
         }
         check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
