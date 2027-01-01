@@ -232,7 +232,13 @@ priv fn Viewer.unsent(v: Viewer) -> u64 { v.out.len() - v.sent }
 
 priv fn Viewer.behind(v: Viewer) -> bool { v.unsent() > RELAY_LAG_MAX }
 
-priv fn Viewer.queue(mut v: Viewer, frame: std.bytes.Bytes) { v.out.push_bytes(frame.view_of()) }
+/// Queues `frame` for the viewer, unless its close is queued already: no frame follows a close
+/// (RFC 6455), and a browser fails a connection that gets one, losing the close's code and reason.
+/// `end` queues its last words before the close.
+priv fn Viewer.queue(mut v: Viewer, frame: std.bytes.Bytes) {
+    if v.closing_ms != 0 { return }
+    v.out.push_bytes(frame.view_of())
+}
 
 /// Terminal bytes for the viewer, in frames of at most `api.TERMINAL_OUTPUT_MAX`; skipped while
 /// it is too far behind.
@@ -413,6 +419,9 @@ priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.s
     }
     if v.rx.is_empty() { return busy }
     for f in viewer_frames(mut v.rx, RELAY_FRAMES_PER_TURN) {
+        // Once it ends, nothing more it sent is acted on: what it typed after the end reaches no
+        // shell, and is answered with nothing after the close.
+        if v.closing_ms != 0 || v.done { break }
         match f {
             .Input { bytes } => {
                 v.bytes_in += bytes.len()
