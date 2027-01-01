@@ -8,6 +8,7 @@ mend.server.a collector that is slow, refuses, hangs, is frozen or is dead chang
 mend.server.a deleted project that cannot be purged is said and passed over, and the projects after it are purged in the same look
 mend.server.a deleted session that cannot be purged is said and passed over, and the sessions after it are purged in the same look
 mend.server.a drain's stop goes after its login's withdrawal, drained by the stop's own row though the engine's copy of the machines is older than the drain
+mend.server.a forge's repository is kept on the machine as the forge lists it for each person: a pull request's head never comes, a second session takes the kept pack, and one the forge refuses gets nothing of it
 mend.server.a host a Restricted workspace is refused is said once in its session, with what an owner can do only where one can, and in no log
 mend.server.a landing pushes with the person's Git login: pinned, never forced, once when cut off, asked first in another's project, refused in the forge's words, and no part of the login in any word
 mend.server.a machine whose image could not be prepared is passed over: a new session goes to the one whose image is ready, and the machines say which

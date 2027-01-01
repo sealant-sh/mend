@@ -13,9 +13,11 @@ node.a change to a record that is gone leaves it gone, a stop's first word is ke
 node.a changed network policy waits a few seconds for the logins its proxy holds, then goes without them
 node.a child started while SIGTERM and SIGINT are watched blocks no signal, whichever way it starts
 node.a failed preparation tries again further and further apart, at most ten minutes
+node.a fetch git refused object by object is told apart from one that failed otherwise, and git's words never keep a token
 node.a first start on a fresh machine takes the pair's lock and keeps its pack, and a second start meanwhile goes unkept
 node.a frame for the server that does not go detaches a terminal when the line broke, and ends it only for the node's own fault
 node.a gap in the passes, the machine asleep or the node down, gives a fresh 10 minutes
+node.a forge's kept repository takes the kept pack as its own, linked, counted once, and goes on with a newer pack
 node.a guest that no longer has the process, or has it stopped already, counts as stopped
 node.a hello waits a quarter of a second for each proxy's word, three seconds for all, well inside the server's ten
 node.a host the session's own agent calls by itself is marked as that, only when refused as not listed
@@ -81,6 +83,7 @@ node.contract: an answer that cannot be read, or the end of the output, is unkno
 node.every code the node's sources send is one of its words
 node.lingering is said as it is, and not knowing is not a no
 node.no key for 12 hours stops a terminal, attached or not, counted from its last key
+node.of what a forge lists only HEAD, its branch, branches and tags count: a pull request's head is never kept
 node.one that may still run, or whose runtime cannot say, is never made again
 node.only a workspace this start made, not running, with no base or no record, is made again
 node.records are changed on disk under their lock, and the serve's start unattaches them all
@@ -93,6 +96,9 @@ node.the model catches a replaced worker that stops the shell its newer viewer u
 node.the model catches a sweep that writes back a stale copy of the record
 node.the model catches an old worker whose writes are taken after a newer one attached
 node.the modes set before the cut are said first, and none set after it, or reset before it
+node.the bridge's host and port come from an https address alone, with no login in it
+node.the fetch wants the listed ids by id, into the kept repository, and its git inherits nothing
+node.the kept repository's refs become the listed ones and no other, so its next fetch says what it has
 node.the names git index-pack and sha1sum give are read only when they are names
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
 node.the pack's git looks for no delta for a loose file of 8 MiB or more, reads its tips on its input and writes the pack on its output

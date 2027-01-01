@@ -360,24 +360,42 @@ priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, pa
         .Ok(f) => f,
         .Err(why) => fail broke("$path: $why"),
     }
+    let listed = !keep.root.is_empty() && kept_listed(kept_list(keep.root), keep.project, repo)
+    let lock: Option<std.sys.Fs.Lock> = if listed { kept_lock(keep.root, keep.project, repo) } else { .None }
+    pack_refs_in(mut c, user, repo, path, refs, format, scratch_root, keep, move lock, false)?
+}
+
+/// The pack of `refs` (in `format`) of the repository at `path` put in `REPO`, as `pack_in` says,
+/// for `repo`, whose pair `lock` holds when what is kept may be used and kept: the pack kept for
+/// this very set goes in as it is, else the one made now is kept in its place. For a forge's
+/// repository (`forge`), the kept repository `path` then takes the kept pack as its own.
+priv fn pack_refs_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, path: str, refs: Refs, format: str, scratch_root: str, keep: KeepAt, move lock: Option<std.sys.Fs.Lock>, forge: bool) needs { std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks, linux.Sys } fails { Broke } {
     // A directory of the node's own, 0700, in its state directory, never this machine's temp dir
     // (memory on many machines, and kept for good when a node dies before it removes it): the pack
     // is indexed there, it goes once the pack is in, and what a node that died left goes when the
     // node starts to serve again.
     let mk = std.sys.command("sh")
     mk.args = ["-c", "mkdir -p -m 700 \"$1\" && mktemp -d \"$1/pack-XXXXXXXX\"", "mend-scratch", scratch_root.clone()]
-    let scratch = match try std.sys.Process.run_status(mk) {
-        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) && !o.stdout.trim().is_empty() => o.stdout.trim(),
-        .Ok(o) if host_full(o.stderr) => fail broke("this machine's disk is full: there is no room in $scratch_root to index the pack of $path in"),
-        .Ok(o) => fail broke("making a directory on this machine to index the pack in: ${o.stderr.trim()}"),
-        .Err(e) => fail broke("cannot run mkdir and mktemp: ${std.text.show(e.kind)}"),
+    let made: Result<str, Broke> = match try std.sys.Process.run_status(mk) {
+        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) && !o.stdout.trim().is_empty() => .Ok(o.stdout.trim()),
+        .Ok(o) if host_full(o.stderr) => .Err(broke("this machine's disk is full: there is no room in $scratch_root to index the pack of $path in")),
+        .Ok(o) => .Err(broke("making a directory on this machine to index the pack in: ${o.stderr.trim()}")),
+        .Err(e) => .Err(broke("cannot run mkdir and mktemp: ${std.text.show(e.kind)}")),
+    }
+    let scratch = match made {
+        .Ok(d) => d,
+        .Err(b) => {
+            match move lock {
+                .Some(l) => l.release(),
+                .None => {},
+            }
+            fail b
+        },
     }
     // What this machine keeps of it, when the server's list names it and no other start holds it
     // now: the pack kept for this very set of refs goes in as it is, neither packed nor indexed
     // again; else the one made now is kept in its place (docs/blood-kept-packs.md).
     let set = kept_set(refs, format)
-    let listed = !keep.root.is_empty() && kept_listed(kept_list(keep.root), keep.project, repo)
-    let lock: Option<std.sys.Fs.Lock> = if listed { kept_lock(keep.root, keep.project, repo) } else { .None }
     let kept: Option<KeptPack> = if lock.is_some() { kept_pick(keep.root, keep.project, repo, set) } else { .None }
     let sent: Result<(str, str, u64), Broke> = match host_git(["init", "--bare", "-q", "--object-format=$format", "--", scratch.clone()]) {
         .Ok(_) => {
@@ -402,12 +420,18 @@ priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, pa
         // The wall's time, not this run's: a node that starts again keeps the day it counted.
         let now = objstore.unix_now().to_u64() * 1_000
         let was_kept = kept is .Some(kp) && kp.name == name
-        if was_kept {
+        let kept_now = if was_kept {
             kept_touch(keep.root, keep.project, repo, now)
             std.Log.log(.Info, "node.keep", "the repository of project ${keep.project} came in from the pack this machine kept for its refs", [.Str(telemetry.STATE, "kept.used"), .Uint(telemetry.BYTES, bytes)])
+            true
         } else {
-            let _ = kept_keep(keep.root, keep.project, repo, set, scratch, name, sum, bytes, now)
+            kept_keep(keep.root, keep.project, repo, set, scratch, name, sum, bytes, now)
         }
+        // A forge's kept repository takes the pack of this very set as its own; one whose pack is
+        // not kept (too big, the disk short of room) does not stay either: the pair's other pack,
+        // of an older set, would not hold what was just fetched.
+        if forge && kept_now { kept_link_repo(keep.root, keep.project, repo, name) }
+        if forge && !kept_now { kept_drop(keep.root, keep.project, kept_key(repo), "kept.too_big", "its pack was not kept, so its kept repository goes with it") }
     }
     match move lock {
         .Some(l) => l.release(),
@@ -417,6 +441,38 @@ priv fn pack_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, pa
     rm.args = ["-rf", "--", scratch.clone()]
     let _ = try std.sys.Process.run_status(rm) // discard: a directory of the node's own state, 0700; what is left of it goes when the node next starts to serve
     let _ = sent?
+}
+
+/// A forge's repository `repo` put in `REPO` from what this machine keeps, when the server's list
+/// names it, its workspace's proxy is there for the node's fetch, and no other start holds it:
+/// true once it is in; false when the start goes on to clone it as before.
+priv fn forge_in(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str, keep: KeepAt) -> bool needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+    if keep.root.is_empty() || keep.workspace.is_empty() || forge_host_port(repo).is_none() { return false }
+    if !kept_listed(kept_list(keep.root), keep.project, repo) { return false }
+    let at = runtime.Runtime.proxy_at(keep.workspace)
+    if at.socket.is_empty() { return false }
+    let lock = kept_lock(keep.root, keep.project, repo)
+    if lock.is_none() {
+        match move lock {
+            .Some(l) => l.release(),
+            .None => {},
+        }
+        return false
+    }
+    let ready = forge_ready(keep, at, repo)
+    match ready {
+        .Some(r) => {
+            pack_refs_in(mut c, user, repo, r.path, r.refs, r.format, scratch_root, keep, move lock, true)?
+            true
+        },
+        .None => {
+            match move lock {
+                .Some(l) => l.release(),
+                .None => {},
+            }
+            false
+        },
+    }
 }
 
 /// What a kept pack at fault says first: its own bytes, its index, or what came in of it. Each
@@ -438,6 +494,13 @@ pub fn kept_fault(why: str) -> bool {
 pub struct KeepAt {
     pub root: str = ""
     pub project: str = ""
+    /// For a forge's repository: the `mend-guest` whose bridge the fetch goes through, the PATH
+    /// its git is found on, and the workspace whose proxy adds the person's login.
+    pub guest: str = ""
+    pub path: str = ""
+    pub workspace: str = ""
+    /// A test's file of the bridge tokens made (`Want.keep_tokens`).
+    pub tokens: str = ""
 }
 
 /// Removes what starts left in the node's scratch directory (`scratch_dir`): a node that died
@@ -524,7 +587,7 @@ pub fn clear_args(repo: str, tmp: str) -> Vec<str> {
 /// Puts the code from `repo` at `REPO` in the workspace, cloned there by `git` as `user`, and
 /// returns the commit it starts from. A path on this machine goes in as a bundle of its branches.
 /// Run again after a crash, it starts over.
-pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str, keep: KeepAt = KeepAt {}) -> str needs { linux.Sys, std.Log, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, scratch_root: str, keep: KeepAt = KeepAt {}) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     // What a start cut short left goes with it: the repository, and a bundle a node before the
     // pack (#2423) left in /tmp when it died mid-stream, up to the repository's size.
     need(exec(mut c, user, clear_args(REPO, "/tmp"), "/", [])?, "clear $REPO and any bundle left in /tmp")?
@@ -532,7 +595,16 @@ pub fn bring_code(mut c: guesthost.Conn<runtime.Channel>, user: str, repo: str, 
     // in a workspace, and no way out but its proxy), so it says what to do instead of git's words.
     let ssh = api.ssh_problem(repo)
     if !ssh.is_empty() { fail broke(ssh) }
-    if is_url(repo) {
+    // A forge's repository this machine keeps: the forge answers first, for this person, and what
+    // it lists comes from the kept repository. Anything short of that, and the clone is as before.
+    let forged: Result<bool, Broke> = if is_url(repo) { try forge_in(mut c, user, repo, scratch_root, keep) } else { .Ok(false) }
+    if forged is .Err(b) {
+        std.Log.log(.Info, "node.keep", "the start did not take the repository from what this machine keeps, and clones it: ${b.why}", [.Str(telemetry.STATE, "kept.unused")])
+        need(exec(mut c, user, clear_args(REPO, "/tmp"), "/", [])?, "clear $REPO")?
+    }
+    if forged is .Ok(true) {
+        // In from what this machine keeps.
+    } else if is_url(repo) {
         // An image with git-lfs would fetch LFS objects during the clone, through the proxy, which
         // gives that request no login: the clone would fail. Mend fetches none, so its files stay
         // the pointers git checks out, as the turn then says (`lfs_pointers`).

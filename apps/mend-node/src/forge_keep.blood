@@ -1,0 +1,146 @@
+namespace node
+
+// A repository on a forge kept on this machine (docs/blood-kept-packs.md, "A forge: the forge
+// answers first"): what the forge lists for this session's person, of which HEAD, branches and
+// tags alone count; the fetch of the objects they reach into the kept repository, by the ids just
+// listed; and the node's git that does it, with no config but its own, https alone, the
+// workspace's CA alone, and the proxy adding the login. Pure.
+
+/// What `git ls-remote --symref` of a forge says, as the start reads a repository: the listed refs
+/// that count (HEAD's branch and commit, `refs/heads/*`, `refs/tags/*`), one `<object> <name>` a
+/// line as `read_refs` takes them. `refs/pull/*`, `refs/merge-requests/*`, notes and anything else
+/// listed are never kept, fetched or sent, and a peeled tag (`^{}`) is its tag's own. Pure.
+@derive(Eq, Show)
+pub struct Listed {
+    pub refs: str
+    pub branch: str
+    pub head: str
+}
+
+pub fn forge_listed(said: str) -> Result<Listed, str> {
+    let lines: Vec<str> = []
+    let branch = ""
+    let head = ""
+    for l in said.lines() {
+        let line = l.trim_end()
+        if line.is_empty() { continue }
+        let tab = line.find("\t") ?? line.len()
+        if tab >= line.len() { return .Err("the forge listed a line git could not have: $line") }
+        let left = line[0..tab].clone()
+        let name = line[tab + 1..line.len()].clone()
+        if left.starts_with("ref: ") {
+            if name == "HEAD" { branch = left[5..left.len()].clone() }
+            continue
+        }
+        if !is_object(left) { return .Err("the forge listed an object git could not have: $line") }
+        if name == "HEAD" {
+            head = left.clone()
+            continue
+        }
+        if name.ends_with("^{}") { continue }
+        if !(name.starts_with("refs/heads/") || name.starts_with("refs/tags/")) { continue }
+        if !is_ref(name) { return .Err("the forge listed a ref git could not have: $line") }
+        lines.push("$left $name")
+    }
+    if lines.is_empty() { return .Err("the forge lists no branch or tag") }
+    if head.is_empty() { return .Err("the forge lists no HEAD") }
+    .Ok(Listed { refs: std.text.join(lines, "\n"), branch, head })
+}
+
+/// `ls-remote` of `url`'s HEAD, branches and tags, HEAD's branch with it.
+pub fn forge_list_args(url: str) -> Vec<str> { ["ls-remote", "--symref", "--", url.clone(), "HEAD", "refs/heads/*", "refs/tags/*"] }
+
+/// The fetch into the kept repository `bare` of exactly the objects `ids` reach, from `url`:
+/// wanted by id (protocol v2 takes any the forge lets this person reach), no ref written from the
+/// forge's, no tag followed, nothing of a submodule.
+pub fn forge_fetch_args(bare: str, url: str, ids: Vec<str>) -> Vec<str> {
+    let args: Vec<str> = ["-C", bare.clone(), "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", url.clone()]
+    for i in ids { args.push(i.clone()) }
+    args
+}
+
+/// The node's git for a forge, as its whole environment: nothing inherited, so no `NO_PROXY`,
+/// `ALL_PROXY`, `GIT_SSL_NO_VERIFY`, `GIT_DIR` or `SSL_CERT_FILE` of the node's undoes a rule. No
+/// system or global config and a home of its own, `path` for git to find its own programs, no
+/// prompt, https alone, no credential helper (the proxy adds the login), no redirect followed,
+/// the proxy at `proxy` with Basic at once (curl would try without it first and wait for a 407),
+/// the workspace's CA at `ca` alone (no system store, since no system config is read;
+/// `http.sslVerify` never turned off), no hook, no submodule, no bundle URI, each object checked as
+/// it comes in, and nothing done in the background: the sweep prunes, never a start.
+pub fn forge_env(proxy: std.Redacted<str>, ca: str, home: str, path: str) -> Vec<str> {
+    let config: Vec<(str, str)> = [
+        ("http.proxy", "${proxy.expose()}"),
+        ("http.proxyAuthMethod", "basic"),
+        ("http.sslCAInfo", ca.clone()),
+        ("http.sslVerify", "true"),
+        ("http.followRedirects", "false"),
+        ("credential.helper", ""),
+        ("core.hooksPath", "/dev/null"),
+        ("core.fsmonitor", "false"),
+        ("submodule.recurse", "false"),
+        ("fetch.recurseSubmodules", "false"),
+        ("transfer.fsckObjects", "true"),
+        ("fetch.fsckObjects", "true"),
+        ("protocol.version", "2"),
+        ("protocol.allow", "never"),
+        ("protocol.https.allow", "always"),
+        ("transfer.bundleURI", "false"),
+        ("gc.auto", "0"),
+        ("maintenance.auto", "false"),
+        ("filter.lfs.process", ""),
+        ("filter.lfs.smudge", ""),
+        ("filter.lfs.required", "false"),
+    ]
+    let env: Vec<str> = ["PATH=$path", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=$home", "XDG_CONFIG_HOME=$home", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false", "SSH_ASKPASS=/bin/false", "GIT_ALLOW_PROTOCOL=https", "GIT_LFS_SKIP_SMUDGE=1", "LC_ALL=C", "GIT_CONFIG_COUNT=${config.len()}"]
+    for i in 0..config.len() {
+        env.push("GIT_CONFIG_KEY_$i=${config[i].0}")
+        env.push("GIT_CONFIG_VALUE_$i=${config[i].1}")
+    }
+    env
+}
+
+/// The ids of `listed`'s refs and HEAD, once each: what the fetch wants, and what the pack is
+/// made from.
+pub fn forge_wants(listed: Listed) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in listed.refs.lines() {
+        let id = l[0..(l.find(" ") ?? l.len())].clone()
+        if !out.contains(id) { out.push(id) }
+    }
+    if !out.contains(listed.head) { out.push(listed.head.clone()) }
+    out
+}
+
+/// The host and port of an `https` repository address, as the bridge lets a `CONNECT` through to
+/// them: none for another scheme, a login in the address, or a host git could not reach by name.
+/// Pure.
+pub fn forge_host_port(url: str) -> Option<(str, u16)> {
+    if !url.starts_with("https://") { return .None }
+    let rest = url[8..url.len()].clone()
+    let end = rest.find("/") ?? rest.len()
+    let authority = rest[0..end].lower()
+    if authority.is_empty() || authority.contains("@") { return .None }
+    let colon = authority.find(":") ?? authority.len()
+    let host = authority[0..colon].clone()
+    let port: u64 = if colon < authority.len() { std.num.parse_u64(authority[colon + 1..authority.len()]) ?? 0 } else { 443 }
+    if host.is_empty() || port == 0 || port > 65_535 { return .None }
+    let allowed = "abcdefghijklmnopqrstuvwxyz0123456789.-"
+    for i in 0..host.len() {
+        if !allowed.contains(host[i..i + 1]) { return .None }
+    }
+    .Some((host, port.to_u16()))
+}
+
+/// Whether git's words for a fetch that failed say it refused what the forge sent, object by
+/// object (`transfer.fsckObjects`): then this set of refs is never kept here. Pure.
+pub fn forge_fsck_refused(said: str) -> bool {
+    let s = said.lower()
+    s.contains("fsck error") || s.contains("did not pass fsck") || (s.contains("index-pack failed") && s.contains("error: object "))
+}
+
+/// `said` with every `token` in it replaced, as the node's records take git's words. Pure.
+pub fn forge_scrub(said: str, token: std.Redacted<str>) -> str {
+    let t = token.expose()
+    if t.is_empty() { return said.clone() }
+    said.replace(t, "<redacted>")
+}

@@ -1,0 +1,36 @@
+namespace guestproto
+
+test "the bridge passes only a CONNECT to this fetch's host with its token, the token taken out, and asks for one not sent" {
+    let auth = bridge_auth(std.Redacted.new("tok-0000"))
+    let right = "CONNECT git.test:443 HTTP/1.1\r\nHost: git.test:443\r\nProxy-Authorization: ${auth.expose()}\r\nUser-Agent: git/2\r\n\r\nHELLO"
+    match bridge_admit(std.bytes.of_str(right).view_of(), auth, "git.test", 443) {
+        .Pass { head } => {
+            let text = std.text.from_utf8_lossy(head.view_of())
+            assert text.starts_with("CONNECT git.test:443 HTTP/1.1\r\nHost: git.test:443\r\nUser-Agent: git/2\r\n\r\n")
+            assert !text.contains("Proxy-Authorization") && !text.contains("tok-0000")
+            // What came after the head goes on after it.
+            assert text.ends_with("\r\n\r\nHELLO")
+        },
+        other => assert false,
+    }
+    // Half a head: more is waited for.
+    assert bridge_admit(std.bytes.of_str("CONNECT git.test:443 HTTP/1.1\r\n").view_of(), auth, "git.test", 443) == .More
+    // No header: asked for it. A wrong one, another host or port, or not a CONNECT: refused.
+    assert bridge_admit(std.bytes.of_str("CONNECT git.test:443 HTTP/1.1\r\nHost: git.test:443\r\n\r\n").view_of(), auth, "git.test", 443) == .Ask
+    let wrong = "CONNECT git.test:443 HTTP/1.1\r\nProxy-Authorization: ${bridge_auth(std.Redacted.new("tok-0001")).expose()}\r\n\r\n"
+    assert bridge_admit(std.bytes.of_str(wrong).view_of(), auth, "git.test", 443) is .Refuse { .. }
+    let elsewhere = "CONNECT other.test:443 HTTP/1.1\r\nProxy-Authorization: ${auth.expose()}\r\n\r\n"
+    assert bridge_admit(std.bytes.of_str(elsewhere).view_of(), auth, "git.test", 443) is .Refuse { .. }
+    let port = "CONNECT git.test:8443 HTTP/1.1\r\nProxy-Authorization: ${auth.expose()}\r\n\r\n"
+    assert bridge_admit(std.bytes.of_str(port).view_of(), auth, "git.test", 443) is .Refuse { .. }
+    let get = "GET http://git.test/ HTTP/1.1\r\nProxy-Authorization: ${auth.expose()}\r\n\r\n"
+    assert bridge_admit(std.bytes.of_str(get).view_of(), auth, "git.test", 443) is .Refuse { .. }
+    // A head past its bound is refused, whole or not.
+    let big = "CONNECT git.test:443 HTTP/1.1\r\nX: ${std.text.repeat("a", BRIDGE_HEAD_MAX)}"
+    assert bridge_admit(std.bytes.of_str(big).view_of(), auth, "git.test", 443) is .Refuse { .. }
+    // The refusals' words never hold the token.
+    match bridge_admit(std.bytes.of_str(wrong).view_of(), auth, "git.test", 443) {
+        .Refuse { why } => assert !why.contains("tok-000"),
+        _ => assert false,
+    }
+}

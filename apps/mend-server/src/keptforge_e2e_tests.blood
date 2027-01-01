@@ -1,0 +1,222 @@
+namespace mend.server
+
+// A forge's repository kept on a machine (docs/blood-kept-packs.md, "A forge"), on the real server,
+// node and store against the stand-in forge of `gitlend_e2e_tests`: the forge answers first, for
+// the session's person, through the workspace's proxy; what it lists is fetched into what the
+// machine keeps by id, a pull request's head never with it; a second session of the same refs
+// takes the pack kept for them; and a person the forge refuses gets nothing of what is kept,
+// whether they have no login of their own or the repository was made private since.
+
+/// How many times `marker` is in `text`.
+priv fn kept_said_count(text: str, marker: str) -> u64 {
+    let count: u64 = 0
+    let from: u64 = 0
+    while (try text.find_from(marker, from)) is .Ok(at) {
+        count += 1
+        from = at + marker.len()
+    }
+    count
+}
+
+priv const FORGE_LISTED: str = "was listed and fetched into what this machine keeps"
+priv const FORGE_REFUSED: str = "the forge did not list it"
+priv const FROM_KEPT: str = "came in from the pack this machine kept for its refs"
+
+/// A session's first turn, settled within 5 minutes: how it ended.
+priv fn kept_first_turn(port: u16, key: str, sid: str, mut failures: Vec<str>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let t = prompt(port, key, sid, "hello", mut failures)?
+    let seen = read_until_settled(port, key, sid, t, 300_000)?
+    let (_, outcome) = turn_text(seen.view_of(), t)
+    outcome
+}
+
+/// Whether the node's log says `marker` more than `before` times within `ms`.
+priv fn kept_said_more(log: str, marker: str, before: u64, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } { wait_said(log, marker, before + 1, ms) }
+
+@tag("db")
+@timeout(ms: 1_500_000)
+test "a forge's repository is kept on the machine as the forge lists it for each person: a pull request's head never comes, a second session takes the kept pack, and one the forge refuses gets nothing of it" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a forge's repository is kept on the machine as the forge lists it for each person: a pull request's head never comes, a second session takes the kept pack, and one the forge refuses gets nothing of it"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        // The forge's image: python3 and git. A run without it proves nothing, so it fails.
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r)
+                fail e
+            },
+        }
+        // The repository this test keeps, with a pull request's head no branch reaches, and a public
+        // one to be made private.
+        let made: Option<str> = try {
+            forge_repo(f.dir, "private/kept", "git checkout -q -b pr; echo pr > pr.txt; git add pr.txt; git commit -qm pr; git checkout -q main")?
+            forge_repo(f.dir, "open/shared", "true")?
+            // A commit git's fsck refuses (a time zone no clock has), on main.
+            forge_repo(f.dir, "private/bad", "tree=$$(git write-tree); bad=$$(printf 'tree %s\\nparent %s\\nauthor A <a@b> 1 +99999\\ncommitter A <a@b> 1 +0000\\n\\nbad\\n' $$tree $$(git rev-parse HEAD) | git hash-object -t commit -w --literally --stdin); git update-ref refs/heads/main $$bad")?
+            let work = std.path.join(f.dir, "work-private-kept")
+            let pushed = sh_run("set -e; ${fixture_git(f.dir)}; cd '$work'; git push -q --no-verify '${f.dir}/smart/private/kept.git' pr:refs/pull/1/head; git rev-parse pr")?
+            if pushed.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the pull request's head: ${pushed.stderr}" } }
+            pushed.stdout.trim()
+        }
+        let image = match try image_trusting(r, f.ca) {
+            .Ok(x) if made is .Some(_) => x,
+            other => {
+                std.sys.Stdio.eprintln("the forge's repositories or image: ${std.text.show(other.err())} ${made.is_some()}")
+                end_lend_forge(f)
+                end_rig(r)
+                assert false
+                return
+            },
+        }
+        let pr_head = made ?? ""
+        let rk = r.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
+            let node = bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_BRIDGE_TOKENS=${rig_path(r, "bridge-tokens")}", "MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}/smart"
+            let basic = lend_basic()
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
+
+            // Her project on a private repository: the forge lists it for her, the machine fetches
+            // what it lists into what it keeps, and the start takes it from there.
+            let kept_p = project_on(port, r.key, "kept", "$base/private/kept.git", mut failures)?
+            let first = session_in(port, r.key, kept_p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, first, mut failures)? == "completed", "her first turn on the kept repository completed")
+            check(mut failures, wait_said(node_log, FORGE_LISTED, 1, 30_000), "the machine listed and fetched her repository into what it keeps")
+            check(mut failures, wait_said(node_log, "kept the repository of project", 1, 30_000), "the pack its start made is kept")
+            for l in forge_lines(f, "/smart/private/kept.git/") { check(mut failures, l.contains("auth=$basic"), "every request for it carried her login: $l") }
+            let log1 = try in_workspace(r, first, "agent", "git -C /workspace/repo log --oneline -1")
+            check(mut failures, log1 is .Ok(o) && o.stdout.contains("init"), "the repository is in her workspace")
+            // The pull request's head is never fetched, kept or sent.
+            let in_ws = try in_workspace(r, first, "agent", "git -C /workspace/repo cat-file -e $pr_head 2>/dev/null && echo there || echo absent")
+            check(mut failures, in_ws is .Ok(o) && o.stdout.trim() == "absent", "the pull request's head is not in her workspace")
+            let keep_dir = std.path.join(rig_path(r, "state"), "keep/$kept_p")
+            let in_keep = sh_out("for d in '$keep_dir'/*/repo.git; do git -C \"$$d\" cat-file -e $pr_head 2>/dev/null && echo there || echo absent; done")
+            check(mut failures, in_keep == "absent", "the pull request's head is not in what the machine keeps: '$in_keep'")
+
+            // A second session of the same refs: listed for her again, and given the kept pack.
+            let second = session_in(port, r.key, kept_p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, second, mut failures)? == "completed", "her second turn completed")
+            check(mut failures, wait_said(node_log, FROM_KEPT, 1, 30_000), "the second session's code came in from the pack kept for its refs")
+            let head2 = try in_workspace(r, second, "agent", "git -C /workspace/repo rev-parse HEAD; git -C /workspace/repo fsck --no-dangling >/dev/null 2>&1 && echo whole")
+            let head_forge = sh_out("git -C '${f.dir}/smart/private/kept.git' rev-parse main")
+            check(mut failures, head2 is .Ok(o) && o.stdout.contains(head_forge) && o.stdout.contains("whole"), "the second session's repository is whole, at the forge's main")
+
+            // A repository whose objects git refuses is not kept, said once for its set of refs; its
+            // sessions clone it as before.
+            let bad_p = project_on(port, r.key, "bad", "$base/private/bad.git", mut failures)?
+            let b1 = session_in(port, r.key, bad_p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, b1, mut failures)? == "completed", "her turn on the refused repository completed, cloned as before")
+            check(mut failures, wait_said(node_log, "git refused what the forge sent", 1, 30_000), "the machine says git refused what the forge sent")
+            let b2 = session_in(port, r.key, bad_p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, b2, mut failures)? == "completed", "her second turn on it completed")
+            check(mut failures, kept_said_count(std.sys.Fs.read_text(node_log) ?? "", "git refused what the forge sent") == 1, "said once for that set of refs")
+            let bad_keep = sh_out("ls '${std.path.join(rig_path(r, "state"), "keep/$bad_p")}'/*/kept.pack 2>/dev/null | wc -l")
+            check(mut failures, bad_keep == "0", "no pack is kept for it: $bad_keep")
+
+            // Bob, a member with no Git login of his own, in her shared project: the forge refuses
+            // to list it for him, and nothing of what the machine keeps goes to him.
+            let me = call(port, "GET", "/auth/me", r.key, "")?
+            check(mut failures, password_for(r.db_url, json_field(me.body, "person")), "Ada's password is set")
+            let origin = "http://127.0.0.1:$port"
+            let cookie = sign_in_as(port, origin, "ada", LEND_PASSWORD)?
+            let inv = send(port, "POST", "/org/invitations", "", cookie, origin, r#"{"role":"member"}"#)?
+            let (_, _, bob_key) = accept_new(port, json_field(inv.body, "token"), "Bob", "bob", "bob's long password for git")?
+            connect_test_login(port, bob_key, "codex")?
+            let text = std.sys.Fs.read_text(node_log) ?? ""
+            let refused_before = kept_said_count(text, FORGE_REFUSED)
+            let kept_before = kept_said_count(text, FROM_KEPT)
+            let with_login = forge_lines(f, "auth=$basic").len()
+            let bobs = session_in(port, bob_key, kept_p, mut failures)?
+            let bob_turn = prompt(port, bob_key, bobs, "hello", mut failures)?
+            check(mut failures, kept_said_more(node_log, FORGE_REFUSED, refused_before, 180_000), "the forge refused to list her repository for Bob")
+            let _ = try read_until_settled(port, bob_key, bobs, bob_turn, 60_000)
+            let after_bob = std.sys.Fs.read_text(node_log) ?? ""
+            check(mut failures, kept_said_count(after_bob, FROM_KEPT) == kept_before, "Bob's session got nothing of the kept pack")
+            check(mut failures, forge_lines(f, "auth=$basic").len() == with_login, "her login was used for nothing of Bob's session")
+            let bob_repo = try in_workspace(r, bobs, "agent", "test -e /workspace/repo/.git && echo there || echo absent")
+            check(mut failures, !(bob_repo is .Ok(o) && o.stdout.trim() == "there"), "no repository is in Bob's workspace")
+
+            // A public repository kept for her, then her login removed and the repository made
+            // private: the forge refuses her now, and what is kept goes to nobody it refuses.
+            let shared_p = project_on(port, r.key, "shared", "$base/open/shared.git", mut failures)?
+            let s1 = session_in(port, r.key, shared_p, mut failures)?
+            check(mut failures, kept_first_turn(port, r.key, s1, mut failures)? == "completed", "her turn on the public repository completed")
+            let s2 = session_in(port, r.key, shared_p, mut failures)?
+            let kept_public = kept_said_count(std.sys.Fs.read_text(node_log) ?? "", FROM_KEPT)
+            check(mut failures, kept_first_turn(port, r.key, s2, mut failures)? == "completed", "her second turn on the public repository completed")
+            check(mut failures, kept_said_more(node_log, FROM_KEPT, kept_public, 30_000), "the second session on it took the pack kept for it")
+            let gone = call(port, "POST", "/git-logins/forge.test:${f.https}/remove", r.key, "{}")?
+            check(mut failures, gone.status == 200, "her Git login is removed: ${gone.status}")
+            std.sys.Fs.write(std.path.join(f.dir, "made-private"), std.bytes.of_str("/smart/open/shared.git/\n"))?
+            let text3 = std.sys.Fs.read_text(node_log) ?? ""
+            let refused3 = kept_said_count(text3, FORGE_REFUSED)
+            let kept3 = kept_said_count(text3, FROM_KEPT)
+            let s3 = session_in(port, r.key, shared_p, mut failures)?
+            let s3_turn = prompt(port, r.key, s3, "hello", mut failures)?
+            check(mut failures, kept_said_more(node_log, FORGE_REFUSED, refused3, 180_000), "the forge refused to list the repository made private")
+            let _ = try read_until_settled(port, r.key, s3, s3_turn, 60_000)
+            check(mut failures, kept_said_count(std.sys.Fs.read_text(node_log) ?? "", FROM_KEPT) == kept3, "the session the forge refused got nothing of the kept pack")
+            let s3_repo = try in_workspace(r, s3, "agent", "test -e /workspace/repo/.git && echo there || echo absent")
+            check(mut failures, !(s3_repo is .Ok(o) && o.stdout.trim() == "there"), "no repository is in the refused session's workspace")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        kill_bg(node)
+        kill_bg(srv)
+        end_lend_forge(f)
+        let log = std.sys.Fs.read_text(server_log) ?? ""
+        let nlog = std.sys.Fs.read_text(node_log) ?? ""
+        check(mut failures, !nlog.contains(LEND_TOKEN) && !nlog.contains(lend_basic()), "the node's log holds no part of the login")
+        // Each bridge token the node made (its test file) is nowhere else in the rig: no log, no
+        // record the stand-in forge kept, no file of the proxy's or the node's, as itself or as the
+        // Basic header git sent the bridge.
+        check(mut failures, !nlog.contains("http://mend:"), "the node's log holds no bridge address with its token")
+        let tokens_file = rig_path(r, "bridge-tokens")
+        let tokens = (std.sys.Fs.read_text(tokens_file) ?? "").trim().lines()
+        check(mut failures, tokens.len() >= 4, "the node made a bridge token for each start through the forge: ${tokens.len()}")
+        for t in tokens {
+            let auth = guestproto.bridge_auth(std.Redacted.new("$t"))
+            let b64 = "${auth.expose()}".replace("Basic ", "")
+            let found = sh_out("grep -rlaF -e '$t' -e '$b64' '${r.dir}' 2>/dev/null | grep -vxF '$tokens_file'")
+            check(mut failures, found.is_empty(), "a bridge token is in no file of the rig: $found")
+        }
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- server\n${log}--- node\n${nlog}--- forge\n${std.sys.Fs.read_text(std.path.join(f.dir, "seen.log")) ?? ""}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

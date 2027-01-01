@@ -321,17 +321,32 @@ pub fn kept_touch(root: str, project: str, repo: str, now_ms: u64) needs { std.s
     let _ = try std.sys.Fs.write_atomic(std.path.join(kept_dir(root, project, repo), KEPT_USED), std.bytes.of_str("$now_ms\n").view_of()) // discard: one not marked is forgotten a day after it was made
 }
 
-/// What is kept now, each with when it was last used and its pack's size.
-pub fn kept_uses(root: str) -> Vec<KeptUse> needs { std.sys.Fs } {
+/// What is kept now, each with when it was last used and the room it takes on the disk: its pack,
+/// and a forge's kept repository beside it, whose pack is the kept pack linked (each file counted
+/// once).
+pub fn kept_uses(root: str) -> Vec<KeptUse> needs { std.sys.Fs, std.sys.Process } {
     let out: Vec<KeptUse> = []
     for d in kept_on_disk(root) {
         let dir = std.path.join(std.path.join(keep_root(root), d.0), d.1)
         let used = std.num.parse_u64((std.sys.Fs.read_text(std.path.join(dir, KEPT_USED)) ?? "").trim()) ?? 0
-        let st = try std.sys.Fs.stat(std.path.join(dir, KEPT_PACK))
-        let bytes: u64 = match st { .Ok(s) => s.len, .Err(_) => 0 }
-        out.push(KeptUse { pair: d.clone(), used, bytes })
+        out.push(KeptUse { pair: d.clone(), used, bytes: kept_room(dir) })
     }
     out
+}
+
+/// The bytes the directory `dir` takes on the disk, each file linked twice in it counted once;
+/// its pack's size alone when `du` cannot say.
+pub fn kept_room(dir: str) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let du = std.sys.command("du")
+    du.args = ["-s", "-B1", "--", dir.clone()]
+    let said = try std.sys.Process.run_status(du)
+    let n: u64 = match said {
+        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) => std.num.parse_u64(o.stdout.trim().split("\t")[0]) ?? 0,
+        _ => 0,
+    }
+    if n > 0 { return n }
+    let st = try std.sys.Fs.stat(std.path.join(dir, KEPT_PACK))
+    match st { .Ok(s) => s.len, .Err(_) => 0 }
 }
 
 /// The SHA-1 of the file at `path`, in hex, "" when it cannot be read.
@@ -387,6 +402,10 @@ pub fn kept_keep(root: str, project: str, repo: str, set: str, scratch: str, nam
         std.sys.Fs.write_atomic(std.path.join(new, KEPT_SUM), std.bytes.of_str("$sum\n").view_of())?
     }
     let placed = steps.is_ok() && {
+        // A forge's kept repository goes on with the new pack: its next fetch brings only what
+        // is new (forge_fetch.blood).
+        let old_repo = std.path.join(std.path.join(parent, key), "repo.git")
+        if std.sys.Fs.exists(old_repo) ?? false { let _ = try std.sys.Fs.rename(old_repo, std.path.join(new, "repo.git")) } // discard: without it the next fetch brings the whole repository again
         kept_drop(root, project, key, "kept.replaced", "a pack for a newer set of refs takes its place")
         (try std.sys.Fs.rename(new, std.path.join(parent, key))).is_ok()
     }

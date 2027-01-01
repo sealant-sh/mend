@@ -2,7 +2,7 @@ namespace guest
 
 pub const VERSION: str = "0.1.0-blood"
 
-const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N] [--proxy-socket PATH [--ca FILE]] [--tools-dir DIR]\n       mend-guest tools [--tools-dir DIR]   # Mend's MCP server, which the agent starts\n       mend-guest forward --listen 127.0.0.1:3128 --to PATH\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest save --state DIR --chain NAME|all [--final] [--run TOKEN]   # run by serve\n       mend-guest restore --state DIR [--run TOKEN]                           # run by serve\n       mend-guest keep --socket PATH --repo DIR --home DIR --user NAME [--worktree ID --epoch N]   # tells a guest what to save\n       mend-guest --version\n"
+const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N] [--proxy-socket PATH [--ca FILE]] [--tools-dir DIR]\n       mend-guest tools [--tools-dir DIR]   # Mend's MCP server, which the agent starts\n       mend-guest forward --listen 127.0.0.1:3128 --to PATH\n       mend-guest bridge --to PATH --gate HOST:PORT --limit BYTES   # a node's fetch, its token on standard input\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest save --state DIR --chain NAME|all [--final] [--run TOKEN]   # run by serve\n       mend-guest restore --state DIR [--run TOKEN]                           # run by serve\n       mend-guest keep --socket PATH --repo DIR --home DIR --user NAME [--worktree ID --epoch N]   # tells a guest what to save\n       mend-guest --version\n"
 
 /// The value after `flag` in `args`.
 priv fn flag(args: Vec<str>, name: str) -> Option<str> {
@@ -63,6 +63,12 @@ priv fn run_command() -> u8 needs { czstd.Sys, capture.disk.Sys, Sys, std.tasks.
         if command == "--version" && args.len() == 1 {
             std.sys.Stdio.write_out("mend-guest $VERSION\n")?
             return 0
+        }
+        if command == "bridge" && flags_known(args, ["--to", "--gate", "--limit"]) {
+            let gate = (flag(args, "--gate") ?? "").split(":")
+            let port: Option<u32> = if gate.len() == 2 && !gate[0].is_empty() { vsock_port(gate[1]) } else { .None }
+            let limit: Option<u64> = try std.num.parse_u64(flag(args, "--limit") ?? "")
+            if flag(args, "--to") is .Some(to) && port is .Some(p) && p > 0 && p < 65_536 && limit is .Some(l) && l > 0 { return bridge(to, gate[0], p.to_u16(), l) }
         }
         if command == "forward" && flags_known(args, ["--listen", "--to"]) {
             let listen = (flag(args, "--listen") ?? "").split(":")

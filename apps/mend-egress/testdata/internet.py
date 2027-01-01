@@ -65,6 +65,8 @@ A UDP echo listens too, on the port ports.json calls "udp".
                     held once git has taken it, with DIR/smart-held written: a push cut off after
                     it landed. The file may name a path the push's must start with (one
                     repository's); empty, it holds every push.
+                    A repository whose path starts with a line of DIR/made-private (say
+                    `/smart/open/pub.git/`) answers as a private one does: made private since.
 """
 
 import asyncio
@@ -516,8 +518,16 @@ async def gl_api(writer, method, target, token_in, body_in):
     await writer.drain()
 
 
+def made_private(path):
+    try:
+        with open(os.path.join(DIR, "made-private")) as f:
+            return any(line.strip() and path.startswith(line.strip()) for line in f)
+    except OSError:
+        return False
+
+
 def smart_allowed(path, auth):
-    if not path.startswith("/smart/private/"):
+    if not path.startswith("/smart/private/") and not made_private(path):
         return True
     try:
         with open(os.path.join(DIR, "smart-token")) as f:

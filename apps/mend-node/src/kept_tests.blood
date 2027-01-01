@@ -212,3 +212,43 @@ test "a pack kept once the list stopped naming it is dropped at once, and what a
         assert kept_clear_leftovers(root, true) == 1
     }
 }
+
+test "a forge's kept repository takes the kept pack as its own, linked, counted once, and goes on with a newer pack" {
+    provide { std.sys.Host, linux.Sys, std.Log.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-kept-repo-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path()
+        let repo = "https://git.test/acme/app.git"
+        let name = made_pack(root)?
+        let set = kept_set(refs_of("c1", [("c1", "refs/heads/main")]), "sha1")
+        let bytes = std.sys.Fs.stat(std.path.join(root, "scratch/objects/pack/pack-$name.pack"))?.len
+        let _ = kept_heard(root, [KeptPair { project: P1, repo: repo.clone() }], true)
+        assert kept_keep(root, P1, repo, set, std.path.join(root, "scratch"), name, "sum-of-it", bytes, 1_000, 0)
+        // The kept repository as a fetch leaves it: the same objects in a pack of its own, and
+        // another pack besides.
+        let dir = kept_dir(root, P1, repo)
+        let bare = kept_repo(root, P1, repo)
+        sh_ok("set -e; git init -q --bare '$bare'; printf 'hello\\n' | git -C '$bare' hash-object -w --stdin >/dev/null; cp '$dir/kept.pack' '$bare/objects/pack/pack-$name.pack'; cp '$dir/kept.idx' '$bare/objects/pack/pack-$name.idx'; touch '$bare/objects/pack/pack-dead.pack'")?
+        let loose = sh_ok("find '$bare/objects' -path '*/pack' -prune -o -type f -print | wc -l")?
+        let before = kept_room(dir)
+        kept_link_repo(root, P1, repo, name)
+        let after = kept_room(dir)
+        // Its pack is the kept pack's own file now, and nothing else is left in its packs.
+        assert sh_ok("stat -c %i '$dir/kept.pack'")? == sh_ok("stat -c %i '$bare/objects/pack/pack-$name.pack'")?
+        assert sh_ok("stat -c %i '$dir/kept.idx'")? == sh_ok("stat -c %i '$bare/objects/pack/pack-$name.idx'")?
+        assert !(std.sys.Fs.exists("$bare/objects/pack/pack-dead.pack") ?? true)
+        // A loose object the kept pack holds goes too.
+        assert loose == "1" && sh_ok("find '$bare/objects' -path '*/pack' -prune -o -type f -print | wc -l")? == "0"
+        let head = sh_ok("git -C '$root/src' rev-parse HEAD")?
+        assert sh_ok("git -C '$bare' cat-file -t $head")? == "commit"
+        // Counted once: the copy that went takes no room now.
+        assert before >= after + bytes
+        assert kept_uses(root).any({ u => u.pair == (P1, kept_key(repo)) && u.bytes == after })
+        // A pack for a newer set takes the pair's place, and the kept repository goes on with it.
+        sh_ok("set -e; git init -q --bare '$root/scratch2'; cd '$root/src'; git rev-list --objects HEAD | cut -d' ' -f1 | git pack-objects -q --stdout | git -C '$root/scratch2' index-pack --stdin")?
+        let set2 = kept_set(refs_of("c2", [("c2", "refs/heads/main")]), "sha1")
+        assert kept_keep(root, P1, repo, set2, std.path.join(root, "scratch2"), name, "sum-of-it", bytes, 2_000, 0)
+        assert kept_pick(root, P1, repo, set2).is_some()
+        assert sh_ok("git -C '$bare' cat-file -t $head")? == "commit"
+    }
+}
