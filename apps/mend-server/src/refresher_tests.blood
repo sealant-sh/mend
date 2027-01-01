@@ -7,7 +7,7 @@ test "two servers whose key files lie in one directory refresh in directories of
     let b = refresh_dir("/etc/mend/staging.key")
     assert a == "/etc/mend/refresh-prod.key" && b == "/etc/mend/refresh-staging.key"
     assert a != b
-    // Neither is the directory every server shared before, which each now takes only its own from.
+    // Neither is the one directory every server of one key directory shared before.
     assert a != "/etc/mend/refresh" && b != "/etc/mend/refresh"
     // A key file named alone, in the directory the server runs in.
     assert refresh_dir("master.key") == "refresh-master.key" || refresh_dir("master.key") == "./refresh-master.key"

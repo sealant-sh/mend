@@ -38,9 +38,6 @@ pub struct Refresher {
     /// For tests: `before` or `after` a refresh is made (and before it is kept), write this file
     /// and wait, so a test can kill the server there: `MEND_SERVER_TEST_REFRESH_HOLD=after:FILE`.
     pub hold: str = ""
-    /// The one directory every server whose key file lay in one directory shared before, where
-    /// each swept the others' refreshes: only this server's logins' are taken from it, once.
-    pub legacy: str = ""
 }
 
 /// Where a server whose master key is `key_file` refreshes: beside its key file, named after it,
@@ -309,25 +306,6 @@ pub fn refresh_one(k: LoginKey, r: Refresher, row: store.LoginRow) needs { std.L
     refresh_said(row.id, r.holder, words, refusal, again)?
 }
 
-/// Takes from the shared directory of before (`Refresher.legacy`) each refresh of a login this
-/// server keeps, as a crash may have left one there with a login refreshed and not kept. A
-/// login's id is its own across databases, so another server's are never taken, nor removed.
-priv fn adopt_legacy(r: Refresher) needs { std.Log, sql.Db, std.sys.Fs } fails { sql.Error } {
-    if r.legacy.is_empty() || r.legacy == r.dir { return }
-    for n in std.sys.Fs.list(r.legacy) ?? [] {
-        let name = n.name.clone()
-        if !store.login_exists(name)? { continue }
-        let to = std.path.join(r.dir, name)
-        if std.sys.Fs.exists(to) ?? true { continue }
-        let moved = try std.sys.Fs.rename(std.path.join(r.legacy, name), to)
-        if moved is .Err(e) {
-            std.Log.log(.Error, "server.refresher", "cannot move the refresh directory of login $name from ${r.legacy} to ${r.dir} (${std.text.show(e.kind)}); its next refresh does not read it", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.refresher.adopt_legacy")])
-        } else {
-            std.Log.log(.Info, "server.refresher", "the refresh directory of login $name moved from ${r.legacy} to ${r.dir}, which is this server's own")
-        }
-    }
-}
-
 /// Removes each refresh directory whose login is no longer kept.
 priv fn sweep_gone(r: Refresher) needs { std.Log, sql.Db, std.sys.Fs } fails { sql.Error } {
     for n in std.sys.Fs.list(r.dir) ?? [] {
@@ -343,8 +321,6 @@ pub fn run_refresher(pool: sql.pg.Pool, handle: http.ServerHandle, k: LoginKey, 
     let made = try std.sys.Fs.create_dir_mode(r.dir, 0o700)
     if made is .Err(e) && e.kind != .Exists { std.Log.log(.Error, "server.refresher", "the refresher cannot make ${r.dir}: ${std.text.show(e.kind)}", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.refresher.run_refresher")]) }
     // A directory whose login is gone holds a login of no one's in the clear: it goes at start.
-    let adopted = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try adopt_legacy(r) }
-    if adopted is .Err(e) { std.Log.log(.Error, "server.refresher", "the refresher could not look in ${r.legacy} for refreshes of its own: ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.refresher.run_refresher")]) }
     let swept = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try sweep_gone(r) }
     if swept is .Err(e) { std.Log.log(.Error, "server.refresher", "the refresher could not look for directories of logins that are gone: ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.refresher.run_refresher")]) }
     let flag = std.sync.WaitFlag.new()
