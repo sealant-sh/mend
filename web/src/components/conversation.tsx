@@ -121,7 +121,14 @@ export function TurnView({ turn, of }: { readonly turn: Turn; readonly of: Of })
 }
 
 export function NoteLine({ note }: { readonly note: Note }) {
-  return <p className={cn("text-center text-meta", note.tone === "warning" ? "text-warning" : "text-foreground-2")}>{note.words}</p>;
+  const words = <p className={cn("text-center text-meta", note.tone === "warning" ? "text-warning" : "text-foreground-2")}>{note.words}</p>;
+  if (note.command === "") return words;
+  return (
+    <div className="flex flex-col items-center gap-1">
+      {words}
+      <code className="select-all rounded bg-muted px-2 py-0.5 font-mono text-meta text-foreground">{note.command}</code>
+    </div>
+  );
 }
 
 export function ConversationView({ conversation, of }: { readonly conversation: Conversation; readonly of: Of }) {

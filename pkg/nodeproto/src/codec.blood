@@ -203,6 +203,8 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
             for h in hosts {
                 if h.host.len() > 253 || h.count == 0 || !egress.refusal_codes().contains(h.code) { return .Some("refused") }
                 if h.agent_own != "" && h.agent_own != "claude" && h.agent_own != "codex" { return .Some("refused") }
+                // Only a move has a detail, and only one the proxy's own reading gives back as it is.
+                if h.detail != "" && (h.code != "repository_moved" || egress.moved_address(h.detail, "", 443) != h.detail) { return .Some("refused") }
             }
             .None
         },

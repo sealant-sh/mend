@@ -108,16 +108,27 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
 - `session.waiting` is written when the words a session waits with change, and only then,
   compared in the UPDATE itself. The words never hold what changes by itself, such as a count or a
   time.
-- `network.refused` `{host, code, count, words, agent_own?}`: the session's workspace's proxy
-  refused `host`, as Mend's own parser reads it, lowercased, whole (`""` for a name that isn't a
-  host, never its bytes). `code` is one of:
-  - `not_listed`: an owner can allow it, and `words` give the command, `mend project network
-    <project> allow <host>`, the project's name quoted for a shell;
+- `network.refused` `{turn_id?, host, code, count, words, command?, agent_own?}`: the session's
+  workspace's proxy refused `host`, as Mend's own parser reads it, lowercased, whole (`""` for a
+  name that isn't a host, never its bytes), in turn `turn_id` (left out outside one). `words` are a
+  sentence alone; `command` is the command that helps, as a person types it, shown on a line of its
+  own, and left out where none does. `code` is one of:
+  - `not_listed`: an owner can allow it, with `command` `mend project network <project> allow
+    <host>`, the project's name quoted for a shell;
   - `path_not_listed`: the host is listed for other paths;
   - `not_a_git_fetch`: only the project's repositories reach that host;
   - `git_push_refused`: pushes go from the server, `mend land`;
   - `never_reachable`: a private, link-local, loopback, metadata or this machine's own address,
-    which no policy opens, so `words` name no command;
+    which no policy opens, so there is no command;
+  - `git_login_needed`: a fetch of one of the project's repositories that went with no login was
+    answered 401: the repository is private, or doesn't exist. `command` is `mend connect github`
+    or `gitlab` (with `--host` for any host but github.com and gitlab.com) where the host's name
+    says its forge; otherwise the words name `mend connect` and there is no command;
+  - `repository_moved`: one of the project's repositories answered its `info/refs` with 301 or 308.
+    `words` give its new address where it is a clean `https://` one. Under Restricted, `command`
+    allows that repository's path alone (`<host>[:port]/<path>/`), never its whole host, until a
+    project's address can be changed; under Standard the words say the project still has its old
+    address, and there is no command. Without an address, the words say to check it, with none;
   - `more`: the last a turn says, past its bound (`NETWORK_REFUSED_PER_TURN`, 20); the next
     turn says what is refused in it again.
 

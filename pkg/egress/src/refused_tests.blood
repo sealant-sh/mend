@@ -11,6 +11,8 @@ test "each refusal is a kind a person acts on, and nothing else is counted" {
         ("blocked:private", .Some(.NeverReachable)),
         ("blocked:metadata", .Some(.NeverReachable)),
         ("blocked:loopback", .Some(.NeverReachable)),
+        ("git_login_needed", .Some(.GitLoginNeeded)),
+        ("repository_moved", .Some(.Moved)),
     ]
     for (reason, want) in counted { std.test.assert_eq(reason, refusal_of(reason), want) }
     // A policy change closing a connection (its next try is counted as what it is then), names
@@ -25,7 +27,8 @@ test "each refusal is a kind a person acts on, and nothing else is counted" {
                    "too_large", "two_host_headers", "upstream_certificate", "upstream_closed", "upstream_tls", "upstream_unavailable", ""] {
         std.test.assert_eq(reason, refusal_of(reason), Option.None)
     }
-    for r in [Refusal.NotListed, .PathNotListed, .NotAFetch, .Push, .NeverReachable] { assert refusal_codes().contains(r.code()) }
+    for r in [Refusal.NotListed, .PathNotListed, .NotAFetch, .Push, .NeverReachable, .GitLoginNeeded, .Moved] { assert refusal_codes().contains(r.code()) }
+    assert refusal_codes().len() == 7
 }
 
 test "the tally counts each host and kind, keeps a host only as the parser reads it, is read from a cursor, and is bounded" {
@@ -80,4 +83,50 @@ test "an address no policy opens, refused as not on the list, is counted as neve
     let t = Tally {}
     t.note("169.254.169.254", counted_reason("not_allowed", "169.254.169.254", a), 1)
     assert t.entries[0].code == "never_reachable" && t.entries[0].host == "169.254.169.254"
+}
+
+test "a move keeps its new address, the latest one, and no other code keeps any" {
+    let t = Tally {}
+    t.note("github.com", "repository_moved", 10, "https://github.com/acme/old-app")
+    t.note("github.com", "repository_moved", 20, "https://github.com/acme/new-app")
+    t.note("github.com", "git_login_needed", 30, "https://github.com/acme/new-app")
+    t.note("pypi.org", "not_allowed", 40, "anything")
+    let doc = t.since(0)
+    assert doc.entries.len() == 3
+    assert doc.entries[0].code == "repository_moved" && doc.entries[0].detail == "https://github.com/acme/new-app" && doc.entries[0].count == 2
+    assert doc.entries[1].code == "git_login_needed" && doc.entries[1].detail == ""
+    assert doc.entries[2].detail == ""
+    // A detail is left out of the JSON where there is none.
+    assert !std.json.encode(doc.entries[2]).contains("detail")
+}
+
+test "a move's new address is a clean https address, or none" {
+    let rows: Vec<(str, str)> = [
+        ("https://github.com/acme/new-app.git/info/refs?service=git-upload-pack", "https://github.com/acme/new-app.git"),
+        ("https://GitHub.com/acme/new-app", "https://github.com/acme/new-app"),
+        ("/acme/new-app.git/info/refs?service=git-upload-pack", "https://forge.test:8443/acme/new-app.git"),
+        ("https://git.example.com:8443/a/b.git/info/refs", "https://git.example.com:8443/a/b.git"),
+        ("https://git.example.com:443/a/b", "https://git.example.com/a/b"),
+        ("  https://gitlab.com/g/sub/p-1_x.y~z  ", "https://gitlab.com/g/sub/p-1_x.y~z"),
+        // Anything else is kept as none: another scheme, a login, no host, a bad port, a path of
+        // other bytes, climbing, too long.
+        ("http://github.com/acme/new-app", ""),
+        ("git@github.com:acme/new-app.git", ""),
+        ("https://user:pw@github.com/acme/new-app", ""),
+        ("https:///acme/new-app", ""),
+        ("https://github.com:0/a", ""),
+        ("https://github.com:99999/a", ""),
+        ("https://github.com:12ab/a", ""),
+        ("https://bad host/a", ""),
+        ("https://github.com/acme/new app", ""),
+        ("https://github.com/acme/%2e%2e/x", ""),
+        ("https://github.com/acme/../x", ""),
+        ("https://github.com//x", ""),
+        ("https://github.com/", ""),
+        ("https://github.com", ""),
+        ("", ""),
+    ]
+    for (loc, want) in rows { std.test.assert_eq(loc, moved_address(loc, "forge.test", 8443), want) }
+    let long = "/${"a".repeat(300)}"
+    assert moved_address(long, "github.com", 443) == ""
 }

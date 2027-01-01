@@ -516,6 +516,7 @@ priv fn http_step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { ossl.Sys 
         if !used.is_empty() && c.reason.is_empty() { c.decision = "allow_brokered" }
         write_plain(mut c.up, req.encode().view_of())
         c.close_after = !req.keep_alive()
+        c.target = req.target.clone()
         begin_request(mut c, framing, req.method, upgrade, true)
         c.served += 1
         moved = true
@@ -526,6 +527,11 @@ priv fn http_step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { ossl.Sys 
         let b = relay_resp_head(mut c, pol)?
         let d = relay_resp_body(mut c)?
         a || b || d
+    }
+    if !c.answer.is_empty() {
+        p.refused.note(c.host, c.answer, now, c.answer_detail)
+        c.answer = ""
+        c.answer_detail = ""
     }
     match steps {
         .Ok(m) => if m { moved = true },

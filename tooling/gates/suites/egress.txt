@@ -3,6 +3,7 @@
 egress.node.a workspace's proxy that is not running when it is given the login is started and given it, and the login is there
 egress.node.four at once on one workspace start one proxy, and none takes the one still starting for one that is ending
 proxy.200 connections at once, half of them silent, and none holds up another
+proxy.a 401 to a fetch with no login and a move of a bound repository reach git as they are, and are counted with what to do
 proxy.a Git login goes only on fetches of its repository, and a push never leaves the proxy
 proxy.a Git login under Restricted access, behind the address guard, and taken away
 proxy.a WebSocket works through plain HTTP and through a CONNECT tunnel

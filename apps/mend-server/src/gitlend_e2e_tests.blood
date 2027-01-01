@@ -375,13 +375,19 @@ test "a Git login lent to the workspace's proxy: a private clone holds no token,
             let w_bobs = waits_with(r, port, r.key, in_bobs, "may your Git login", 60_000)
             let w_none = waits_with(r, port, r.key, in_none, "may your Git login", 60_000)
             check(mut failures, w_bobs.contains("may your Git login for forge.test:${f.https} be used"), "her session in Bob's project waits for her answer: $w_bobs")
-            check(mut failures, w_bobs == w_none, "a repository that does not exist reads the same: $w_none")
+            // Each names its own project by id (the asker's own, which gives nothing away); past that,
+            // the words are the same, so nobody learns from Mend which repository does not exist.
+            let bobs_ref = api.project_ref(bobs)
+            let none_ref = api.project_ref(none)
+            check(mut failures, w_bobs.contains(bobs_ref) && w_none.contains(none_ref), "each wait names its own project: $w_bobs | $w_none")
+            check(mut failures, w_bobs.replace(bobs_ref, "id:PROJECT") == w_none.replace(none_ref, "id:PROJECT"), "a repository that does not exist reads the same: $w_none")
             // What Bob reads of her session says nothing of the repository.
             let seen_by_bob = call(port, "GET", "/sessions/$in_bobs", bob_key, "")?
             check(mut failures, seen_by_bob.status == 200, "Bob reads her session in his project: ${seen_by_bob.status}")
             // The words a person reads of it, not its ids, times and counts, where three digits turn
             // up by chance.
-            let bob_words = words_of_session(seen_by_bob.body)
+            // (Less the projects' own `id:…`, whose hex digits could spell 401 or 404 by chance.)
+            let bob_words = words_of_session(seen_by_bob.body).replace(bobs_ref, "id:PROJECT").replace(none_ref, "id:PROJECT")
             for word in ["private", "not found", "exist", "401", "404", "denied"] {
                 check(mut failures, !bob_words.contains(word), "nothing in what Bob reads says $word: $bob_words")
             }

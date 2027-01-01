@@ -9,6 +9,12 @@ namespace egress
 // connection a policy change closed (`revoked`) is not one: its next try is refused, and counted,
 // as what it is then. A name or port that does not match its connection, the DNS port and a secret
 // used outside its scope are refusals no one can act on, and are not counted either.
+//
+// Two are not refusals of the proxy's but answers it read: a 401 to a fetch the policy opens with no
+// login (the repository is private, or does not exist), and a 301 or 308 to a bound repository's
+// `info/refs` (it moved). The connection goes on, and the answer reaches git as it was; it is counted
+// so the session can say what to do. A move keeps where to: its `detail`, the new address as
+// `moved_address` reads it, or none.
 
 /// The most hosts the tally keeps; past it, the one that changed longest ago goes (the node's
 /// cursor has read it), counted in `dropped`.
@@ -28,6 +34,11 @@ pub enum Refusal {
     /// Never reachable from a workspace, whatever the policy says: a private, link-local,
     /// metadata, loopback or this machine's own address (`blocked:*`).
     NeverReachable
+    /// A fetch the policy opens with no login was answered 401: the repository needs a Git login,
+    /// or does not exist.
+    GitLoginNeeded
+    /// A bound repository's `info/refs` was answered 301 or 308: it moved.
+    Moved
 }
 
 pub fn Refusal.code(r: Refusal) -> str {
@@ -37,12 +48,14 @@ pub fn Refusal.code(r: Refusal) -> str {
         .NotAFetch => "not_a_git_fetch",
         .Push => "git_push_refused",
         .NeverReachable => "never_reachable",
+        .GitLoginNeeded => "git_login_needed",
+        .Moved => "repository_moved",
     }
 }
 
 /// Every code, as a session's event may carry it.
 pub fn refusal_codes() -> Vec<str> {
-    ["not_listed", "path_not_listed", "not_a_git_fetch", "git_push_refused", "never_reachable"]
+    ["not_listed", "path_not_listed", "not_a_git_fetch", "git_push_refused", "never_reachable", "git_login_needed", "repository_moved"]
 }
 
 /// What the proxy's reason for ending a connection says, when it is a refusal of a host; `None`
@@ -53,6 +66,8 @@ pub fn refusal_of(reason: str) -> Option<Refusal> {
     if reason == "not_a_git_fetch" { return .Some(.NotAFetch) }
     if reason == "git_push_refused" { return .Some(.Push) }
     if reason.starts_with("blocked:") { return .Some(.NeverReachable) }
+    if reason == "git_login_needed" { return .Some(.GitLoginNeeded) }
+    if reason == "repository_moved" { return .Some(.Moved) }
     .None
 }
 
@@ -61,6 +76,8 @@ pub fn refusal_of(reason: str) -> Option<Refusal> {
 pub struct RefusedEntry {
     pub host: str = ""
     pub code: str
+    /// A move's new address (`moved_address`), the latest one; "" for every other code.
+    @std.Json(omit_empty) pub detail: str = ""
     /// How many times since the proxy started.
     pub count: u64 = 0
     pub first_ms: u64 = 0
@@ -87,13 +104,16 @@ pub struct Tally {
 
 /// Counts a connection the proxy refused for `reason` to `raw_host`, at `now_ms`. A reason that
 /// is no refusal of a host is not counted.
-pub fn Tally.note(mut t: Tally, raw_host: str, reason: str, now_ms: u64) {
+/// `detail` is a move's new address, kept only for `repository_moved`.
+pub fn Tally.note(mut t: Tally, raw_host: str, reason: str, now_ms: u64, detail: str = "") {
     let Some(r) = refusal_of(reason) else { return }
     let host = normalize_host(raw_host) ?? ""
     let code = r.code()
+    let kept = if r == .Moved { detail.clone() } else { "" }
     t.seq += 1
     for e in mut t.entries {
         if e.host == host && e.code == code {
+            if !kept.is_empty() { e.detail = kept.clone() }
             e.count += 1
             e.last_ms = now_ms
             e.seq = t.seq
@@ -107,7 +127,7 @@ pub fn Tally.note(mut t: Tally, raw_host: str, reason: str, now_ms: u64) {
         let _ = try t.entries.remove(oldest) // discard: oldest is an index of the full tally, which holds MAX_REFUSED entries
         t.dropped += 1
     }
-    t.entries.push(RefusedEntry { host, code: code.clone(), count: 1, first_ms: now_ms, last_ms: now_ms, seq: t.seq })
+    t.entries.push(RefusedEntry { host, code: code.clone(), detail: kept, count: 1, first_ms: now_ms, last_ms: now_ms, seq: t.seq })
 }
 
 /// The entries changed after `cursor`, with the cursor to read from next.
@@ -129,4 +149,52 @@ pub fn counted_reason(reason: str, host: str, addrs: Addresses) -> str {
         .Refuse(b) => "blocked:${b.text()}",
         .Allow(_) => reason.clone(),
     }
+}
+
+/// The most bytes a move's new address keeps.
+pub const MAX_MOVED: u64 = 256
+
+/// Where a 301 or 308 to a fetch of `host`:`port` says the repository went, from its `Location`:
+/// `https://host[:port]/path`, with git's own `/info/refs` and the query taken off, or "" when it is
+/// anything else: another scheme, a login in it, a host this package's parser does not read as one,
+/// a path with other than letters, digits and `-._~/`, or longer than `MAX_MOVED`. A relative
+/// `Location` is on the same host and port.
+pub fn moved_address(location: str, host: str, port: u16) -> str {
+    let loc = location.trim()
+    let (h, p, rest) = if loc.starts_with("/") {
+        (host.clone(), port, loc.clone())
+    } else {
+        if !ascii_lower(loc).starts_with("https://") { return "" }
+        let after = loc[8..loc.len()].clone()
+        let slash: u64 = after.find("/") ?? after.len()
+        let auth = after[0..slash].clone()
+        if auth.contains("@") || auth.is_empty() { return "" }
+        let colon: Option<u64> = try auth.rfind(":")
+        let (hh, pp) = match colon {
+            .Some(i) if !auth.ends_with("]") => {
+                let digits = auth[i + 1..auth.len()].clone()
+                if digits.is_empty() || digits.len() > 5 { return "" }
+                for k in 0u64..digits.len() { if digits.byte(k) < 48 || digits.byte(k) > 57 { return "" } }
+                let n = std.text.parse_u64(digits) ?? 0
+                if n == 0 || n > 65535 { return "" }
+                (auth[0..i].clone(), n.to_u16())
+            },
+            _ => (auth.clone(), 443u16),
+        }
+        (hh, pp, after[slash..after.len()].clone())
+    }
+    let Some(name) = normalize_host(h) else { return "" }
+    let q: u64 = rest.find("?") ?? rest.len()
+    let hash: u64 = rest.find("#") ?? rest.len()
+    let path0 = rest[0..(if q < hash { q } else { hash })].clone()
+    let path = if path0.ends_with("/info/refs") { path0[0..path0.len() - 10].clone() } else { path0 }
+    if path.len() < 2 || !path.starts_with("/") { return "" }
+    for k in 0u64..path.len() {
+        let b = path.byte(k)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95 || b == 126 || b == 47
+        if !ok { return "" }
+    }
+    if path.contains("/../") || path.ends_with("/..") || path.contains("//") { return "" }
+    let out = if p == 443 { "https://$name$path" } else { "https://$name:$p$path" }
+    if out.len() > MAX_MOVED { "" } else { out }
 }

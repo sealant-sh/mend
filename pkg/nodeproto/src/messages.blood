@@ -2,8 +2,8 @@ namespace nodeproto
 
 /// The message version. Server and node refuse each other's messages when it differs. 15: a
 /// removal on the basis `never_held`, which a node before it would act on as a discard, without
-/// its own checks.
-pub const VERSION: u8 = 15
+/// its own checks. 16: `RefusedHost.detail`, a move's new address.
+pub const VERSION: u8 = 16
 
 /// The path a node opens its channel on, and the protocol it asks to switch to there.
 pub const PATH: str = "/node/channel"
@@ -239,6 +239,8 @@ pub struct RefusedHost {
     pub code: str
     pub count: u64 = 0
     pub agent_own: str = ""
+    /// A move's new address (`egress.moved_address`) for `repository_moved`, or "".
+    pub detail: str = ""
 }
 
 /// The most hosts one `Refused` names.

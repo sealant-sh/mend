@@ -86,6 +86,12 @@ pub struct Conn {
     pub resp_left: u64 = 0
     pub resp_chunk: egress.Chunked = egress.Chunked.new(false)
     pub method: str = ""
+    /// The request's target, for what its answer says (`Policy.git_answer`).
+    pub target: str = ""
+    /// What the last response head said a person can act on, for the tally: a code and its detail,
+    /// "" when nothing. The step that relayed it notes it and clears it.
+    pub answer: str = ""
+    pub answer_detail: str = ""
     pub upgrade: bool = false
     pub close_after: bool = false
     pub served: u64 = 0
@@ -354,6 +360,18 @@ priv fn relay_resp_head(mut c: Conn, policy: Option<view egress.Policy>) -> bool
     raw.push_bytes(c.up.plain.view_of()[0..end])
     let r = egress.parse_response(raw.view_of())?
     drop_front(mut c.up.plain, end)
+    // A 401 to a fetch with no login, or a move of a bound repository: it goes to git as it is,
+    // and is noted for the session to say what to do.
+    if c.intercept && r.status >= 200 {
+        if policy is .Some(pol) {
+            let location = ""
+            for f in r.fields { if egress.ascii_lower(f.name) == "location" { location = f.value.clone() } }
+            if pol.git_answer(c.host, c.port, c.method, c.target, r.status, location) is .Some((code, detail)) {
+                c.answer = code
+                c.answer_detail = detail
+            }
+        }
+    }
     // An echoed secret goes back to its placeholder before the workspace sees the head.
     if c.intercept {
         if policy is .Some(pol) {

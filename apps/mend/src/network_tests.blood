@@ -62,12 +62,11 @@ priv fn shell_words(line: str) -> Vec<str> {
     out
 }
 
-test "the command a refusal's words name is the CLI's own, and allows that host in that project" {
+test "the command a refusal names is the CLI's own, and allows that host in that project" {
     let read = api.NetworkPolicy { project: "p1", mode: "restricted", revision: 3 }
     for (project, host) in [("web", "pypi.org"), ("my app", "files.example"), ("it's", "registry.npmjs.org")] {
-        let words = api.refused_words("not_listed", host, project)
-        let at = words.find("mend project network ") ?? words.len()
-        let argv = shell_words(words[at..words.len()])
+        let words = api.refused_command("not_listed", host, project)
+        let argv = shell_words(words)
         std.test.assert_eq(words, argv.view_of()[0..3].to_vec(), ["mend", "project", "network"])
         std.test.assert_eq(words, argv.get_cloned(3) ?? "", project)
         assert is_access_command(argv.get_cloned(1) ?? "", argv.get_cloned(2) ?? "")
@@ -75,4 +74,41 @@ test "the command a refusal's words name is the CLI's own, and allows that host 
         let draft = network_change(read, rest.get_cloned(1) ?? "", rest).ok() ?? api.NetworkDraft { mode: "", revision: 0 }
         std.test.assert_eq(words, draft.mode == "restricted" && draft.revision == 3 && (draft.hosts.find { h => h.host == host }) is .Some(_), true)
     }
+}
+
+test "the commands a Git login's and a move's refusals name are the CLI's own" {
+    for host in ["github.com", "gitlab.com", "github.acme.test", "gitlab.acme.test"] {
+        let command = api.refused_command("git_login_needed", host, "web")
+        let argv = shell_words(command)
+        std.test.assert_eq(command, argv.get_cloned(0) ?? "", "mend")
+        let parsed = try parse_args(argv.view_of()[1..argv.len()].to_vec())
+        std.test.assert_eq(command, parsed is .Ok(.Connect { .. }), true)
+    }
+    // A move opens the new repository's path alone, on its own port, never the whole host.
+    let read = api.NetworkPolicy { project: "p1", mode: "restricted", revision: 3 }
+    let rows: Vec<(str, str, u64, str)> = [
+        ("https://github.com/acme/new-app.git", "github.com", 443, "/acme/new-app.git/"),
+        ("https://git.new.test:8443/acme/app", "git.new.test", 8443, "/acme/app/"),
+    ]
+    for (address, host, port, path) in rows {
+        let moved = api.refused_command("repository_moved", "github.com", "my app", "", address)
+        let argv = shell_words(moved)
+        std.test.assert_eq(moved, argv.get_cloned(3) ?? "", "my app")
+        let rest = argv.view_of()[3..argv.len()].to_vec()
+        let draft = network_change(read, rest.get_cloned(1) ?? "", rest).ok() ?? api.NetworkDraft { mode: "", revision: 0 }
+        let want_host = host.clone()
+        let want_path = path.clone()
+        let opened = draft.hosts.any({ h => h.host == want_host && h.ports == [port] && h.paths == [want_path.clone()] })
+        std.test.assert_eq(moved, opened, true)
+    }
+}
+
+test "a refusal is said in the server's words, with its command alone on the next line" {
+    assert refused_text("pypi.org is not on this project's network policy. An owner can allow it.", "mend project network web allow pypi.org") == "pypi.org is not on this project's network policy. An owner can allow it.\n    mend project network web allow pypi.org"
+    assert refused_text("only fetches of this project's own repositories reach github.com", "") == "only fetches of this project's own repositories reach github.com"
+    // An agent's own call says so in its words: nothing is put before them.
+    assert refused_text("Codex itself calls chatgpt.com, for its own use.", "") == "Codex itself calls chatgpt.com, for its own use."
+    // The server's words are cleaned: no escape reaches the terminal, and no line of their own.
+    let sneaky = refused_text("a\u{1b}[2Jb\nc", "mend x\u{1b}]0;t\u{7}")
+    assert !sneaky.contains("\u{1b}") && sneaky.split("\n").len() == 2
 }

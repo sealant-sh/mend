@@ -307,7 +307,7 @@ test "a host a Restricted workspace is refused is said once in its session, with
             let listed = refusals_with(port, r.key, sid, "\"host\": \"pypi.org\"", 1, 60_000)
             check(mut failures, listed.len() == 1, "the refused host is said, once: ${listed.len()}")
             let first = listed.get_cloned(0) ?? Seen { seq: 0, kind: "", data: "" }
-            check(mut failures, first.data.contains("\"code\": \"not_listed\"") && first.data.contains("mend project network net allow pypi.org"), "as not listed, with the owner's command: ${first.data}")
+            check(mut failures, first.data.contains("\"code\": \"not_listed\"") && first.data.contains("\"command\": \"mend project network id:") && first.data.contains(" allow pypi.org\"") && first.data.contains("An owner can allow it.\""), "as not listed, the owner's command on its own: ${first.data}")
             let meta = refusals_with(port, r.key, sid, "169.254.169.254", 1, 30_000)
             let m0 = meta.get_cloned(0) ?? Seen { seq: 0, kind: "", data: "" }
             check(mut failures, m0.data.contains("never_reachable") && !m0.data.contains("mend project"), "a metadata address is said as never reachable, with no command: ${m0.data}")
@@ -318,6 +318,31 @@ test "a host a Restricted workspace is refused is said once in its session, with
             // The host is in the session's record, never in a log of the server's or the node's.
             check(mut failures, !(std.sys.Fs.read_text(server_log) ?? "").contains("pypi.org"), "the server's log names no refused host")
             check(mut failures, !(std.sys.Fs.read_text(node_log) ?? "").contains("pypi.org"), "the node's log names no refused host")
+            // The command the event gives, pasted into the built `mend` as a person would, and what
+            // it did read back through the API; then the project by its name, and shared by it.
+            let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+            if cli.is_empty() {
+                std.sys.Stdio.eprintln("SKIPPED (not passed): the refusal's command runs the built CLI; set MEND_CLI_BIN")
+                failures.push("MEND_CLI_BIN is not set")
+            } else {
+                let read = api.read_event("network.refused", first.data)
+                let command = match read { .Known(.NetRefused(n)) => n.command.clone(), _ => "" }
+                check(mut failures, command.starts_with("mend project network id:"), "the event gives a command naming the project by id: $command")
+                let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+                let pw = rig_path(r, "ada-password")
+                std.sys.Fs.write(pw, std.bytes.of_str("$LEND_PASSWORD\n"))?
+                let _ = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+                let pasted = sh_run("$at ${command[5..command.len()]} --login ada --password-file '$pw' 2>&1")?
+                check(mut failures, pasted.status == (std.sys.Exit.Code { code: 0 }), "the pasted command worked: ${pasted.stdout}")
+                let after = call(port, "GET", "/projects/$pid/network", r.key, "")?
+                check(mut failures, after.body.contains("\"pypi.org\"") && after.body.contains("\"restricted\""), "the policy allows pypi.org now, still Restricted: ${after.body}")
+                let by_name = sh_run("$at project network net 2>&1")?
+                check(mut failures, by_name.status == (std.sys.Exit.Code { code: 0 }) && by_name.stdout.contains("pypi.org"), "mend project network names the project by its name too: ${by_name.stdout}")
+                let shared = sh_run("$at project share net 2>&1")?
+                check(mut failures, shared.status == (std.sys.Exit.Code { code: 0 }), "mend project share by name worked: ${shared.stdout}")
+                let projects = call(port, "GET", "/projects", r.key, "")?
+                check(mut failures, projects.body.contains("\"shared\":true") || projects.body.contains("\"shared\": true"), "the project reads as shared: ${projects.body}")
+            }
         }
         check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
         if node is .Ok(n) { kill_bg(n) }

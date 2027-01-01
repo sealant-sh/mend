@@ -14,6 +14,7 @@ mend.server.a head that is not the commit the landing pushed is said, on either 
 mend.server.a landing's name is a short lowercase one
 mend.server.a list of a change past its bound is refused in words, never shown as a change with no files
 mend.server.a manifest that names a path outside the build, or no index.html, is refused
+mend.server.a move is said with its new address, and once in a turn however often its address changes
 mend.server.a part of an export's bundle is written only whole, within the bound, and with room left on the disk
 mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
 mend.server.a policy's hosts are checked as the proxy checks them, and kept normalized
@@ -68,5 +69,6 @@ mend.server.the metrics page counts by route code, status class and outcome, nev
 mend.server.the pattern a test searches for the Git token with holds none of the token's forms, and matches each
 mend.server.the repositories cloned with no login are one binding for each host and port, each repository once
 mend.server.the store's slow calls take at most STORE_SLOTS workers, and a recover's walk at most RECOVER_SLOTS of them
+mend.server.the words a session waits with for a Git answer give the commands as mend reads them, the project by its id
 mend.server.what git and the forge said of a failed push keeps no part of the login, and a refusal the forge explains has its own words
 mend.server.what the agent left uncommitted is committed on its commits

@@ -1,0 +1,74 @@
+namespace mend
+
+// Every command the server's words hand a person (`pkg/api/src/commands.blood`, and the commands
+// `refused_command` gives), run through `mend`'s own argument parser and, where it names a project,
+// its project lookup, as pasting it would. A new command goes on the list below.
+
+priv const TARGET: str = "3f2a9c1e-0b1d-4c2e-8f3a-5d6e7f8a9b0c"
+
+/// The projects a person sees: the one the commands name, one named as its id starts, one named as
+/// the words print it, and another, so only reading `id:` as an id picks the right one.
+priv fn seen_projects() -> Vec<api.Project> {
+    [
+        api.Project { id: "9a8b7c6d-0000-4000-8000-000000000001", name: "3f2a9c1e", repositories: [], created_at: "" },
+        api.Project { id: TARGET, name: "web", repositories: [], created_at: "" },
+        api.Project { id: "9a8b7c6d-0000-4000-8000-000000000002", name: "id:3f2a9c1e", repositories: [], created_at: "" },
+        api.Project { id: "9a8b7c6d-0000-4000-8000-000000000003", name: "my app", repositories: [], created_at: "" },
+    ]
+}
+
+/// Every command our words give, for project `TARGET`.
+priv fn printed_commands() -> Vec<str> {
+    let p = api.project_ref(TARGET)
+    let out: Vec<str> = [
+        api.refused_command("not_listed", "pypi.org", p),
+        api.refused_command("not_listed", "api.anthropic.com", p, "claude"),
+        api.refused_command("repository_moved", "github.com", p, "", "https://github.com/acme/new-app.git"),
+        api.refused_command("repository_moved", "git.test", p, "", "https://git.test:8443/acme/app"),
+        api.refused_command("git_login_needed", "github.com", p),
+        api.refused_command("git_login_needed", "gitlab.com", p),
+        api.refused_command("git_login_needed", "gitlab.acme.test", p),
+        api.refused_command("git_login_needed", "github.acme.test:8443", p),
+        api.git_answer_command("allow", p),
+        api.git_answer_command("without", p),
+        api.git_answer_command("allow", p, "https://github.com/acme/app"),
+        api.agent_connect_command("codex"),
+        api.agent_connect_command("claude"),
+        api.forge_connect_command("github", "github.com"),
+        api.forge_connect_command("github", "ghe.acme.test:8443"),
+        api.forge_connect_command("gitlab", "gitlab.acme.test"),
+        api.land_as_command("0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b"),
+    ]
+    out
+}
+
+test "every command the server's words give parses as mend reads it, and names the project by its id, whatever the names" {
+    let projects = seen_projects()
+    for command in printed_commands() {
+        assert !command.is_empty()
+        let argv = shell_words(command)
+        std.test.assert_eq(command, argv.get_cloned(0) ?? "", "mend")
+        let parsed = try parse_args(argv.view_of()[1..argv.len()].to_vec())
+        std.test.assert_eq(command, parsed.is_ok(), true)
+        // A project command's project: the right one, never a project named as its id starts.
+        // `project git allow|without <p>` names it after its answer; `project network <p> ...` first.
+        if (argv.get_cloned(1) ?? "") == "project" {
+            let at: u64 = if (argv.get_cloned(2) ?? "") == "git" { 4 } else { 3 }
+            let wanted = argv.get_cloned(at) ?? ""
+            std.test.assert_eq(command, wanted.starts_with("id:"), true)
+            std.test.assert_eq(command, pick_project(projects, wanted), Pick.One { index: 1 })
+        }
+    }
+}
+
+test "id: is an id alone: never a name, and ambiguous when two ids start alike" {
+    let projects = seen_projects()
+    // A name is still found by its name, and its id's start by the start.
+    assert pick_project(projects, "3f2a9c1e") == Pick.One { index: 0 }
+    assert pick_project(projects, "web") == Pick.One { index: 1 }
+    assert pick_project(projects, "id:3f2a9c1e") == Pick.One { index: 1 }
+    assert pick_project(projects, "id:9a8b7c6d") is .Several { .. }
+    assert pick_project(projects, "id:") == Pick.Nothing
+    assert pick_project(projects, "id:ffffffff") == Pick.Nothing
+    assert api.project_ref(TARGET) == "id:3f2a9c1e"
+}

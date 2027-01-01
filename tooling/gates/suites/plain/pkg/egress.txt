@@ -1,6 +1,7 @@
 # The tests of pkg/egress that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 egress.TLS is read on every port a secret or a Git binding names, and a rule's only when it limits methods or paths under Restricted access
+egress.a 401 to a fetch with no login says it needs a Git login, a 301 or 308 to its info/refs says where it moved, and nothing else says either
 egress.a ClientHello cut into small records reads the same, and every prefix wants more
 egress.a ClientHello gives its server name, normalized
 egress.a PROXY v2 header round-trips for IPv4 and IPv6 and leaves the rest
@@ -12,6 +13,8 @@ egress.a binding with no login refuses a push to its own repositories alone, and
 egress.a chunked body split at every byte relays the same
 egress.a fetch of a bound repository gets the login, and nothing else does
 egress.a head is found by a scan that resumes where it stopped
+egress.a move keeps its new address, the latest one, and no other code keeps any
+egress.a move's new address is a clean https address, or none
 egress.a plain request parses and re-encodes as it came
 egress.a policy re-sent at the revocation's revision cannot bring back what it revoked
 egress.a push is refused in every form, to any repository of the host

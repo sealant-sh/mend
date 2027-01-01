@@ -286,6 +286,9 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
         if args.len() > 1 { fail usage("--version takes no arguments.", "") }
         return .Version
     }
+    // Before `project`'s own commands: `project share`, `take-over` and `network` are access
+    // commands, read by `people.blood`.
+    if is_access_command(first, args.get_cloned(1) ?? "") { return .Access { words: args.clone() } }
     if first == "project" {
         let sub = args.get_cloned(1) ?? ""
         if sub == "" || sub == "--help" || sub == "-h" { return .Help { topic: "project" } }
@@ -341,7 +344,6 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
         }
         fail usage("session has no command called $sub.", "session delete")
     }
-    if is_access_command(first, args.get_cloned(1) ?? "") { return .Access { words: args.clone() } }
     if first == "server" && (args.get_cloned(1) ?? "") == "password" { return .ServerPassword { words: args.clone() } }
     if first == "server" { return parse_server_cmd(args)? }
     if first == "node" {

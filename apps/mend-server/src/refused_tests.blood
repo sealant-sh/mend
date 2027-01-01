@@ -48,3 +48,21 @@ test "a turn says at most its bound and then that more was refused, and the next
         st = next
     }
 }
+
+test "a move is said with its new address, and once in a turn however often its address changes" {
+    let mv = nodeproto.RefusedHost { host: "github.com", code: "repository_moved", count: 1, detail: "https://github.com/acme/new-app.git" }
+    let (a, s1) = refused_to_say(RefusedSaid {}, "t1", [mv, rh("github.com", "git_login_needed")])
+    assert said(a) == ["github.com|repository_moved", "github.com|git_login_needed"]
+    assert a[0].detail == "https://github.com/acme/new-app.git" && a[1].detail == ""
+    let again = nodeproto.RefusedHost { host: "github.com", code: "repository_moved", count: 2, detail: "https://github.com/acme/newer.git" }
+    let (b, _) = refused_to_say(s1, "t1", [again])
+    assert b.is_empty()
+}
+
+test "the words a session waits with for a Git answer give the commands as mend reads them, the project by its id" {
+    let id = "3f2a9c1e-0b1d-4c2e-8f3a-5d6e7f8a9b0c"
+    let words = git_consent_words("github.com", id)
+    assert words.contains(api.git_answer_command("allow", "id:3f2a9c1e"))
+    assert words.contains(api.git_answer_command("without", "id:3f2a9c1e"))
+    assert !words.contains("<project>")
+}

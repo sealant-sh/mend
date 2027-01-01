@@ -240,10 +240,15 @@ pub struct WorkspacePlaced {
 /// out: a person's own code may need the same host.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct NetworkRefused {
+    /// The turn it was refused in, or "" outside one.
+    @std.Json(omit_empty) pub turn_id: str = ""
     pub host: str = ""
     pub code: str
     pub count: u64 = 0
     pub words: str
+    /// The command that helps, as a person types it, shown on its own line; left out where none
+    /// does (`refused_command`).
+    @std.Json(omit_empty) pub command: str = ""
     @std.Json(omit_empty) pub agent_own: str = ""
 }
 
@@ -511,6 +516,7 @@ pub fn Event.turn_id(e: Event) -> str {
         .Closed(v) => v.turn_id.clone(),
         .Waiting(v) => v.turn_id.clone(),
         .Refused(v) => v.turn_id.clone(),
+        .NetRefused(v) => v.turn_id.clone(),
         _ => "",
     }
 }

@@ -91,6 +91,8 @@ pub struct RefusedHost {
     pub host: str = ""
     pub code: str
     pub count: u64 = 0
+    /// A move's new address (`egress.moved_address`), or "".
+    pub detail: str = ""
 }
 
 /// A host a project's policy allows: on `ports`, and under `paths` when any are given.

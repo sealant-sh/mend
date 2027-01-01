@@ -1145,6 +1145,10 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
                     out.end_line()
                     say("the agent no longer waits for that answer: ${clean_text(reason)}.")
                 },
+                .NetRefused { words, command, .. } => if !json {
+                    out.end_line()
+                    say(refused_text(words, command))
+                },
                 .LoginRefused { reason } => if !json {
                     out.end_line()
                     say("the provider refused your login: ${clean_text(reason)}. Connect it again with mend connect, and send the prompt again.")
@@ -1654,6 +1658,16 @@ priv fn connect_send(mut io: Io, at: Endpoint, agent: str, kind: str, secret: st
         },
     }
 }
+
+/// What `mend` says of a refusal: the server's sentence, and the command that helps on a line of
+/// its own, indented, to copy whole. Each is cleaned as the server's words are, and kept to one
+/// line. An agent's own call says so in its words already ("Claude Code itself calls ...").
+pub fn refused_text(words: str, command: str) -> str {
+    let line = one_line(clean_text(words))
+    if command.is_empty() { line } else { "$line\n    ${one_line(clean_text(command))}" }
+}
+
+priv fn one_line(s: str) -> str { s.replace("\r", " ").replace("\n", " ") }
 
 /// `mend connect github|gitlab`: the token goes in its one body, checked by the server with the
 /// forge before it is kept.

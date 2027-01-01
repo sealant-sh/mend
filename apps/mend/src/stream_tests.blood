@@ -162,3 +162,12 @@ test "a wait of the whole session, for a login, is the followed turn's wait" {
     // Another turn's wait is not this one's.
     assert f.take(ev(5, "session.waiting", r#"{"turn_id":"t0","reason":"something else"}"#)) == Seen.Other
 }
+
+test "a refusal of the followed turn, or of none, is said with its command; another turn's is not" {
+    let f = Follow { session_id: "s", turn_id: "t1", last_seq: 0 }
+    assert f.take(ev(1, "network.refused", r#"{"turn_id":"t1","host":"pypi.org","code":"not_listed","count":2,"words":"pypi.org is not on it.","command":"mend project network web allow pypi.org"}"#)) == Seen.NetRefused { words: "pypi.org is not on it.", command: "mend project network web allow pypi.org", own: false }
+    assert f.take(ev(2, "network.refused", r#"{"host":"chatgpt.com","code":"not_listed","count":1,"words":"w","agent_own":"codex"}"#)) == Seen.NetRefused { words: "w", command: "", own: true }
+    assert f.take(ev(3, "network.refused", r#"{"turn_id":"t0","host":"x.test","code":"not_listed","count":1,"words":"w"}"#)) == Seen.Other
+    // A server before this field: the words, and no command.
+    assert f.take(ev(4, "network.refused", r#"{"host":"y.test","code":"git_login_needed","count":1,"words":"w"}"#)) == Seen.NetRefused { words: "w", command: "", own: false }
+}

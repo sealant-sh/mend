@@ -246,3 +246,47 @@ test "over transparent TCP to a bound forge on a port other than 443, a fetch ge
         assert out == ""
     }
 }
+
+@tag("egress")
+test "a 401 to a fetch with no login and a move of a bound repository reach git as they are, and are counted with what to do" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("git answers") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        check(mut f, make_forge(r), "the forge's repositories were made")
+        // One binding with no login: a private repository (the forge answers 401) and one that
+        // moved (301 to the same path under open/).
+        let policy = "{\"mode\": \"standard\", \"revision\": 1, ${ca_json(r)}, \"git\": [{\"id\": \"anon\", \"host\": \"git.test\", \"port\": ${r.inet.https}, \"repos\": [\"/smart/private/other.git\", \"/smart/moved/app.git\"], \"authorization\": \"\"}]}"
+        let (code, body) = load(r, policy)
+        check(mut f, code == "200", "policy: $code $body")
+        let base = "https://git.test:${r.inet.https}/smart"
+        let private = ws_git(r, "clone -q $base/private/other.git c1")
+        check(mut f, !ok_run(private), "the private repository did not clone with no login: ${private.stdout}")
+        let moved = ws_git(r, "ls-remote $base/moved/app.git")
+        check(mut f, seen_lines(r, "/smart/moved/app.git/info/refs").len() >= 1, "the forge answered the moved repository's info/refs: ${seen(r)}")
+        let (rc, doc) = admin(r, "GET", "/v1/refused?since=0", "")
+        check(mut f, rc == "200", "the tally reads: $rc $doc")
+        let Ok(d) = try std.json.decode<egress.RefusedDoc>(doc) else {
+            check(mut f, false, "the tally decodes: $doc")
+            assert finish_test(r, f) == ""
+            return
+        }
+        let login = d.entries.find { e => e.code == "git_login_needed" }
+        check(mut f, login is .Some(e) && e.host == "git.test" && e.detail.is_empty(), "the 401 is counted as needing a Git login: $doc")
+        let mv = d.entries.find { e => e.code == "repository_moved" }
+        check(mut f, mv is .Some(e) && e.host == "git.test" && e.detail == "https://git.test:${r.inet.https}/smart/open/app.git", "the move is counted with where to: $doc")
+        // A fetch that works says nothing.
+        let (_, _) = load(r, "{\"mode\": \"standard\", \"revision\": 2, ${ca_json(r)}, \"git\": [{\"id\": \"anon\", \"host\": \"git.test\", \"port\": ${r.inet.https}, \"repos\": [\"/smart/open/pub.git\"], \"authorization\": \"\"}]}")
+        let public = ws_git(r, "clone -q $base/open/pub.git c2")
+        check(mut f, ok_run(public), "a public repository clones: ${public.stdout}")
+        let (_, after) = admin(r, "GET", "/v1/refused?since=${d.seq}", "")
+        check(mut f, !after.contains("git_login_needed") && !after.contains("repository_moved"), "a clone that worked is not counted: $after")
+        // No record holds where the repository moved.
+        check(mut f, !proxy_log(r).contains("smart/open/app") && !proxy_log(r).contains("smart/moved"), "the proxy's log holds no repository path")
+        std.sys.Stdio.eprintln("git answers: moved says ${moved.stdout.trim()}")
+        assert finish_test(r, f) == ""
+    }
+}

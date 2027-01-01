@@ -1,0 +1,37 @@
+namespace api
+
+// Every command the server's words hand a person, built here and only here, so `apps/mend`'s tests
+// can run each through the CLI's own argument parser and project lookup (`command_tests`). A
+// command that fails when pasted is worse than none.
+
+/// How a printed command names project `id`: `id:` and the first eight characters of its id. The
+/// CLI reads `id:` as an id alone, never a name, so no project's name can take it; it holds across a
+/// rename, in events kept from before one; and two projects of one server sharing eight characters
+/// are answered as ambiguous, never as the wrong one.
+pub fn project_ref(id: str) -> str {
+    let n = std.num.min(8, id.len())
+    "id:${id[0..n]}"
+}
+
+/// The command by which the person says their Git login may be used (`allow`) or not (`without`)
+/// for project `project` (a `project_ref`), for `repository` alone when it is not "".
+pub fn git_answer_command(answer: str, project: str, repository: str = "") -> str {
+    let one = if repository.is_empty() { "" } else { " --repository ${shell_word(repository)}" }
+    "mend project git $answer ${shell_word(project)}$one"
+}
+
+/// The command that connects a login for `agent` (`codex` or `claude`).
+pub fn agent_connect_command(agent: str) -> str { "mend connect ${shell_word(agent)}" }
+
+/// The command that connects a Git login on `forge` (`github` or `gitlab`) at `host`: no `--host`
+/// for the forge's own public one.
+pub fn forge_connect_command(forge: str, host: str) -> str {
+    if (forge == "github" && host == "github.com") || (forge == "gitlab" && host == "gitlab.com") { return "mend connect $forge" }
+    "mend connect $forge --host ${shell_word(host)}"
+}
+
+/// The command that lands session `session` (its id, or the start of it) under another name.
+pub fn land_as_command(session: str) -> str {
+    let n = std.num.min(8, session.len())
+    "mend land ${session[0..n]} --as NAME"
+}
