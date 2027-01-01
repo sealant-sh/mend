@@ -46,6 +46,12 @@ pub fn read_facts(kind: Kind, status: u16, headers: Vec<(str, str)>, body: [u8])
     }
 }
 
+/// The branch a request is to go into, asked before one is made, where the forge would make one
+/// into a branch that is not there: GitLab. GitHub refuses one itself (422): none.
+pub fn base_ask(p: Place, r: RepoRef, base: str, token: str) -> Option<Ask> {
+    match r.kind { .GitHub => .None, .GitLab => .Some(gl_branch_ask(p, gl_of(r), base, token)) }
+}
+
 pub fn open_ask(p: Place, r: RepoRef, head: str, base: str, token: str) -> Ask {
     match r.kind { .GitHub => open_pulls_ask(p, gh_of(r), head, base, token), .GitLab => gl_open_ask(p, gl_of(r), head, base, token) }
 }

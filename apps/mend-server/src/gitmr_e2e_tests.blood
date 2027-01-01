@@ -173,6 +173,13 @@ test "a merge request on GitLab, in a subgroup, is asked with the agent's words 
             let states = pull_states(port, r.key, sid)?
             let want: Vec<str> = if racing.status == 202 { ["open", "merging", "open", "merging", "open", "merging", "open", "merging", "open", "merging", "merged"] } else { ["open", "merging", "open", "merging", "open", "merging", "open", "merging", "merged"] }
             check(mut failures, states == want, "the record says each step, in order: ${std.text.show(states)}")
+            // Into a branch that is not there: GitLab would make it, as CE 18.0.1 does, so the
+            // branch is asked first, and nothing is made.
+            let nobase = ask_pull_now(port, r.key, sid, "{\"base\": \"trunk\"}", "mr-op-nobase")?
+            let .Some(nb) = nobase else { fail std.sys.IoError { kind: .Other { code: 0 }, path: "no merge request into trunk was asked" } }
+            let refused = pull_until(port, r.key, sid, nb.id, 120_000, { p => p.state == "failed" })
+            check(mut failures, refused is .Some(p) && p.why == "there is no branch trunk on GitLab to merge into: name another with --base", "a merge request into a branch that is not there is refused in a person's words: ${std.text.show(refused)}")
+            check(mut failures, !gl_mrs(f).contains("\"target_branch\": \"trunk\""), "and none into it was made: ${gl_mrs(f)}")
             // GitLab's token goes in a header of its own: in no part of the workspace.
             let prep = in_workspace(r, sid, "root", token_ws_prepare(w))?
             let agent = in_workspace(r, sid, "agent", token_ws_script(w, "agent"))?

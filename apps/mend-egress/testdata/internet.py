@@ -40,7 +40,9 @@ A UDP echo listens too, on the port ports.json calls "udp".
                     DIR/gl-squash-option, else `default_off`), the open merge requests from
                     `source_branch` into `target_branch` (a fork's too: a record of DIR/mrs.json whose
                     source_project_id is not 7, the project's), one made (409 when one of the
-                    project's own is open already),
+                    project's own is open already; into a target branch that is not there it is
+                    made, as GitLab CE 18.0.1 makes it), a branch by its name
+                    (GET .../repository/branches/NAME: 200, or 404 when it is not there),
                     and one by its iid, with its detailed_merge_status from DIR/gl-mr-status, else
                     `mergeable` (`checking` and the like say GitLab is still finding out), and
                     `locked` while DIR/gl-locked exists. They are kept in
@@ -444,6 +446,13 @@ async def gl_api(writer, method, target, token_in, body_in):
 
     if len(parts) == 1 and method == "GET":
         gl_reply(writer, 200, {"id": 7, "path_with_namespace": project, "default_branch": "main", "merge_method": gl_file("gl-merge-method", "merge"), "squash_option": gl_file("gl-squash-option", "default_off")})
+    elif len(parts) == 4 and parts[1] == "repository" and parts[2] == "branches" and method == "GET":
+        name = unquote(parts[3])
+        head = gh_head(owner, repo, name)
+        if head:
+            gl_reply(writer, 200, {"name": name, "commit": {"id": head}})
+        else:
+            gl_reply(writer, 404, {"message": "404 Branch Not Found"})
     elif len(parts) == 2 and parts[1] == "merge_requests" and method == "GET":
         source = query.get("source_branch", [""])[0]
         target_branch = query.get("target_branch", [""])[0]
@@ -456,8 +465,6 @@ async def gl_api(writer, method, target, token_in, body_in):
         source, target_branch = ask.get("source_branch", ""), ask.get("target_branch", "")
         if any(m["source_branch"] == source and m["target_branch"] == target_branch and m["state"] == "opened" and m.get("source_project_id", 7) == 7 for m in mine):
             gl_reply(writer, 409, {"message": [f"Another open merge request already exists for this source branch: !{mine[0]['iid']}"]})
-        elif not gh_head(owner, repo, target_branch):
-            gl_reply(writer, 400, {"message": {"target_branch": ["is invalid"]}})
         elif not gh_head(owner, repo, source):
             gl_reply(writer, 400, {"message": {"source_branch": ["is invalid"]}})
         else:
