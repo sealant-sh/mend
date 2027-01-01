@@ -1,0 +1,12 @@
+/* The terminal's frame: the emulator fills it. */
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+#terminal {
+  height: 100%;
+  padding: 6px 0 0 8px;
+  box-sizing: border-box;
+}

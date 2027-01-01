@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AddressAnswer, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, EnvDraft, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, OperatorReports, Org, OrgDraft, OrgMade, Project, ProjectDeleted, ProjectDeletion, ProjectDraft, ProjectEnv, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ReportsDraft, ReportsView, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AddressAnswer, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, EnvDraft, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, OperatorReports, Org, OrgDraft, OrgMade, Project, ProjectDeleted, ProjectDeletion, ProjectDraft, ProjectEnv, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ReportsDraft, ReportsView, ResetDraft, RoleDraft, Saves, Session, SessionDraft, SessionMachines, SessionSummary, SignInDraft, TerminalDraft, TerminalList, TerminalTicket, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -200,3 +200,9 @@ export const operatorReports = (): Promise<Result<OperatorReports>> => request("
 
 /** `POST /operator/error-reporting`: on, to the destination the operator was shown, or off, from the revision read. */
 export const setReports = (draft: ReportsDraft): Promise<Result<OperatorReports>> => request("SetReports", { body: draft });
+
+/** `POST /sessions/{id}/terminals`: a ticket for a shell in the session's running workspace, or for the terminal `attach` names. */
+export const openTerminal = (id: string, draft: TerminalDraft): Promise<Result<TerminalTicket>> => request("OpenTerminal", { id, body: draft });
+
+/** `GET /sessions/{id}/terminals`: the session's open terminals, newest first. */
+export const listTerminals = (id: string): Promise<Result<TerminalList>> => request("ListTerminals", { id });

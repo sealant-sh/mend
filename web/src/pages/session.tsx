@@ -8,6 +8,7 @@ import { newOperation } from "#/api/client.ts";
 import type { SessionSummary } from "#/api/generated.ts";
 import { interruptTurn, sendPrompt } from "#/api/routes.ts";
 import { ChangeView } from "#/components/change-view.tsx";
+import { TerminalView } from "#/components/terminal-view.tsx";
 import { SavesView } from "#/components/saves-view.tsx";
 import { WaitsFor } from "#/components/waits-for.tsx";
 import { ConversationView } from "#/components/conversation.tsx";
@@ -27,7 +28,7 @@ import { failureWords, type Words } from "#/lib/words.ts";
 const MACHINE_WAITS = new Set(["no_machine", "node_silent", "node_drained", "image_preparing", "image_failed"]);
 
 /** The session page's tabs, in order. */
-const VIEWS = ["conversation", "change", "saves"] as const;
+const VIEWS = ["conversation", "change", "saves", "terminal"] as const;
 type View = (typeof VIEWS)[number];
 
 /**
@@ -94,6 +95,8 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
   }, []);
   const c = live.conversation;
   const mine = s.owner_id === me.id;
+  // A terminal is its owner's alone (docs/blood-terminals.md): nobody else is offered one.
+  const views: ReadonlyArray<View> = mine ? VIEWS : VIEWS.filter((v) => v !== "terminal");
   const landing = landingOf(s.landing);
   const said = streamWords(live.status);
   const end = useRef<HTMLDivElement>(null);
@@ -171,7 +174,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
         )}
       </header>
       <div role="tablist" aria-label="What to show" className="flex h-tab-strip shrink-0 items-end gap-1 border-b px-4 lg:px-6">
-        {VIEWS.map((v) => (
+        {views.map((v) => (
           <button
             key={v}
             type="button"
@@ -185,8 +188,8 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
             }}
             onKeyDown={(e) => {
               // The tabs' own keys: left and right move between them, round; Home and End to the ends.
-              const at = VIEWS.indexOf(v);
-              const next = e.key === "ArrowRight" ? VIEWS[(at + 1) % VIEWS.length] : e.key === "ArrowLeft" ? VIEWS[(at + VIEWS.length - 1) % VIEWS.length] : e.key === "Home" ? VIEWS[0] : e.key === "End" ? VIEWS[VIEWS.length - 1] : undefined;
+              const at = views.indexOf(v);
+              const next = e.key === "ArrowRight" ? views[(at + 1) % views.length] : e.key === "ArrowLeft" ? views[(at + views.length - 1) % views.length] : e.key === "Home" ? views[0] : e.key === "End" ? views[views.length - 1] : undefined;
               if (next === undefined) return;
               e.preventDefault();
               show(next);
@@ -194,7 +197,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
             tabIndex={view === v ? 0 : -1}
             className={view === v ? "-mb-px h-9 border-b-2 border-foreground px-2 text-row font-medium text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:h-11" : "-mb-px h-9 border-b-2 border-transparent px-2 text-row text-foreground-2 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:h-11"}
           >
-            {v === "conversation" ? "Conversation" : v === "saves" ? "Saves" : s.files > 0 ? `Change · ${s.files === 1 ? "1 file" : `${s.files} files`}` : "Change"}
+            {v === "conversation" ? "Conversation" : v === "saves" ? "Saves" : v === "terminal" ? "Terminal" : s.files > 0 ? `Change · ${s.files === 1 ? "1 file" : `${s.files} files`}` : "Change"}
           </button>
         ))}
       </div>
@@ -216,6 +219,11 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
               }}
             />
           </div>
+        </div>
+      ) : view === "terminal" && mine ? (
+        // The terminal manages its own room: no scroll around it.
+        <div role="tabpanel" id="panel-terminal" aria-labelledby="tab-terminal" className="min-h-0 flex-1">
+          <TerminalView session={s.id} working={last !== undefined && last.phase !== "settled"} onConversation={() => show("conversation")} />
         </div>
       ) : view === "change" ? (
         <div role="tabpanel" id="panel-change" aria-labelledby="tab-change" className="min-h-0 flex-1 overflow-y-auto">

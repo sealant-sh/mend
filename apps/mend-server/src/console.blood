@@ -19,7 +19,16 @@ pub const WEB_ENV: str = "MEND_WEB_DIR"
 
 /// The content policy of the console's pages. `'wasm-unsafe-eval'` is for the terminal's
 /// emulator; Trusted Types keep every string out of the page's HTML sinks.
-pub const CONSOLE_CSP: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+pub const CONSOLE_CSP: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self'; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+
+/// The content policy of the terminal's frame (docs/blood-terminals.md, "The console"): the
+/// emulator's inline styles here only, scripts from the server alone, no connection anywhere, and
+/// framed by the console alone. The console embeds it sandboxed with no origin of its own, so what
+/// a shell prints reaches no cookie, no storage and no API even through a hole in the emulator.
+pub const FRAME_CSP: str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+
+/// The frame's page in the build.
+pub const FRAME_PAGE: str = "terminal.html"
 
 /// One file of the console's manifest: its path in the build, its SHA-256 and size, and the
 /// SHA-256 of its Brotli (`<path>.br`) and gzip (`<path>.gz`) copies, "" for none.
@@ -40,6 +49,9 @@ pub struct ConsoleManifest {
     pub build: str
     pub api: str
     pub files: Vec<ConsoleEntry>
+    /// The files the terminal's frame loads, by name: its page and its scripts and stylesheets.
+    /// Only these carry the CORS header a frame with no origin needs to load them.
+    @std.Json(omit_empty) pub frame: Vec<str> = []
 }
 
 /// A file the console serves, with its compressed copies (empty for none).
@@ -60,7 +72,7 @@ pub enum Console {
     /// The console cannot be served: `why`, for the log, naming the server's paths; `shown`, for
     /// its pages, which anyone may open, naming no path of the server's; and what to do, `fix`.
     Broken { why: str, shown: str, fix: str }
-    Ready { build: str, files: Map<str, ConsoleFile> }
+    Ready { build: str, files: Map<str, ConsoleFile>, frame: Vec<str> }
 }
 
 priv fn hex_of(p: [u8]) -> str {
@@ -174,7 +186,12 @@ pub fn load_console(dir: str) -> Console needs { std.sys.Fs } {
         files.insert(e.path.clone(), ConsoleFile { bytes, br, gz, etag: "\"${e.sha256}\"", kind: typed })
     }
     if !files.contains("index.html") { return broken(dir, "manifest.json names no index.html", "The console's manifest names no index.html") }
-    .Ready { build: m.build.clone(), files }
+    // The frame's files are files of the build, its page among them, or none at all.
+    for f in m.frame {
+        if !files.contains(f) { return broken(dir, "manifest.json names a file of the terminal's frame that is not in the build", "The console's manifest names a file of the terminal's frame that is not in the build") }
+    }
+    if !m.frame.is_empty() && !m.frame.contains(FRAME_PAGE) { return broken(dir, "manifest.json names the terminal's frame without its page", "The console's manifest names the terminal's frame without its page") }
+    .Ready { build: m.build.clone(), files, frame: m.frame.clone() }
 }
 
 /// How the console came up, for the log as the server starts.
@@ -182,7 +199,7 @@ pub fn log_console(c: Console, dir: str) needs { std.Log } {
     match c {
         .Off => std.Log.log(.Warn, "server.console", "serving no web console: start the server with --web DIR (or $WEB_ENV) naming a build of web/"),
         .Broken { why, fix, .. } => std.Log.log(.Error, "server.console", "the web console cannot be served: $why. To fix it, $fix", [.Str(telemetry.ERROR_KIND, "console.broken"), .Str(telemetry.ERROR_PLACE, "server.console.load")]),
-        .Ready { build, files } => std.Log.log(.Info, "server.console", "serving the web console from $dir: build $build, ${files.len()} files"),
+        .Ready { build, files, .. } => std.Log.log(.Info, "server.console", "serving the web console from $dir: build $build, ${files.len()} files"),
     }
 }
 
@@ -228,6 +245,13 @@ priv fn page_headers(move r: http.Response) -> http.Response {
     let b = a.with_header("X-Frame-Options", "DENY")
     let c = b.with_header("Cross-Origin-Opener-Policy", "same-origin")
     c.with_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), bluetooth=()")
+}
+
+/// The headers of the terminal's frame: its own policy, framed only by the console, no window of
+/// its own to keep.
+priv fn frame_headers(move r: http.Response) -> http.Response {
+    let a = console_headers(r).with_header("Content-Security-Policy", FRAME_CSP)
+    a.with_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), bluetooth=(), clipboard-read=(), clipboard-write=()")
 }
 
 /// File `f` for a request with these `Accept-Encoding` and `If-None-Match` headers.
@@ -282,10 +306,27 @@ pub fn console_asset(c: Console, req: http.Request) -> http.Response {
 pub fn console_asset_for(c: Console, name: str, accept: str, if_none: str) -> http.Response {
     let path = "assets/$name"
     let missing = console_headers(http.Response.text(404, "This console has no such file: the page that asked may be from another build of Mend. Reload it.").with_header("Cache-Control", "no-store"))
-    let .Ready { files, .. } = c else { return missing }
+    let .Ready { files, frame, .. } = c else { return missing }
     if !console_path_ok(path) { return missing }
     let .Some(f) = files.get_view(path) else { return missing }
-    console_headers(file_reply(f, accept, if_none, "public, max-age=31536000, immutable"))
+    let r = console_headers(file_reply(f, accept, if_none, "public, max-age=31536000, immutable"))
+    // The terminal's frame has no origin, so its scripts and stylesheets are cross-origin loads:
+    // these files alone, by name, say any origin may read them. They hold nothing of anyone's.
+    if frame.contains(path) { r.with_header("Access-Control-Allow-Origin", "*") } else { r }
+}
+
+/// The terminal's frame (`api.CONSOLE_FRAME`): its page, under its own policy. A build without a
+/// frame answers as a missing file.
+pub fn console_frame(c: Console, req: http.Request) -> http.Response {
+    console_frame_for(c, req.header("Accept-Encoding") ?? "", req.header("If-None-Match") ?? "")
+}
+
+pub fn console_frame_for(c: Console, accept: str, if_none: str) -> http.Response {
+    let missing = console_headers(http.Response.text(404, "This console has no terminal frame: the page that asked may be from another build of Mend. Reload it.").with_header("Cache-Control", "no-store"))
+    let .Ready { files, frame, .. } = c else { return missing }
+    if !frame.contains(FRAME_PAGE) { return missing }
+    let .Some(f) = files.get_view(FRAME_PAGE) else { return missing }
+    frame_headers(file_reply(f, accept, if_none, "no-cache"))
 }
 
 /// What `/health` says of the console: `served`, `unavailable` or `off`.
@@ -301,5 +342,6 @@ pub fn console_word(c: Console) -> str {
 /// and one for its files. Clear of the API's, the node's and the store's.
 pub const CONSOLE_PAGE_FIRST: u32 = 141
 pub const CONSOLE_ASSETS_ROUTE: u32 = 140
+pub const CONSOLE_FRAME_ROUTE: u32 = 139
 
 pub fn is_console_page(id: u32) -> bool { id >= CONSOLE_PAGE_FIRST && id < CONSOLE_PAGE_FIRST + api.console_pages().len().to_u32() }
