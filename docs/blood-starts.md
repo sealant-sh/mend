@@ -236,8 +236,9 @@ and one that moved comes from its saves, never from the path.
 - **The threshold stays with the host's git.** It is given with `-c` on the bundle's command
   alone, so the workspace's repository has none, and the clone repacks nothing.
 
-The node says each bundle's size and its time (`start.clone.bundle`), and git's clone of it
-(`start.clone.git`). `clone_measure_tests.blood` (tag `measure`) measures both shapes by hand:
+The node says each pack's size and its time (`start.clone.pack`, below), how long its index came
+after it (`start.clone.index`), and the refs, checks and files (`start.clone.checkout`).
+`clone_measure_tests.blood` (tag `measure`) measures both shapes by hand:
 `tooling/clone-shape.py` makes the common one.
 
 ### Measured
@@ -302,6 +303,32 @@ time, 22 s in place of 44 in Docker, 19 in place of 45 in a microVM.
   code it ran makes it happen again. The e2e keeps the bound on every run in CI: the node's peak
   may grow by less than 64 MiB over a clone of 300 MiB. It is seen to fail with a node that holds
   the whole bundle (313 MiB).
+
+### The pack indexed on the node's machine, not in the workspace
+
+Of git's clone of the bundle, about 80% was `index-pack` in the workspace: 740 ms of 925 ms here
+on 4 cores, and on 2 vCPUs a microVM's slower still. The workspace no longer indexes anything.
+The node (`pack.blood`, `code.blood`):
+
+1. reads the repository's branches and tags, and HEAD (`refs_args`, `head_args`, `read_refs`);
+2. has git pack what they reach (`pack-objects --revs`, the same threshold as the bundle had).
+   It streams the pack into the workspace a piece at a time, as the bundle went. Each piece also
+   goes to a `git index-pack --stdin` in a bare repository of the node's own, in a directory of
+   its temp dir (0700), which indexes it with all the machine's cores while it streams;
+3. hashes what it sends. The guest hashes what it writes (`HASHED_WRITE`: `tee` into `sha1sum`),
+   and the pack is kept only when the two agree. The same goes for the index, which follows
+   (1.1 MiB for 82 MiB of pack);
+4. has the guest put the pack and its index in `.git/objects/pack` under the pack's name, set the
+   refs as `git clone` would (`ref_updates`: each branch as `origin/…`, HEAD's branch its own,
+   tracking it, `origin/HEAD`, tags), and check that every ref's objects are there
+   (`fsck --connectivity-only`, 80 ms here). Then `reset --hard` writes out the files
+   (`PLACE_SCRIPT`);
+5. removes its directory. Anything that fails removes the workspace's repository, so a pack cut
+   short, or changed on its way, is never cloned, and the next start brings it in whole.
+
+The workspace ends with an ordinary repository, one pack and its index, no alternates: its saves
+and restores are as before. Nothing of the pack is kept on the machine yet: each start packs and
+indexes again. Keeping it is the next step, with its own page first.
 
 ### A forge's repository: not measured
 

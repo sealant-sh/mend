@@ -1,0 +1,161 @@
+namespace node
+
+// What a repository on the node's machine goes into a workspace as: a pack of its branches and
+// tags, indexed on this machine while it streams in, put in place in the workspace's repository
+// with its index, and its refs set as `git clone` would have set them. Pure: the commands, and
+// what is read of git's answers.
+
+/// git's pack of every object the tips it reads on its input reach, on its standard output. An
+/// object git has packed goes in as it is in its pack, delta and all; a loose one of 8 MiB or
+/// more goes in without git looking for a delta for it (`core.bigFileThreshold`), which costs
+/// seconds for each such file and almost never finds one. A smaller loose one is looked at as
+/// before: the workspace keeps the pack it gets, and a lockfile's loose versions without their
+/// deltas would make that pack, and every save of it, many times larger.
+pub fn pack_args(path: str) -> Vec<str> {
+    ["-c", "core.bigFileThreshold=8m", "-C", path.clone(), "pack-objects", "--revs", "--stdout", "-q"]
+}
+
+/// The refs a workspace gets of the repository at `path`, one to a line: `<object> <ref>`.
+pub fn refs_args(path: str) -> Vec<str> {
+    ["-C", path.clone(), "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"]
+}
+
+/// The branch the repository's HEAD names (`refs/heads/...`). git ends 1, saying nothing, when
+/// HEAD is detached.
+pub fn branch_args(path: str) -> Vec<str> { ["-C", path.clone(), "symbolic-ref", "-q", "HEAD"] }
+
+/// The commit the repository's HEAD is at. (One `rev-parse --symbolic-full-name HEAD HEAD` would
+/// say the branch twice: the option holds for every name after it.)
+pub fn head_args(path: str) -> Vec<str> { ["-C", path.clone(), "rev-parse", "--verify", "-q", "HEAD^{commit}"] }
+
+/// A ref and the object it names.
+@derive(Eq, Show)
+pub struct Tip {
+    pub object: str
+    pub name: str
+}
+
+/// What a workspace's repository starts from.
+@derive(Eq, Show)
+pub struct Refs {
+    pub tips: Vec<Tip>
+    /// The branch HEAD names, `refs/heads/...`, or "" when HEAD is detached at `head`.
+    pub branch: str
+    /// The commit HEAD is at.
+    pub head: str
+}
+
+priv fn is_object(s: str) -> bool {
+    if s.len() != 40 && s.len() != 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// Whether `name` is a ref git would take, for the refs this reads: under `refs/heads/` or
+/// `refs/tags/`, with nothing a line or a space could break.
+priv fn is_ref(name: str) -> bool {
+    if !(name.starts_with("refs/heads/") || name.starts_with("refs/tags/")) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b <= 32 || b == 127 { return false }
+    }
+    true
+}
+
+/// The refs and HEAD from git's answers to `refs_args`, `branch_args` ("" when HEAD is detached)
+/// and `head_args`, or why not: a repository with no branch or tag, or a HEAD that names no
+/// commit, has nothing a workspace could start from.
+pub fn read_refs(refs: str, branch_said: str, head: str) -> Result<Refs, str> {
+    let tips: Vec<Tip> = []
+    for l in refs.lines() {
+        let line = l.trim()
+        if line.is_empty() { continue }
+        let at = line.find(" ") ?? line.len()
+        let object = line[0..at].clone()
+        let name = if at < line.len() { line[at + 1..line.len()].clone() } else { "" }
+        if !is_object(object) || !is_ref(name) { return .Err("git listed a ref it could not have: $line") }
+        tips.push(Tip { object, name })
+    }
+    if tips.is_empty() { return .Err("the repository has no branch or tag") }
+    let commit = head.trim()
+    if !is_object(commit) { return .Err("the repository's HEAD names no commit") }
+    let named = branch_said.trim()
+    let branch = if named.starts_with("refs/heads/") && is_ref(named) { named } else { "" }
+    .Ok(Refs { tips, branch, head: commit })
+}
+
+/// A branch's name without `refs/heads/`, as `git config branch.<name>` has it; "" for "".
+pub fn short_branch(branch: str) -> str {
+    if branch.starts_with("refs/heads/") { branch["refs/heads/".len()..].clone() } else { "" }
+}
+
+/// What `pack-objects --revs` reads: every tip, and HEAD's commit.
+pub fn pack_input(r: Refs) -> str {
+    let out = ""
+    for t in r.tips { out.push("${t.object}\n") }
+    out.push("${r.head}\n")
+    out
+}
+
+/// What `git update-ref --stdin` reads in the workspace, as `git clone` sets refs: each branch as
+/// `refs/remotes/origin/...`, HEAD's branch as its own too, and each tag as it is.
+pub fn ref_updates(r: Refs) -> str {
+    let out = ""
+    for t in r.tips {
+        if t.name.starts_with("refs/heads/") {
+            out.push("create refs/remotes/origin/${t.name["refs/heads/".len()..].clone()} ${t.object}\n")
+            if t.name == r.branch { out.push("create ${t.name} ${t.object}\n") }
+        } else {
+            out.push("create ${t.name} ${t.object}\n")
+        }
+    }
+    out
+}
+
+/// The name `git index-pack --stdin` gives the pack it wrote: `pack\t<name>`, or "".
+pub fn pack_name(said: str) -> str {
+    let line = (said.trim().lines().get_cloned(0) ?? "").trim()
+    if !line.starts_with("pack\t") && !line.starts_with("keep\t") { return "" }
+    let name = line[5..line.len()].clone()
+    if is_object(name) { name } else { "" }
+}
+
+/// The SHA-1 `sha1sum` gave, or "".
+pub fn sum_of(said: str) -> str {
+    let s = said.trim()
+    let first = s[0..std.num.min(40, s.len())].clone()
+    if is_object(first) && first.len() == 40 { first } else { "" }
+}
+
+/// The workspace's side once the pack and its index are in, as `user` in `REPO`: they take the
+/// pack's name, the refs are set (on its input) and HEAD, the config a clone writes, its objects
+/// are checked to reach from every ref, then its files are written out. `$1` the pack as it came
+/// in, `$2` its index, `$3` its name, `$4` the branch HEAD names or "" for a detached `$5`, `$6`
+/// the address `origin` has, `$7` the branch's short name. No shell variable of its own: `$` and
+/// a name is Blood's.
+pub const PLACE_SCRIPT: str = """
+set -eu
+cd "$0"
+mv "$1" ".git/objects/pack/pack-$3.pack"
+mv "$2" ".git/objects/pack/pack-$3.idx"
+rm -f "$1.sum" "$2.sum"
+git update-ref --stdin
+git config remote.origin.url "$6"
+git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+if [ -n "$4" ]; then
+  git symbolic-ref HEAD "$4"
+  git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$7"
+  git config "branch.$7.remote" origin
+  git config "branch.$7.merge" "$4"
+else
+  git update-ref --no-deref HEAD "$5"
+fi
+git fsck --connectivity-only --no-dangling --no-progress
+"""
+
+/// A file coming in as `$1`, hashed as it is written: its SHA-1 in `$1.sum`. A write that fails
+/// (a disk full) leaves `$1.failed`, and the process ends 1 once its input is closed.
+pub const HASHED_WRITE: str = "umask 077; { tee \"$1\" || : > \"$1.failed\"; } | sha1sum > \"$1.sum\"; test ! -e \"$1.failed\""

@@ -81,7 +81,11 @@ test "a repository on the node's machine comes in whole, with what came in befor
             let gitlink = in_ws(r, sid, "git -C /workspace/repo ls-tree HEAD sub | cut -c1-13; ls -A /workspace/repo/sub | wc -l; test -f /workspace/repo/.gitmodules && echo listed")
             check(mut failures, gitlink == "160000 commit\n0\nlisted", "the submodule is its link and its entry, and nothing of it is cloned, as before: $gitlink")
             check(mut failures, in_ws(r, sid, "git -C /workspace/repo config --get core.bigFileThreshold || echo none") == "none", "the bundle's threshold stays with the host's git: the workspace's repository has none")
-            check(mut failures, in_ws(r, sid, "ls /tmp | grep -c '^mend-code-' || true") == "0", "the bundle is gone once it is cloned")
+            // Set as git clone sets it: HEAD's branch its own, tracking origin's, whose HEAD is it;
+            // one pack with its index, and nothing of the pack's coming in left beside them.
+            let branch = sh_out("git -C '$repo' symbolic-ref --short HEAD")
+            check(mut failures, in_ws(r, sid, "cd /workspace/repo && git symbolic-ref --short HEAD && git config branch.$branch.remote && git config branch.$branch.merge && git rev-parse --abbrev-ref origin/HEAD && git status --porcelain | wc -l") == "$branch\norigin\nrefs/heads/$branch\norigin/$branch\n0", "HEAD's branch is checked out, tracking origin's, as a clone leaves it")
+            check(mut failures, in_ws(r, sid, "ls /workspace/repo/.git/objects/pack | sed 's/-[0-9a-f]*\\././' | sort | tr '\\n' ' '") == "pack.idx pack.pack", "one pack and its index, nothing else left in the pack directory: ${in_ws(r, sid, "ls -la /workspace/repo/.git/objects/pack")}")
             // A shallow clone on the machine: its session says what to do, not git's words.
             let small = rig_path(r, "small")
             std.sys.Fs.make_dir_all(small)?
@@ -95,7 +99,7 @@ test "a repository on the node's machine comes in whole, with what came in befor
             let sall = std.text.join(sseen.map { e => e.data.clone() }, "\n")
             check(mut failures, soutcome != "completed" && sall.contains("This repository has only part of its history (a shallow clone). Run git fetch --unshallow in it, then try again."), "a shallow repository's turn says to fetch its whole history: $soutcome $stext")
             check(mut failures, !sall.contains("did not send all necessary objects"), "and not git's words for it")
-            check(mut failures, wait_said(node_log, "came in in", 1, 10_000), "the node says the bundle came in, and its size")
+            check(mut failures, wait_said(node_log, "came in in", 1, 10_000), "the node says the pack came in, and its size")
             // The bundle is 300 MiB; the node holds a piece of 512 KiB of it, and what reading git's
             // output and writing to the guest hold, at a time.
             let after = match node { .Ok(b) => peak_kib(b.pid), .Err(_) => 0 }
@@ -146,9 +150,9 @@ test "a bundle git cuts short is never cloned: the turn fails with git's words, 
             let (text, outcome) = turn_text(seen.view_of(), turn)
             let all = std.text.join(seen.map { e => e.data.clone() }, "\n")
             check(mut failures, outcome != "completed", "the turn did not complete: $outcome")
-            check(mut failures, all.contains("did not come in whole") && all.contains("and was not cloned") && all.contains("unable to read"), "the turn says the bundle was cut short, with git's own words: $outcome $text")
+            check(mut failures, all.contains("did not come in whole") && all.contains("and was not cloned") && all.contains("unable to read"), "the turn says the pack was cut short, with git's own words: $outcome $text")
             // The workspace is left running, with nothing of the bundle and no clone in it.
-            check(mut failures, in_ws(r, sid, "ls /tmp | grep -c '^mend-code-' || true") == "0", "what came in of the bundle is removed")
+            check(mut failures, in_ws(r, sid, "test -e /workspace/repo && echo left || echo gone") == "gone", "what came in of the pack is removed, with the repository it was going into")
             check(mut failures, in_ws(r, sid, "test -e /workspace/repo/.git && echo cloned || echo none") == "none", "nothing was cloned from it")
             // A bundle a node that died mid-stream left, under a name of its own: the next start
             // removes it, as it removes the clone.

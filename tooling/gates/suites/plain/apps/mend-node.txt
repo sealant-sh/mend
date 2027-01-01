@@ -24,6 +24,7 @@ node.a workspace follows its repository's new address only from one of its earli
 node.a workspace that was here before this start is never made again, whatever its record says
 node.a workspace whose heads moved is made again only when nothing of the node's records keeps it, as the remover says
 node.a workspace with no lease is left as it is, and a lease's writers each change their own part
+node.a workspace's refs are the repository's branches and tags, set as git clone sets them, HEAD's branch its own
 node.after a restart the proxy is left as it is until both the login and the Git logins came again, in either order
 node.an acknowledgement of a session's forgotten log counts nothing of its new one as delivered
 node.an acknowledgement of the log a node has drops what it covers, and says where to go on from
@@ -46,7 +47,8 @@ node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else
 node.the agent starts with the project's variables and secrets, and starts again only for another revision
 node.the agents a session remembers survive a node restart, and records from before them still read
-node.the bundle's git looks for no delta for a loose file of 8 MiB or more, and writes the bundle on its output
+node.the names git index-pack and sha1sum give are read only when they are names
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
+node.the pack's git looks for no delta for a loose file of 8 MiB or more, reads its tips on its input and writes the pack on its output
 node.with every slot taken a session waits in line with its messages, and a failed one goes back
 node.with no turn to run, a changed login opens only a workspace held here; one not held here gets it in its proxy alone
