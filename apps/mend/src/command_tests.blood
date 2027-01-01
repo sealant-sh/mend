@@ -41,6 +41,8 @@ priv fn printed_commands() -> Vec<str> {
         api.env_load_command(".env", p, [], false, ["MEND_ORIGIN"], ["OPENAI_API_KEY=MYAPP_OPENAI_API_KEY"], false),
         api.env_load_command("conf/app env.txt", p, ["MODE", "LEVEL"], true, ["A", "B"], ["OPENAI_API_KEY=MYAPP_OPENAI_API_KEY", "CLAUDE_X=MYAPP_CLAUDE_X"], true),
         api.address_command(p, "https://github.com/acme/new-app.git"),
+        api.delete_project_command(p, "a1b2c3", false),
+        api.delete_project_command(p, "a1b2c3", true),
     ]
     out
 }
@@ -53,6 +55,13 @@ test "every command the server's words give parses as mend reads it, and names t
         std.test.assert_eq(command, argv.get_cloned(0) ?? "", "mend")
         let parsed = try parse_args(argv.view_of()[1..argv.len()].to_vec())
         std.test.assert_eq(command, parsed.is_ok(), true)
+        // An access command reads its own flags after it is routed: each it prints is one it takes.
+        let first = argv.get_cloned(1) ?? ""
+        let second = argv.get_cloned(2) ?? ""
+        if is_access_command(first, second) {
+            let words = provide { std.sys.Host } { try parse_words(argv.view_of()[1..argv.len()].to_vec(), if first == "project" { 2 } else { 1 }) }
+            std.test.assert_eq(command, words.is_ok(), true)
+        }
         // A project command's project: the right one, never a project named as its id starts.
         // `project git allow|without <p>` names it after its answer; `project network <p> ...` first.
         // `env load` names its project with --project.

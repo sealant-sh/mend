@@ -237,6 +237,44 @@ pub struct AddressDraft {
     pub repository: u64 = 1
 }
 
+/// Someone other than a project's creator with sessions in it, as a deletion shows them.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct OthersInProject {
+    pub person: str
+    pub name: str
+    pub sessions: u64
+}
+
+/// `GET /projects/{id}/deletion`: what deleting the project would do, and the code that confirms
+/// it. `busy`: why it cannot be deleted now ("" when it can). `unsaved`: each workspace whose work
+/// is not saved, which goes only when the deletion says `discard_unsaved`.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct ProjectDeletion {
+    pub sessions: u64
+    pub others: Vec<OthersInProject> = []
+    @std.Json(omit_empty) pub busy: str = ""
+    pub unsaved: Vec<str> = []
+    pub lost: str
+    pub code: str
+    /// The project's name, so the person sees it is the one they mean.
+    pub name: str = ""
+}
+
+/// `POST /projects/{id}/deletion`: the project deleted, confirming `code` as the preview gave it.
+/// Refused with 409 `changed` when the project changed since, `busy` while a turn runs or a landing
+/// is open, `unsaved` while a workspace holds work not saved and `discard_unsaved` is not set.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct DeletionDraft {
+    pub code: str
+    pub discard_unsaved: bool = false
+}
+
+/// What a deletion did: how many sessions went with the project.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct ProjectDeleted {
+    pub sessions: u64
+}
+
 /// Why an address change is refused before anything is asked, or "".
 pub fn AddressDraft.problem(d: AddressDraft) -> str {
     if d.repository < 1 || d.repository > MAX_REPOSITORIES { return "no project has a repository ${d.repository}" }

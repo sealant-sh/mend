@@ -107,11 +107,14 @@ priv fn heads_out(hs: Vec<store.HeadJson>) -> Vec<nodeproto.ChainHead> {
 }
 
 /// The project's key pair, made the first time it is needed: its private half opened from the
-/// database with the master key.
+/// database with the master key. A deleted project's key went with its deletion, and none is made
+/// for it again (`store.project_key_gone`): a late call from a node that still holds one of its
+/// workspaces gets `None`, and is answered as the caller answers a key that does not open.
 priv fn project_keys(k: Keeping, project: str) -> Option<(Vec<u8>, Vec<u8>)> needs { sql.Db, ossl.Sys } fails { sql.Error } {
     let row = match store.project_key(project)? {
         .Some(r) => r,
         .None => {
+            if store.project_key_gone(project)? { return .None }
             let .Some(pk) = (try capture.vault.ProjectKey.new()).ok() else { return .None }
             let .Some(sealed) = (try capture.vault.seal_private(k.master.view_of(), project, pk.private.view_of())).ok() else { return .None }
             store.put_project_key(project, pk.public.clone(), sealed)?

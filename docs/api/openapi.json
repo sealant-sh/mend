@@ -5071,6 +5071,271 @@
         ]
       }
     },
+    "/projects/{id}/deletion": {
+      "get": {
+        "operationId": "ProjectDeletion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDeletion"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "DeleteProject",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeletionDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDeleted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "description": "Conflict: changed, busy, unsaved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "changed",
+              "busy",
+              "unsaved"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/projects/{id}/address": {
       "post": {
         "operationId": "ChangeAddress",
@@ -12286,6 +12551,95 @@
         ],
         "description": "`POST /projects/{id}/name`: the project's new name, checked as a new project's is."
       },
+      "ProjectDeletion": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "others": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "person": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "sessions": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "person",
+                "name",
+                "sessions"
+              ],
+              "description": "Someone other than a project's creator with sessions in it, as a deletion shows them."
+            }
+          },
+          "busy": {
+            "type": "string",
+            "default": ""
+          },
+          "unsaved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lost": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "default": "",
+            "description": "The project's name, so the person sees it is the one they mean."
+          }
+        },
+        "required": [
+          "sessions",
+          "lost",
+          "code"
+        ],
+        "description": "`GET /projects/{id}/deletion`: what deleting the project would do, and the code that confirms\nit. `busy`: why it cannot be deleted now (\"\" when it can). `unsaved`: each workspace whose work\nis not saved, which goes only when the deletion says `discard_unsaved`."
+      },
+      "DeletionDraft": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "discard_unsaved": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "description": "`POST /projects/{id}/deletion`: the project deleted, confirming `code` as the preview gave it.\nRefused with 409 `changed` when the project changed since, `busy` while a turn runs or a landing\nis open, `unsaved` while a workspace holds work not saved and `discard_unsaved` is not set."
+      },
+      "ProjectDeleted": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "description": "What a deletion did: how many sessions went with the project."
+      },
       "AddressDraft": {
         "type": "object",
         "properties": {
@@ -14703,6 +15057,11 @@
           "lost": {
             "type": "string",
             "default": ""
+          },
+          "words": {
+            "type": "string",
+            "default": "",
+            "description": "What a person reads of it when there is more than the session's own deletion: its project\ndeleted, and by whom."
           }
         },
         "required": [
@@ -15258,6 +15617,7 @@
     "project.renamed",
     "project.taken_over",
     "project.repository_changed",
+    "project.deleted",
     "project.network_changed",
     "project.env_changed",
     "git_login.consented",

@@ -30,6 +30,8 @@ store.a node forgotten by the server's owner: what it held reads gone, its token
 store.a node's word on a mark that comes while another connection ends the landing does nothing, both ways
 store.a page back from a closed laptop is told only of sessions it could have seen; a project made private twice moves nothing the second time
 store.a person's stop settles the prompts queued before it, so the session does not start again by itself, and one sent after it runs
+store.a private project deleted by its creator loses its name with it
+store.a project is deleted with its sessions as shown, signed in, never around work not saved unless discarded, and its key goes with it
 store.a project is renamed by its creator or an owner who sees it, by key too, and the audit log holds no name
 store.a project's network policy is Standard at revision 0 until a row says otherwise, read only with its own grant
 store.a project's variables and secrets change at the revision read, by its creator or an owner, a secret never read back, each live session told
@@ -47,6 +49,7 @@ store.a session goes back to the node that still holds its worktree when the nod
 store.a session is gone to those who saw it by its project when it is made private or deleted, and to no one else
 store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone
 store.a session's wait is written when its words change and only then, a hundred looks or two at once alike
+store.a shared project with another member's session is its creator's to delete no more, an owner's still, and never one that gained a session since it was shown
 store.a stop and a prompt at the same time: the prompt is stopped only when it came first, and then the session stops
 store.a stop asked again while its first final save ships is saved once every chain lands
 store.a stop asks the final save and stops the open turn at once, so a prompt sent just after it is not stopped by it

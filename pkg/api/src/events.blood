@@ -110,6 +110,9 @@ pub struct SessionIdleStop {
 pub struct SessionDeleted {
     pub by: str
     pub lost: str = ""
+    /// What a person reads of it when there is more than the session's own deletion: its project
+    /// deleted, and by whom.
+    @std.Json(omit_empty) pub words: str = ""
 }
 
 /// `login.refused`: the provider refused the login of agent `agent`.

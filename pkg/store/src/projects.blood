@@ -47,7 +47,7 @@ pub fn list_projects(g: access.Grant) -> Vec<ProjectRow> needs { sql.Db } fails 
     let owner = g.person()
     let org = g.org()
     let select = project_select()
-    sql"${sql.frag(select)} WHERE p.organization_id = $org::uuid AND (p.shared OR p.owner_id = $owner::uuid) ORDER BY p.created_at, p.id".query_as<ProjectRow>()?
+    sql"${sql.frag(select)} WHERE p.organization_id = $org::uuid AND (p.shared OR p.owner_id = $owner::uuid) AND p.deleted_at IS NULL ORDER BY p.created_at, p.id".query_as<ProjectRow>()?
 }
 
 /// Project `id`, which `g` is for.

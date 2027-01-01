@@ -55,6 +55,8 @@ describe("the organization's activity in words", () => {
     expect(activityWords(row("project.env_changed", { name: "PORT", lane: "variable", change: "removed", from: 2, revision: 3 }, { subject_name: "" }))).toBe("Ada Lovelace (ada) removed the variable PORT from a private project.");
     // A rename names neither name, whoever reads it.
     expect(activityWords(row("project.renamed", {}, { subject_name: "checkout" }))).toBe("Ada Lovelace (ada) renamed a project.");
+    expect(activityWords(row("project.deleted", { sessions: 2, discarded_unsaved: 0 }, { subject_name: "checkout" }))).toBe("Ada Lovelace (ada) deleted the project checkout and its 2 sessions.");
+    expect(activityWords(row("project.deleted", { sessions: 0, discarded_unsaved: 0 }, { subject_name: "" }))).toBe("Ada Lovelace (ada) deleted a private project.");
     expect(activityWords(row("project.repository_changed", { repository: 1, host_changed: true }, { subject_name: "checkout" }))).toBe("Ada Lovelace (ada) gave the repository of the project checkout a new address, on another host.");
     expect(activityWords(row("project.repository_changed", { repository: 1, host_changed: false }, { subject_name: "" }))).toBe("Ada Lovelace (ada) gave the repository of a private project a new address.");
   });

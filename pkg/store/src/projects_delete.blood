@@ -1,0 +1,245 @@
+namespace store
+
+// A project deleted with every session in it (docs/blood-projects.md, SLNT-1799). What would go is
+// shown first, with a code (`project_deletion`); the deletion is one transaction: each session's row
+// in id order, then the project's, then each session's worktree and workspaces, each session by
+// `delete_session`'s own steps (`delete_session_in`), on the removal ledger. It is refused while a turn runs or a landing is open
+// in any session, and while a workspace holds work that is not saved unless that is discarded. The
+// project is hidden at once; its sealed key goes in the same transaction, so whatever the store
+// still holds is unreadable from then on, and no key is made for it again (`project_key_gone`);
+// what is left of it goes with its sessions' purge (`purge_project`).
+
+/// Someone other than the project's creator with sessions in it.
+@derive(Eq, Show)
+pub struct OthersSessions {
+    pub person: str
+    pub name: str
+    pub sessions: i64
+}
+
+/// What deleting a project would do, with the code that confirms it.
+@derive(Eq, Show)
+pub struct ProjectDeletion {
+    pub sessions: i64
+    pub others: Vec<OthersSessions> = []
+    /// Why it cannot be deleted now, "" when it can (a turn runs, a landing is open).
+    pub busy: str = ""
+    /// Each workspace whose work is not saved: what of it would go.
+    pub unsaved: Vec<str> = []
+    /// What goes, in words, summed from each session's.
+    pub lost: str
+    /// The project's name, for the words that name it before it goes; "" for none.
+    pub name: str = ""
+    pub code: str
+    /// Each session's own words of what goes with it, in id order: what its deletion keeps.
+    pub each: Vec<SessionLost> = []
+}
+
+/// What goes with one session of a project deleted, in its own words.
+@derive(Eq, Show)
+pub struct SessionLost {
+    pub session: str
+    pub lost: str
+}
+
+@derive(sql.Row)
+priv struct OtherRow {
+    person: str
+    name: str
+    sessions: i64
+}
+
+/// The live sessions of project `id`, in id order.
+priv fn project_sessions(id: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = sql"SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM sessions WHERE project_id = $id::uuid AND deleted_at IS NULL".scalar<str>()?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+/// Whether workspace `w` holds work that is not saved: not removed, not saved, not discarded.
+priv fn unsaved_of(w: WsRow) -> bool { w.removal != "removed" && !w.saved && !w.discarded }
+
+/// What deleting the project `g` is for (`DeleteProject`) would do; `None` when there is none.
+pub fn project_deletion(g: access.Grant) -> Option<ProjectDeletion> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.DeleteProject { return .None }
+    let id = g.subject()
+    let .Some(name) = sql"SELECT name FROM projects WHERE id = $id::uuid AND deleted_at IS NULL".scalar_opt<str>()? else { return .None }
+    let sids = project_sessions(id)?
+    let parts: Vec<str> = []
+    let unsaved: Vec<str> = []
+    let codes = "$id"
+    let busy = ""
+    let each: Vec<SessionLost> = []
+    for sid in sids {
+        let ws = workspaces_of(sid)?
+        let size = session_size(sid)?
+        let facts = sql.tx({ mut tx => delete_facts(tx, sid)? })?
+        let .Some(f) = facts else { continue }
+        let label = session_label(sid)?
+        if busy.is_empty() && !busy_of(f).is_empty() { busy = "$label: ${busy_of(f)}" }
+        let words = delete_words(f, size, ws.view_of())?
+        parts.push("$label: $words")
+        each.push(SessionLost { session: sid.clone(), lost: words })
+        for w in ws { if unsaved_of(w) { unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}: ${lost_words_of(w)?}") } }
+        codes.push("/${delete_code(sid, f, ws.view_of())}")
+    }
+    let others = sql"SELECT s.owner_id::text AS person, x.name, count(*)::bigint AS sessions FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people x ON x.id = s.owner_id WHERE s.project_id = $id::uuid AND s.deleted_at IS NULL AND s.owner_id <> p.owner_id GROUP BY s.owner_id, x.name ORDER BY x.name".query_as<OtherRow>()?
+    let out: Vec<OthersSessions> = []
+    for o in others { out.push(OthersSessions { person: o.person.clone(), name: o.name.clone(), sessions: o.sessions }) }
+    let lost = if parts.is_empty() { "the project, which has no sessions" } else { "the project and ${sessions_words(parts.len())}: ${std.text.join(parts, " | ")}" }
+    .Some(ProjectDeletion { sessions: parts.len().to_i64(), others: out, busy, unsaved, lost, code: deletion_code(codes), each, name })
+}
+
+/// How a session reads in the words of a project's deletion: its title, quoted, then the start of
+/// its id; the start of its id alone when it has no title yet.
+priv fn session_label(sid: str) -> str needs { sql.Db } fails { sql.Error } {
+    let title = sql"SELECT title FROM sessions WHERE id = $sid::uuid".scalar_opt<str>()? ?? ""
+    let short = sid[0..std.num.min(8, sid.len())].clone()
+    if title.trim().is_empty() { "session $short" } else { "session \u{201c}${title.trim()}\u{201d} ($short)" }
+}
+
+/// A workspace's machine as a person knows it: its name, or that it has none.
+priv fn machine_words(w: WsRow) -> str { if w.machine.is_empty() { "a machine with no name" } else { w.machine.clone() } }
+
+/// "1 session", "3 sessions".
+pub fn sessions_words(n: u64) -> str { if n == 1 { "1 session" } else { "$n sessions" } }
+
+priv fn deletion_code(text: str) -> str {
+    let sum = std.crypto.sha256(std.bytes.of_str(text).view_of())
+    let head: Vec<u8> = []
+    for i in 0u64..3 { head.push(sum[i]) }
+    std.text.to_hex(head)
+}
+
+/// What a project's deletion came to.
+@derive(Eq, Show)
+pub enum ProjectDeleted {
+    Done { sessions: u64 }
+    /// It changed since it was shown: show it again.
+    Changed
+    Busy { why: str }
+    /// A workspace holds work that is not saved, and it was not asked to be discarded.
+    Unsaved { what: Vec<str> }
+    NotFound
+}
+
+/// Deletes the project `g` is for (`DeleteProject`), confirming `code`; `discard_unsaved` says work
+/// not saved may go. `words` is what each session says of it ("Ada deleted the project…").
+pub fn delete_project(g: access.Grant, code: str, discard_unsaved: bool, words: str) -> ProjectDeleted needs { sql.Db } fails { sql.Error } {
+    let by = g.person()
+    let org = g.org()
+    let id = g.subject()
+    let .Some(shown) = project_deletion(g)? else { return ProjectDeleted.NotFound }
+    sql.tx({ mut tx =>
+        // Each session first, in id order, as a person's action on one locks it before the project
+        // (`hold`); then the project; then the list read again: a session that started between the
+        // two is one the code did not name.
+        let before = tx.scalar<str>(sql"SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM sessions WHERE project_id = $id::uuid AND deleted_at IS NULL")?
+        let sids: Vec<str> = if before.is_empty() { [] } else { before.split(",") }
+        for sid in sids {
+            let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid AND deleted_at IS NULL FOR UPDATE")? else { return ProjectDeleted.Changed }
+        }
+        let .Some(_) = tx.scalar_opt<bool>(sql"SELECT shared FROM projects WHERE id = $id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return ProjectDeleted.NotFound }
+        if !hold(tx, g)? { return ProjectDeleted.NotFound }
+        let after = tx.scalar<str>(sql"SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM sessions WHERE project_id = $id::uuid AND deleted_at IS NULL")?
+        if after != before { return ProjectDeleted.Changed }
+        // Then each session's worktree and workspaces, as every writer locks them after it.
+        let locked: Vec<(str, Vec<WsRow>)> = []
+        let codes = "$id"
+        let unsaved: Vec<str> = []
+        for sid in sids {
+            let .Some(f) = delete_facts(tx, sid)? else { return ProjectDeleted.Changed }
+            if !busy_of(f).is_empty() { return ProjectDeleted.Busy { why: "${session_label(sid)?}: ${busy_of(f)}" } }
+            let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $sid::uuid FOR UPDATE")?
+            let select = ws_select_text()
+            let ws = tx.query_as<WsRow>(sql"${sql.frag(select)} WHERE session_id = $sid::uuid ORDER BY node_id, inc DESC FOR UPDATE")?
+            let label = session_label(sid)?
+            for w in ws { if unsaved_of(w) { unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}") } }
+            codes.push("/${delete_code(sid, f, ws.view_of())}")
+            locked.push((sid.clone(), ws))
+        }
+        if deletion_code(codes) != code || code != shown.code { return ProjectDeleted.Changed }
+        if !unsaved.is_empty() && !discard_unsaved { return ProjectDeleted.Unsaved { what: unsaved } }
+        // Each session keeps its own words of what went with it: the code matched, so they are
+        // the ones shown.
+        for (sid, ws) in locked {
+            let lost = session_lost(shown.each, sid)
+            delete_session_in(tx, by, sid, ws, lost, words)?
+        }
+        // Hidden at once; a private project's name goes with it, a shared one's stays.
+        let _ = tx.exec(sql"UPDATE projects SET deleted_at = now(), deleted_by = $by::uuid, name = CASE WHEN shared THEN name ELSE '' END, hidden_xid = pg_current_xact_id() WHERE id = $id::uuid")?
+        // Its key goes now: what the store still holds of it is unreadable from here on. Its
+        // variables and secrets go with it: no workspace is given them again.
+        let _ = tx.exec(sql"DELETE FROM project_keys WHERE project_id = $id::uuid")?
+        let _ = drop_project_env(tx, id)?
+        let n = locked.len().to_i64()
+        audit(tx, org, by, api.AuditAction.ProjectDeleted, id, sql"jsonb_build_object('sessions', $n::bigint, 'discarded_unsaved', ${unsaved.len().to_i64()}::bigint)")?
+        ProjectDeleted.Done { sessions: locked.len() }
+    })?
+}
+
+priv fn session_lost(each: Vec<SessionLost>, sid: str) -> str {
+    for e in each { if e.session == sid { return e.lost.clone() } }
+    "everything in it"
+}
+
+/// Whether project `project_id` is deleted: no key is made for it again, whoever asks.
+pub fn project_key_gone(project_id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(project_id) { return true }
+    sql"SELECT coalesce((SELECT deleted_at IS NOT NULL FROM projects WHERE id = $project_id::uuid), true)".scalar<bool>()?
+}
+
+/// Deleted projects whose repositories on disk have not been removed yet: retention removes them
+/// at its first look after the deletion.
+pub fn projects_repos_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = sql"SELECT coalesce(string_agg(id::text, ','), '') FROM (SELECT id FROM projects WHERE deleted_at IS NOT NULL AND repos_removed_at IS NULL ORDER BY deleted_at LIMIT $limit) q".scalar<str>()?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+/// Deleted project `id`'s repositories on disk are gone.
+pub fn project_repos_removed(id: str) needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return }
+    let _ = sql"UPDATE projects SET repos_removed_at = now() WHERE id = $id::uuid AND deleted_at IS NOT NULL AND repos_removed_at IS NULL".exec()?
+}
+
+/// What of a deleted project may still be in the store, or be read from it: a session not purged,
+/// an object, a pack not in its final state (`gone`, or `lost`), or a deletion still to come (a
+/// key's first, or its second a day later). While any is left, the project is not purged.
+priv const PURGE_HELD: str = "EXISTS (SELECT 1 FROM sessions s WHERE s.project_id = p.id AND s.purged_at IS NULL) OR EXISTS (SELECT 1 FROM capture_objects o WHERE o.project_id = p.id) OR EXISTS (SELECT 1 FROM capture_packs k WHERE k.project_id = p.id AND k.state NOT IN ('gone', 'lost')) OR EXISTS (SELECT 1 FROM store_trash t WHERE t.project_id = p.id)"
+
+/// Deleted projects that nothing of is left in the store, nor may be: what is left of them can go.
+pub fn projects_purge_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let held = sql.frag(PURGE_HELD)
+    let all = sql"SELECT coalesce(string_agg(id::text, ','), '') FROM (SELECT p.id FROM projects p WHERE p.deleted_at IS NOT NULL AND p.purged_at IS NULL AND NOT (${held}) ORDER BY p.deleted_at LIMIT $limit) q".scalar<str>()?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+/// What is left of deleted project `id` goes, in one transaction: every row keyed by the project but
+/// its own row (a tombstone) and its sessions' (kept as `purge_session` keeps them): its
+/// repositories with their consents, its network policy, variables and key, its checkpoint cache,
+/// and what its store kept of packs, directories, candidates and uploads. Returns whether it went;
+/// the server removes its repositories on disk before.
+pub fn purge_project(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM projects WHERE id = $id::uuid AND deleted_at IS NOT NULL AND purged_at IS NULL FOR UPDATE")? else { return false }
+        let held = sql.frag(PURGE_HELD)
+        if tx.scalar<bool>(sql"SELECT ${held} FROM projects p WHERE p.id = $id::uuid")? { return false }
+        for t in ["git_consents", "repositories", "network_policies", "project_env", "project_keys", "checkpoint_cache", "capture_dirs", "pack_candidates", "capture_uploads", "capture_packs"] {
+            let table = sql.frag(t)
+            let _ = tx.exec(sql"DELETE FROM ${table} WHERE project_id = $id::uuid")?
+        }
+        let _ = tx.exec(sql"UPDATE projects SET purged_at = now() WHERE id = $id::uuid")?
+        true
+    })?
+}
+
+/// The name person `id` goes by, "" for none: what a session's words say of who did something.
+pub fn person_name(id: str) -> str needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return "" }
+    sql"SELECT name FROM people WHERE id = $id::uuid".scalar_opt<str>()? ?? ""
+}
+
+/// The sessions of project `id` that are not deleted, to wake their streams after its deletion.
+pub fn live_sessions_of(id: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return [] }
+    project_sessions(id)?
+}

@@ -654,19 +654,27 @@ pub fn delete_session(g: access.Grant, id: str, code: str) -> Deleted needs { sq
         let select = ws_select_text()
         let ws = tx.query_as<WsRow>(sql"${sql.frag(select)} WHERE session_id = $id::uuid ORDER BY node_id, inc DESC FOR UPDATE")?
         if delete_code(id, f, ws.view_of()) != code { return Deleted.Changed }
-        let lost = shown.lost.clone()
-        let _ = tx.exec(sql"UPDATE sessions SET deleted_at = now(), deleted_by = $owner::uuid, delete_lost = $lost WHERE id = $id::uuid")?
-        let _ = tx.exec(sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted', settled_at = now() WHERE session_id = $id::uuid AND phase = 'queued'")?
-        for w in ws {
-            if w.removal == "removed" { continue }
-            discard_row(tx, owner, id, w, "everything in it: the session was deleted")?
-        }
-        let _ = tx.exec(sql"UPDATE worktrees SET retain_at = now() WHERE session_id = $id::uuid")?
-        // What its requests made goes with it: nothing of a deleted session is answered again.
-        let _ = tx.exec(sql"DELETE FROM operations WHERE session_id = $id::uuid")?
-        let _ = append_event(tx, id, "", "session.deleted", sql"jsonb_build_object('by', $owner::text, 'lost', $lost::text)")?
+        delete_session_in(tx, owner, id, ws, shown.lost, "")?
         Deleted.Done
     })?
+}
+
+/// Deleting session `id` by `owner`, in `tx`, with the session, its worktree and its workspaces
+/// (`ws`) locked in that order: marked deleted with what they were told (`lost`), its queued turns
+/// settled, each workspace not removed discarded on the ledger, its worktree due for retention, its
+/// operations gone, and `session.deleted` said, with `words` when there is more to say (a project
+/// deleted with it).
+priv fn delete_session_in(tx: sql.Tx, owner: str, id: str, ws: Vec<WsRow>, lost: str, words: str) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"UPDATE sessions SET deleted_at = now(), deleted_by = $owner::uuid, delete_lost = $lost WHERE id = $id::uuid")?
+    let _ = tx.exec(sql"UPDATE turns SET phase = 'settled', outcome = 'interrupted', settled_at = now() WHERE session_id = $id::uuid AND phase = 'queued'")?
+    for w in ws {
+        if w.removal == "removed" { continue }
+        discard_row(tx, owner, id, w, "everything in it: the session was deleted")?
+    }
+    let _ = tx.exec(sql"UPDATE worktrees SET retain_at = now() WHERE session_id = $id::uuid")?
+    // What its requests made goes with it: nothing of a deleted session is answered again.
+    let _ = tx.exec(sql"DELETE FROM operations WHERE session_id = $id::uuid")?
+    let _ = append_event(tx, id, "", "session.deleted", sql"jsonb_build_object('by', $owner::text, 'lost', $lost::text) || CASE WHEN $words::text = '' THEN '{}'::jsonb ELSE jsonb_build_object('words', $words::text) END")?
 }
 
 /// Deleted sessions whose workspaces are all removed and whose captures are all dropped: what is

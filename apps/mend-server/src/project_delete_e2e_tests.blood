@@ -1,0 +1,135 @@
+namespace mend.server
+
+// A project deleted with its sessions (docs/blood-projects.md), on the real server, node and store
+// of the retention rig, through the built `mend` as it is pasted: shown first, then deleted with
+// its code, discarding what is not saved, with its machine away. Its session says who deleted it,
+// its key and its secrets go at once, the server's repositories of its code on disk at the first
+// look, its workspace when its machine is back, on the ledger, and then what is left is purged.
+
+/// How many of the server's repositories of project `pid` are on disk in the rig: its own
+/// `<pid>.git` and each session's `<pid>-s-…`, wherever the server keeps them.
+priv fn repos_on_disk(r: Rig, pid: str) -> i64 needs { std.sys.Process } {
+    let found = (try sh_run("find '${r.dir}' -maxdepth 6 -type d -name '$pid*.git' 2>/dev/null | wc -l")).ok()
+    match found { .Some(o) => std.num.parse_i64(o.stdout.trim()) ?? -1, .None => -1 }
+}
+
+/// Waits up to `ms` for project `pid`'s repositories on disk to number `want`.
+priv fn repos_until(r: Rig, pid: str, want: i64, ms: u64) -> i64 needs { std.sys.Process, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let n = repos_on_disk(r, pid)
+        if n == want || now_ns() > deadline { return n }
+        sleep_ms(500)
+    }
+}
+
+/// Waits up to `ms` for `q` (a number) to read `want`; returns what it read last.
+priv fn db_num_until(r: Rig, q: str, want: i64, ms: u64) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let n = db_num(r, q)
+        if n == want || now_ns() > deadline { return n }
+        sleep_ms(500)
+    }
+}
+
+priv fn project_deleted(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+    if cli.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built mend; set MEND_CLI_BIN")
+        return false
+    }
+    let .Some((s, srv, node0)) = saving(name, retaining_env(3, []), [], mut failures) else { return node_unset() }
+    let node = node0
+    let ran = try {
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        let _ = next_capture(s, 0, 120_000)
+        let pid = db_text(s.r, "SELECT project_id::text FROM sessions WHERE id = '${s.sid}'::uuid")
+        // The server made the turn's checkpoint in a repository of its own, which holds the code.
+        let made = db_num_until(s.r, "SELECT count(*) FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = '${s.sid}'::uuid AND k.state = 'made'", 1, 180_000)
+        check(mut failures, made >= 1, "the turn's checkpoint is made")
+        check(mut failures, repos_on_disk(s.r, pid) >= 1, "the server holds the project's code in a repository on disk")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM capture_objects WHERE project_id = '$pid'::uuid") > 0, "the store holds the project's saves")
+        let me = call(s.port, "GET", "/auth/me", s.r.key, "")?
+        check(mut failures, password_for(s.r.db_url, json_field(me.body, "person")), "Ada's password is set")
+        let at = "env MEND_CONFIG_DIR='${rig_path(s.r, "cli")}' '$cli'"
+        let pw = rig_path(s.r, "ada-password")
+        std.sys.Fs.write(pw, std.bytes.of_str("$LEND_PASSWORD\n"))?
+        let _ = sh_run("printf '%s\\n' '${s.r.key}' | $at login http://127.0.0.1:${s.port}")?
+        let ref = api.project_ref(pid)
+        // A secret of the project's, as its row is kept: sealed, with no value in the clear.
+        check(mut failures, db_run(s.r, "INSERT INTO project_env (project_id, name, lane, sealed, bytes) VALUES ('$pid'::uuid, 'STRIPE_KEY', 'secret', decode('00', 'hex'), 1)"), "the project has a secret")
+        // Shown first: what would go, and the code; nothing deleted.
+        let shown = sh_run("$at project delete $ref --login ada --password-file '$pw' 2>&1")?
+        check(mut failures, shown.status != (std.sys.Exit.Code { code: 0 }) && shown.stdout.contains("nothing was deleted") && shown.stdout.contains("1 session") && !shown.stdout.contains("session(s)"), "the deletion is shown first: ${shown.stdout}")
+        // In words a person knows: the project by its name with its ref, never a uuid.
+        let node_id = db_text(s.r, "SELECT node_id FROM workspaces WHERE session_id = '${s.sid}'::uuid ORDER BY inc DESC LIMIT 1")
+        check(mut failures, shown.stdout.contains("(${api.project_ref(pid)})") && !shown.stdout.contains(pid) && !shown.stdout.contains(s.sid) && (node_id.is_empty() || !shown.stdout.contains(node_id)), "the preview names the project, and holds no id of it, its session or its machine: ${shown.stdout}")
+        let at_code = shown.stdout.find("--confirm ") ?? shown.stdout.len()
+        let code = if at_code + 16 <= shown.stdout.len() { shown.stdout[at_code + 10..at_code + 16].clone() } else { "" }
+        check(mut failures, code.len() == 6, "with a code: '$code'")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM projects WHERE id = '$pid'::uuid AND deleted_at IS NULL") == 1, "and the project is still there")
+        // Its machine is away when it is deleted: its workspace waits for it, the rest does not.
+        kill_bg(node)
+        // Deleted with it, discarding what is not saved.
+        let gone = sh_run("$at project delete $ref --confirm $code --discard-unsaved --login ada --password-file '$pw' 2>&1")?
+        check(mut failures, gone.status == (std.sys.Exit.Code { code: 0 }) && gone.stdout.contains("deleted project"), "the project is deleted: ${gone.stdout}")
+        let listed = call(s.port, "GET", "/projects", s.r.key, "")?
+        check(mut failures, !listed.body.contains(pid), "no list names it: ${listed.body}")
+        let read = call(s.port, "GET", "/sessions/${s.sid}", s.r.key, "")?
+        check(mut failures, read.status == 404, "its session is gone: ${read.status}")
+        // The session's record says who; its key is gone at once.
+        let said = db_text(s.r, "SELECT data::text FROM session_events WHERE session_id = '${s.sid}'::uuid AND kind = 'session.deleted' ORDER BY seq DESC LIMIT 1")
+        check(mut failures, said.contains("deleted the project"), "its session says the project was deleted, and by whom: $said")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM project_keys WHERE project_id = '$pid'::uuid") == 0, "its key is gone")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM project_env WHERE project_id = '$pid'::uuid") == 0, "and its secret's row, at once")
+        // The server's repositories of it go at the first look, with the machine away: the code
+        // is nowhere on the server's disk from then on.
+        let on_disk = repos_until(s.r, pid, 0, 60_000)
+        check(mut failures, on_disk == 0, "its repositories on disk go at once, the machine away: $on_disk left")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM projects WHERE id = '$pid'::uuid AND repos_removed_at IS NOT NULL") == 1, "and the server says they are gone")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM workspaces WHERE session_id = '${s.sid}'::uuid AND removal <> 'removed'") == 1, "its workspace waits for its machine")
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM projects WHERE id = '$pid'::uuid AND purged_at IS NOT NULL") == 0, "and nothing is purged while it does")
+        // The machine comes back: its workspace is removed on the ledger; then what is left goes.
+        node = bg_node_with(s.r, s.port, s.node_log, [], s.node_env.clone())?
+        let live = db_num_until(s.r, "SELECT count(*) FROM workspaces WHERE session_id = '${s.sid}'::uuid AND removal <> 'removed'", 0, 180_000)
+        check(mut failures, live == 0, "its workspace is removed: $live left")
+        let objects = db_num_until(s.r, "SELECT count(*) FROM capture_objects WHERE project_id = '$pid'::uuid", 0, 300_000)
+        check(mut failures, objects == 0, "the store holds nothing of it: $objects left")
+        // The store deletes each key twice, the second a day after the first, and the purge waits
+        // for both: here, once the first deletions are done, the second are made due now, as the
+        // rig cannot wait a day.
+        let firsts = db_num_until(s.r, "SELECT count(*) FROM store_trash WHERE project_id = '$pid'::uuid AND NOT again", 0, 300_000)
+        check(mut failures, firsts == 0, "the store's first deletions are done: $firsts left")
+        check(mut failures, db_run(s.r, "UPDATE store_trash SET due_at = now() WHERE project_id = '$pid'::uuid AND again"), "its second deletions are made due, in the test's database")
+        let purged = db_num_until(s.r, "SELECT count(*) FROM projects WHERE id = '$pid'::uuid AND purged_at IS NOT NULL", 1, 300_000)
+        let left = "packs ${db_num(s.r, "SELECT count(*) FROM capture_packs WHERE project_id = '$pid'::uuid")}, objects ${db_num(s.r, "SELECT count(*) FROM capture_objects WHERE project_id = '$pid'::uuid")}, first deletions ${db_num(s.r, "SELECT count(*) FROM store_trash WHERE project_id = '$pid'::uuid AND NOT again")}, second deletions ${db_num(s.r, "SELECT count(*) FROM store_trash WHERE project_id = '$pid'::uuid AND again")}, sessions not purged ${db_num(s.r, "SELECT count(*) FROM sessions WHERE project_id = '$pid'::uuid AND purged_at IS NULL")}"
+        check(mut failures, purged == 1, "what is left of it is purged; the store still held: $left")
+        // What a person is promised: nothing is left of it but its own row, a tombstone, and its
+        // sessions' own rows, in every table that names a project, those to come too.
+        let tables = db_text(s.r, "SELECT coalesce(string_agg(table_name::text, ',' ORDER BY table_name), '') FROM information_schema.columns WHERE column_name = 'project_id' AND table_schema = current_schema() AND table_name NOT IN ('sessions')")
+        check(mut failures, !tables.is_empty(), "the tables that name a project are read")
+        for t in tables.split(",") {
+            if t.is_empty() { continue }
+            let n = db_num(s.r, "SELECT count(*) FROM $t WHERE project_id = '$pid'::uuid")
+            check(mut failures, n == 0, "nothing of it is left in $t: $n rows")
+        }
+        check(mut failures, db_num(s.r, "SELECT count(*) FROM project_keys WHERE project_id = '$pid'::uuid") == 0, "and no key was made for it again")
+        check(mut failures, repos_on_disk(s.r, pid) == 0, "and no repository of it was made again")
+        let server_said = std.sys.Fs.read_text(s.server_log) ?? ""
+        check(mut failures, server_said.contains("what was left of a deleted project is gone"), "the server says it purged it")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("retention")
+@timeout(ms: 1_800_000)
+test "a project is deleted through mend, shown first, its session saying who, its key gone at once, its workspace removed on the ledger, and the rest purged" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert project_deleted("a project is deleted through mend, shown first, its session saying who, its key gone at once")
+    }
+}

@@ -156,24 +156,49 @@ still works but opens more than the change would.
   `DELETE_LANDING`), or while a workspace holds work that is not saved, by the removal ledger's
   evidence, unless `discard_unsaved`. Also refused when the code is stale: the project changed
   since it was shown.
-- **In one transaction:** the project row `FOR UPDATE` first, then each session in id order, each
-  by `delete_session`'s own steps (the session, then its worktree, then its workspaces, as every
-  writer locks them). It marks the project `deleted_at` and `deleted_by`, so it is hidden from
-  every list at once and no new session can start in it. Each workspace is discarded on the
-  removal ledger: the node removes it as it removes any, never around it. Audited as
+- **In one transaction:** each session's row in id order first, then the project row `FOR
+  UPDATE`, then the list of sessions read again: one started between the two is one the code did
+  not name, and the deletion answers `changed`. A person's action on a session locks the session,
+  then the project for share (`hold`), so this order never waits on one the other way round. Then
+  each session's worktree and workspaces, and each session by `delete_session`'s own steps, with
+  its own words of what went with it. It marks the project `deleted_at` and `deleted_by`, so it is
+  hidden from every list at once and no new session can start in it. Each workspace is discarded
+  on the removal ledger: the node removes it as it removes any, never around it. Audited as
   `project.deleted`, with how many sessions and how many workspaces were discarded, and no name.
-- **What is left goes by itself.** Sessions purge as they do now (`purge_due`, `purge_session`).
-  Retention keeps nothing of a deleted session, so the store's objects are doomed under the
-  project's guard and deleted twice, a day apart. When the project has no session left to purge
-  and no object in the store, a last step of retention's removes its repositories' rows, consents
-  and policy (`ON DELETE CASCADE`), its checkpoint repositories on disk (`<repos>/<project>*.git`),
-  and its sealed key (`project_keys`).
+- **What is left goes by itself.** The server's own repositories of the project on disk
+  (`<repos>/<project>.git`, `-sha256.git` and each session's `-s-<session>`) hold its code as
+  plain git objects, so they go at retention's first look after the deletion
+  (`projects_repos_due`, `repos_removed_at`), not with the purge: no landing is open and every
+  session is deleted, so nothing needs them, and a machine that never comes back does not keep
+  them. They are removed with the project's derive slot held, so no checkpoint of it is being
+  made as they go. A checkpoint that starts after cannot make one again: `make_checkpoint` opens
+  the project's key before it makes a repository, and the key is gone. A directory that cannot be
+  listed, or a repository that cannot be removed, is tried again at the next look. Sessions purge
+  as they do now (`purge_due`, `purge_session`). Retention keeps nothing of a deleted session, so
+  the store's objects are doomed under the project's guard and deleted twice, a day apart. When
+  the project has no session left to purge, no object in the store, no pack but in its final state
+  (`gone` or `lost`), and no deletion still to come (each key is deleted twice, the second a day after
+  the first, so this is a day after its last machine answered at the soonest), a last step of
+  retention's removes the repositories on disk once more, then its repositories' rows, consents
+  and policy, its variables, its checkpoint cache, what is left of its key, and the store's rows of its
+  packs, directories, candidates and uploads: every row that names it but its own, a tombstone, and its
+  sessions' own rows.
+- **Its variables and secrets go at once** too, in the deletion's transaction
+  (`drop_project_env`): no workspace is given them again, and no sealed secret of it is left.
 - **The sealed key goes at once,** in the deletion's transaction, so whatever the store still holds
-  is unreadable from that moment (crypto-shredding), and the purge only reclaims space. This holds
-  only if the code bears it out, and two checks are owed before it is built: that nothing of
-  retention's sweep opens a manifest (it dooms by spans in the database), and that a node still
-  holding a workspace of the project can finish that workspace's removal without it. If either
-  fails, the key goes last, as the purge's final step.
+  is unreadable from that moment (crypto-shredding), and the purge only reclaims space there. The
+  server's repositories on disk are not sealed: they are unreadable only once retention's first
+  look after the deletion has removed them, above. The code
+  bears it out:
+  - nothing of retention's sweep, doom, trash or store deletion opens an object: it dooms by spans
+    in the database, and deletes by name;
+  - a node still holding a workspace of the project finishes its removal without the key: a
+    discarded workspace is removed with no save, and everything the server does for it is SQL.
+
+  One thing had to change for it. The server made a project's key whenever it found none, so a
+  late lease, register or restore from such a node would have made the deleted project a new one.
+  It never makes one for a deleted project now (`store.project_key_gone`). Those calls answer as
+  for a key that does not open, and end with the workspace's removal.
 - **What stays:** the project row, as a tombstone (`deleted_at`), because the session rows
   `purge_session` keeps and the audit rows name it. It keeps its name if the project was shared,
   so the activity page says which project an owner deleted for the people who saw it. It drops the

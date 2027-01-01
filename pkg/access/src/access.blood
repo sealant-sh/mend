@@ -42,7 +42,8 @@ pub enum Target {
     Org { org: str }
     /// A project of `org`, made by `creator`, shared with the organization or private to its
     /// creator. `creator_member`: the creator is still a member of `org`.
-    Project { org: str, creator: str, shared: bool, creator_member: bool }
+    /// `others`: someone other than its creator has a session in it that is not deleted.
+    Project { org: str, creator: str, shared: bool, creator_member: bool, others: bool = false }
     /// A session `owner` started in a project of `org`, with the project's facts.
     Session { org: str, creator: str, shared: bool, owner: str }
     /// Person `person`'s membership of `org`, with their role. `elsewhere`: they belong to an
@@ -84,6 +85,8 @@ pub enum Action {
     RenameProject
     /// A repository's address, changed to one that shares its history.
     ChangeRepository
+    /// The project, with every session in it, deleted (docs/blood-projects.md).
+    DeleteProject
     /// Make a private project of a person who left one's own.
     TakeOver
     /// Read its network policy, and how far the workspaces running now have it: anyone who sees
@@ -151,7 +154,7 @@ pub enum Action {
 
 pub fn Action.all() -> Vec<Action> {
     [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans,
-     .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .RenameProject, .ChangeRepository, .TakeOver, .ReadNetwork, .ChangeNetwork, .ReadEnv, .ChangeEnv,
+     .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .RenameProject, .DeleteProject, .ChangeRepository, .TakeOver, .ReadNetwork, .ChangeNetwork, .ReadEnv, .ChangeEnv,
      .ReadSession, .Steer, .StopSession, .Land, .MergePullRequest, .Export, .Discard, .DeleteSession, .Recover,
      .ChangeRole, .RemoveMember, .Leave, .ResetLink,
      .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .SignOut, .SwitchOrg, .ApproveMachine, .ConnectLogin, .ListLogins, .RemoveLogin,
@@ -166,7 +169,7 @@ pub enum Kind { Org, Project, Session, Member, Own, Machine, Server }
 pub fn Action.kind(a: Action) -> Kind {
     match a {
         .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .ListMachines => .Org,
-        .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .RenameProject | .ChangeRepository | .TakeOver | .ReadNetwork | .ChangeNetwork | .ReadEnv | .ChangeEnv => .Project,
+        .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .RenameProject | .DeleteProject | .ChangeRepository | .TakeOver | .ReadNetwork | .ChangeNetwork | .ReadEnv | .ChangeEnv => .Project,
         .ReadSession | .Steer | .StopSession | .Land | .MergePullRequest | .Export | .Discard | .DeleteSession | .Recover | .AnswerRequest => .Session,
         .ChangeRole | .RemoveMember | .Leave | .ResetLink => .Member,
         .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .SignOut | .SwitchOrg | .ApproveMachine | .ConnectLogin | .ListLogins | .RemoveLogin => .Own,
@@ -209,7 +212,7 @@ priv fn sees_project(a: Actor, org: str, creator: str, shared: bool) -> bool {
 /// in that outlives it. These need the person's own sign-in.
 pub fn Action.needs_sign_in(a: Action) -> bool {
     match a {
-        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .ApproveMachine | .PairMachine | .Invite | .ResetLink | .SwitchOrg | .SignOut | .ChangeRole | .ChangeNetwork | .ChangeRepository | .OperatorRead | .OperatorWrite => true,
+        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .ApproveMachine | .PairMachine | .Invite | .ResetLink | .SwitchOrg | .SignOut | .ChangeRole | .ChangeNetwork | .ChangeRepository | .DeleteProject | .OperatorRead | .OperatorWrite => true,
         _ => false,
     }
 }
@@ -245,7 +248,7 @@ priv fn decide_person(a: Actor, act: Action, t: Target) -> Verdict {
                 _ => if owner { .Allow } else { .Hidden },
             }
         },
-        .Project { org, creator, shared, creator_member } => {
+        .Project { org, creator, shared, creator_member, others } => {
             if org.is_empty() || org != a.org { return .Hidden }
             let sees = sees_project(a, org, creator, shared)
             if act == Action.TakeOver {
@@ -268,6 +271,10 @@ priv fn decide_person(a: Actor, act: Action, t: Target) -> Verdict {
                 // Its creator, who named its repositories, or an owner who sees it, signed in
                 // (docs/blood-projects.md).
                 .ChangeRepository => if owner || a.person == creator { .Allow } else { .Refused },
+                // Its creator, while every session in it is theirs: a shared project holds other
+                // people's sessions, and a member does not delete those. Otherwise an owner who
+                // sees it.
+                .DeleteProject => if owner || (a.person == creator && !others) { .Allow } else { .Refused },
                 _ => .Hidden,
             }
         },

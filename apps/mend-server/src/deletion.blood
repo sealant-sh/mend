@@ -1,0 +1,46 @@
+namespace mend.server
+
+// A project deleted with every session in it (docs/blood-projects.md, SLNT-1799): `GET
+// /projects/{id}/deletion` shows what would go, with a code, and `POST` with that code deletes it
+// (`store.delete_project`). The creator, while every session is theirs, or an owner who sees it,
+// signed in (`DeleteProject`). Each session's stream says who deleted the project, and ends.
+
+/// `GET` and `POST /projects/{id}/deletion`.
+pub fn answer_deletion(route: api.Route, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+    let actor = match move person_of(req, route.method())? { .Ok(a) => a, .Err(r) => return r }
+    let id = req.param(0) ?? ""
+    if !api.is_uuid(id) { return not_found() }
+    let g = match move gate(actor, access.Action.DeleteProject, id)? {
+        .Ok(g) => g,
+        .Err(refused) => return refused,
+    }
+    if route == .ProjectDeletion {
+        let .Some(p) = store.project_deletion(g)? else { return not_found() }
+        return json_reply(200, deletion_view(p))
+    }
+    let draft = match move read_body<api.DeletionDraft>(req) {
+        .Ok(d) => d,
+        .Err(refusal) => return refusal,
+    }
+    if draft.code.len() > 16 { return error_reply(400, "invalid", "a code") }
+    let who = clean_words(store.person_name(g.person())?)
+    let words = "${if who.is_empty() { "someone" } else { who }} deleted the project; its sessions are deleted with it."
+    let sids = store.live_sessions_of(id)?
+    match store.delete_project(g, draft.code, draft.discard_unsaved, words)? {
+        .Done { sessions } => {
+            std.Log.log(.Info, "server.deletion", "a project was deleted, with $sessions session(s)", [.Str(telemetry.OUTCOME, "deleted"), .Uint(telemetry.COUNT, sessions)])
+            for sid in sids { Hub.changed(sid) }
+            json_reply(200, api.ProjectDeleted { sessions })
+        },
+        .Changed => error_reply(409, "changed", "the project changed since it was shown: look at what its deletion does again, and confirm that code"),
+        .Busy { why } => error_reply(409, "busy", why),
+        .Unsaved { what } => error_reply(409, "unsaved", "a workspace holds work that is not saved, which would go: ${std.text.join(what, "; ")}. Stop its session so it saves, or delete the project with that work discarded"),
+        .NotFound => not_found(),
+    }
+}
+
+priv fn deletion_view(p: store.ProjectDeletion) -> api.ProjectDeletion {
+    let others: Vec<api.OthersInProject> = []
+    for o in p.others { others.push(api.OthersInProject { person: o.person.clone(), name: o.name.clone(), sessions: o.sessions.to_u64() }) }
+    api.ProjectDeletion { sessions: p.sessions.to_u64(), others, busy: p.busy.clone(), unsaved: p.unsaved.clone(), lost: p.lost.clone(), code: p.code.clone(), name: p.name.clone() }
+}

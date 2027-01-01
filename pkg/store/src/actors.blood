@@ -62,6 +62,7 @@ priv struct ProjectFacts {
     creator: str
     shared: bool
     creator_member: bool
+    others: bool
 }
 
 @derive(sql.Row)
@@ -87,8 +88,8 @@ pub fn target_of(a: access.Actor, act: access.Action, subject: str) -> access.Ta
         },
         .Project => {
             if !is_uuid_text(subject) { return access.Target.Project { org: "", creator: "", shared: false, creator_member: false } }
-            match sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, EXISTS (SELECT 1 FROM memberships m JOIN people x ON x.id = m.person_id WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND x.disabled_at IS NULL) AS creator_member FROM projects p WHERE p.id = $subject::uuid".query_opt<ProjectFacts>()? {
-                .Some(f) => access.Target.Project { org: f.org, creator: f.creator, shared: f.shared, creator_member: f.creator_member },
+            match sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, EXISTS (SELECT 1 FROM memberships m JOIN people x ON x.id = m.person_id WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND x.disabled_at IS NULL) AS creator_member, EXISTS (SELECT 1 FROM sessions o WHERE o.project_id = p.id AND o.owner_id <> p.owner_id AND o.deleted_at IS NULL) AS others FROM projects p WHERE p.id = $subject::uuid AND p.deleted_at IS NULL".query_opt<ProjectFacts>()? {
+                .Some(f) => access.Target.Project { org: f.org, creator: f.creator, shared: f.shared, creator_member: f.creator_member, others: f.others },
                 .None => access.Target.Project { org: "", creator: "", shared: false, creator_member: false },
             }
         },
@@ -196,8 +197,8 @@ priv fn target_in(tx: sql.Tx, a: access.Actor, act: access.Action, subject: str,
         },
         .Project => {
             if !is_uuid_text(subject) { return access.Target.Project { org: "", creator: "", shared: false, creator_member: false } }
-            match tx.query_opt<ProjectFacts>(sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, EXISTS (SELECT 1 FROM memberships m JOIN people x ON x.id = m.person_id WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND x.disabled_at IS NULL) AS creator_member FROM projects p WHERE p.id = $subject::uuid ${share_p}")? {
-                .Some(f) => access.Target.Project { org: f.org, creator: f.creator, shared: f.shared, creator_member: f.creator_member },
+            match tx.query_opt<ProjectFacts>(sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, EXISTS (SELECT 1 FROM memberships m JOIN people x ON x.id = m.person_id WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND x.disabled_at IS NULL) AS creator_member, EXISTS (SELECT 1 FROM sessions o WHERE o.project_id = p.id AND o.owner_id <> p.owner_id AND o.deleted_at IS NULL) AS others FROM projects p WHERE p.id = $subject::uuid AND p.deleted_at IS NULL ${share_p}")? {
+                .Some(f) => access.Target.Project { org: f.org, creator: f.creator, shared: f.shared, creator_member: f.creator_member, others: f.others },
                 .None => access.Target.Project { org: "", creator: "", shared: false, creator_member: false },
             }
         },

@@ -15,6 +15,8 @@ priv enum Who {
     OwnerWhoSees
     /// The project's creator, or its owners who see it.
     CreatorOrOwnerWhoSees
+    /// The project's creator while no one else has a session in it, or an owner who sees it.
+    CreatorAloneOrOwnerWhoSees
     /// The session's owner.
     SessionOwner
     /// The session's owner, or an owner of the organization, who need not see it.
@@ -46,7 +48,7 @@ priv fn table() -> Vec<(Action, Who, Else, bool)> {
     [
         (.ListProjects, .Member, .Hidden, true), (.CreateProject, .Member, .Hidden, true), (.ListSessions, .Member, .Hidden, true), (.ReadOrg, .Member, .Hidden, true),
         (.Invite, .Owner, .Hidden, false), (.ListInvites, .Owner, .Hidden, true), (.RevokeInvite, .Owner, .Hidden, true), (.ReadAudit, .Owner, .Hidden, true), (.ListOrphans, .Owner, .Hidden, true),
-        (.ReadProject, .Member, .Refused, true), (.AnswerGit, .Member, .Refused, true), (.CreateSession, .Member, .Refused, true), (.ShareProject, .OwnerWhoSees, .Refused, true), (.RenameProject, .CreatorOrOwnerWhoSees, .Refused, true), (.ChangeRepository, .CreatorOrOwnerWhoSees, .Refused, false), (.TakeOver, .OwnerOfOrphan, .Refused, true),
+        (.ReadProject, .Member, .Refused, true), (.AnswerGit, .Member, .Refused, true), (.CreateSession, .Member, .Refused, true), (.ShareProject, .OwnerWhoSees, .Refused, true), (.RenameProject, .CreatorOrOwnerWhoSees, .Refused, true), (.DeleteProject, .CreatorAloneOrOwnerWhoSees, .Refused, false), (.ChangeRepository, .CreatorOrOwnerWhoSees, .Refused, false), (.TakeOver, .OwnerOfOrphan, .Refused, true),
         (.ReadNetwork, .Member, .Refused, true), (.ChangeNetwork, .OwnerWhoSees, .Refused, false),
         (.ReadEnv, .Member, .Refused, true), (.ChangeEnv, .CreatorOrOwnerWhoSees, .Refused, true),
         (.ReadSession, .Member, .Refused, true), (.Steer, .SessionOwner, .Refused, true), (.StopSession, .SessionOwnerOrOwner, .Refused, true), (.Land, .SessionOwner, .Refused, true), (.MergePullRequest, .SessionOwner, .Refused, true),
@@ -78,14 +80,16 @@ priv struct Case {
     key: bool
     /// The machine is a person's own, not the organization's.
     personal: bool
+    /// Someone other than the project's creator has a session in it.
+    others: bool
 }
 
 priv fn bit(bits: u64, i: u64) -> bool { (bits >> i) & 1 == 1 }
 
 priv fn cases() -> Vec<Case> {
     let out: Vec<Case> = []
-    for bits in 0u64..8_192 {
-        out.push(Case { same_org: bit(bits, 0), owner: bit(bits, 1), operator: bit(bits, 2), creator: bit(bits, 3), shared: bit(bits, 4), session_owner: bit(bits, 5), creator_member: bit(bits, 6), themselves: bit(bits, 7), elsewhere: bit(bits, 8), target_owner: bit(bits, 9), target_operator: bit(bits, 10), key: bit(bits, 11), personal: bit(bits, 12) })
+    for bits in 0u64..16_384 {
+        out.push(Case { same_org: bit(bits, 0), owner: bit(bits, 1), operator: bit(bits, 2), creator: bit(bits, 3), shared: bit(bits, 4), session_owner: bit(bits, 5), creator_member: bit(bits, 6), themselves: bit(bits, 7), elsewhere: bit(bits, 8), target_owner: bit(bits, 9), target_operator: bit(bits, 10), key: bit(bits, 11), personal: bit(bits, 12), others: bit(bits, 13) })
     }
     out
 }
@@ -100,7 +104,7 @@ priv fn target_of(c: Case, k: Kind) -> Target {
     match k {
         .Org => .Org { org },
         // The creator of a project is a member when the case says so, and always when it is me.
-        .Project => .Project { org, creator, shared: c.shared, creator_member: c.creator_member || c.creator },
+        .Project => .Project { org, creator, shared: c.shared, creator_member: c.creator_member || c.creator, others: c.others },
         .Session => .Session { org, creator, shared: c.shared, owner: if c.session_owner { "me" } else { "bob" } },
         .Member => .Member { org, person: if c.themselves { "me" } else { "bob" }, role: if c.target_owner { Role.Owner } else { Role.Member }, elsewhere: c.elsewhere, operator: c.target_operator },
         .Own => .Own { person: if c.themselves { "me" } else { "bob" } },
@@ -138,6 +142,7 @@ priv fn expected_person(c: Case, act: Action, who: Who, others: Else) -> Verdict
         .Owner => c.owner,
         .OwnerWhoSees => c.owner && sees,
         .CreatorOrOwnerWhoSees => (c.owner || c.creator) && sees,
+        .CreatorAloneOrOwnerWhoSees => ((c.creator && !c.others) || c.owner) && sees,
         .SessionOwner => c.session_owner,
         .SessionOwnerOrOwner => c.session_owner || c.owner,
         .Themselves => c.themselves,
