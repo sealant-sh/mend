@@ -14,7 +14,7 @@ node.a fetch git refused object by object is told apart from one that failed oth
 node.a first fetch into an empty kept repository keeps one pack, holding exactly what the listed ids reach
 node.a first start on a fresh machine takes the pair's lock and keeps its pack, and a second start meanwhile goes unkept
 node.a forge's kept repository takes the kept pack as its own, linked, counted once, and goes on with a newer pack
-node.a forge's repository too big is not fetched again for a day or until the limit grows, and the sweep and forget-kept clear what says so
+node.a forge's repository too big or too slow is not fetched again for a day (too big: or until the limit grows), and the sweep and forget-kept clear what says so
 node.a guest that no longer has the process, or has it stopped already, counts as stopped
 node.a hello waits a quarter of a second for each proxy's word, three seconds for all, well inside the server's ten
 node.a host the session's own agent calls by itself is marked as that, only when refused as not listed
@@ -67,6 +67,7 @@ node.contract: a question is opened by both agents and answered once, in each on
 node.contract: a turn is started, streamed and ended the same way by both agents
 node.contract: an answer that cannot be read, or the end of the output, is unknown and never a refusal
 node.every code the node's sources send is one of its words
+node.git's words are read while it runs and kept within their bound, so a refusal of thousands of objects is said, not waited out
 node.lingering is said as it is, and not knowing is not a no
 node.of what a forge lists only HEAD, its branch, branches and tags count: a pull request's head is never kept
 node.one that may still run, or whose runtime cannot say, is never made again

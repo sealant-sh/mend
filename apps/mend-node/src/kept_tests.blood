@@ -253,7 +253,7 @@ test "a forge's kept repository takes the kept pack as its own, linked, counted 
     }
 }
 
-test "a forge's repository too big is not fetched again for a day or until the limit grows, and the sweep and forget-kept clear what says so" {
+test "a forge's repository too big or too slow is not fetched again for a day (too big: or until the limit grows), and the sweep and forget-kept clear what says so" {
     provide { std.sys.Host, linux.Sys, std.Log.Null } {
         let tmp = std.r#test.TempDir.with_prefix("mend-kept-big-")?
         defer std.r#test.TempDir.close(move tmp)?
@@ -272,9 +272,17 @@ test "a forge's repository too big is not fetched again for a day or until the l
         assert kept_big_now(root, P1, repo, 2_000, 5_000)
         let _ = kept_sweep(root, 1_000 + KEPT_GRACE_MS, KEPT_GRACE_MS, 0)
         assert !(std.sys.Fs.exists(kept_big_path(root, P1, kept_key(repo))) ?? true)
-        // Forget-kept clears it at once.
+        // One too slow is not waited for again within the day, and the sweep clears it after.
+        kept_slow_write(root, P1, repo, 1_000)
+        assert kept_slow_now(root, P1, repo, 2_000) && !kept_slow_now(root, P1, repo, 1_000 + KEPT_GRACE_MS)
+        assert kept_on_disk(root).is_empty()
+        let _ = kept_sweep(root, 1_000 + KEPT_GRACE_MS, KEPT_GRACE_MS, 0)
+        assert !(std.sys.Fs.exists(kept_slow_path(root, P1, kept_key(repo))) ?? true)
+        // Forget-kept clears both at once.
+        kept_slow_write(root, P1, repo, 1_000)
         kept_big_write(root, P1, repo, 5_000, 1_000)
         let _ = kept_forget_all(root)
         assert !(std.sys.Fs.exists(kept_big_path(root, P1, kept_key(repo))) ?? true)
+        assert !(std.sys.Fs.exists(kept_slow_path(root, P1, kept_key(repo))) ?? true)
     }
 }

@@ -29,6 +29,22 @@ pub fn kept_big_write(root: str, project: str, repo: str, bytes: u64, now_ms: u6
     let _ = try std.sys.Fs.write_atomic(kept_big_path(root, project, kept_key(repo)), std.bytes.of_str(kept_big_text(KeptBig { bytes, at_ms: now_ms })).view_of()) // discard: without it the next start fetches again, and finds it too big again
 }
 
+/// Where a pair whose fetch ran out of time is remembered, beside its lock: for a day, no start
+/// spends that time on it again, and each clones as before.
+pub fn kept_slow_path(root: str, project: str, key: str) -> str { std.path.join(std.path.join(keep_root(root), project), "$key.slow") }
+
+pub fn kept_slow_write(root: str, project: str, repo: str, now_ms: u64) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic(kept_slow_path(root, project, kept_key(repo)), std.bytes.of_str(kept_big_text(KeptBig { bytes: 0, at_ms: now_ms })).view_of()) // discard: without it the next start tries again, and waits again
+}
+
+/// Whether the pair of `repo` ran out of time within the day before `now_ms`.
+pub fn kept_slow_now(root: str, project: str, repo: str, now_ms: u64) -> bool needs { std.sys.Fs } {
+    match kept_big_of(std.sys.Fs.read_text(kept_slow_path(root, project, kept_key(repo))) ?? "") {
+        .Some(b) => now_ms < b.at_ms + KEPT_GRACE_MS,
+        .None => false,
+    }
+}
+
 /// Whether the pair of `repo` is still too big to fetch, at `now_ms` with this machine's `limit`.
 pub fn kept_big_now(root: str, project: str, repo: str, now_ms: u64, limit: u64) -> bool needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(kept_big_path(root, project, kept_key(repo))) ?? ""
@@ -114,9 +130,48 @@ priv fn forge_git(args: Vec<str>, env: Vec<str>, token: std.Redacted<str>, ms: u
     }
 }
 
-/// `forge_git` fed `input` on its standard input, within `ms`: for a command that says little
-/// (a quiet fetch, `update-ref`).
-priv fn forge_git_in(args: Vec<str>, env: Vec<str>, input: str, token: std.Redacted<str>, ms: u64) -> Result<str, str> needs { std.sys.Process } {
+/// The most of each of git's streams `forge_git_in` keeps: its first half and its last, where
+/// git says what it refused and why.
+pub const FORGE_SAID_MAX: u64 = 65_536
+
+/// What a stream said, kept within `FORGE_SAID_MAX`: its head, and a tail that rolls.
+priv struct GitSaid {
+    head: std.bytes.Bytes
+    tail: std.bytes.Bytes
+    cut: bool = false
+}
+
+priv fn git_said_new() -> GitSaid { GitSaid { head: std.bytes.Bytes.new(), tail: std.bytes.Bytes.new() } }
+
+priv fn git_said_take(mut s: GitSaid, got: std.bytes.Bytes) {
+    let half = FORGE_SAID_MAX / 2
+    let at: u64 = 0
+    if s.head.len() < half {
+        let n = std.num.min(half - s.head.len(), got.len())
+        s.head.push_bytes(got.view_range(0, n))
+        at = n
+    }
+    if at < got.len() {
+        s.tail.push_bytes(got.view_range(at, got.len()))
+        if s.tail.len() > half {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(s.tail.view_range(s.tail.len() - half, s.tail.len()))
+            s.tail = rest
+            s.cut = true
+        }
+    }
+}
+
+priv fn git_said_text(s: GitSaid) -> str {
+    let head = std.text.from_utf8_lossy(s.head.view_of())
+    let tail = std.text.from_utf8_lossy(s.tail.view_of())
+    if s.cut { "$head\n[...]\n$tail" } else { "$head$tail" }
+}
+
+/// `forge_git` fed `input` on its standard input, within `ms`, both its streams read all the while
+/// so git never waits on a full pipe (fsck's words for thousands of objects), each kept within
+/// `FORGE_SAID_MAX`.
+priv fn forge_git_in(args: Vec<str>, env: Vec<str>, input: str, token: std.Redacted<str>, ms: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Clock } {
     let cmd = std.sys.command("git")
     cmd.args = args.clone()
     cmd.env = .Some(env.clone())
@@ -127,16 +182,37 @@ priv fn forge_git_in(args: Vec<str>, env: Vec<str>, input: str, token: std.Redac
     }
     let wrote = try c.write_all(std.bytes.of_str(input).view_of())
     c.close_stdin()
-    let done = try c.wait_within(ms * 1_000_000)
-    if !(done is .Ok(.Some(_))) {
-        c.abort()
-        return .Err("git did not end within ${ms / 1_000} s")
+    let out = git_said_new()
+    let err = git_said_new()
+    let deadline = std.sys.Clock.now() + ms * 1_000_000
+    let ended = false
+    loop {
+        let o = std.bytes.Bytes.new()
+        let e = std.bytes.Bytes.new()
+        let no = try c.read_stdout_within(mut o, 20_000_000)
+        let ne = try c.read_stderr_within(mut e, 20_000_000)
+        git_said_take(mut out, o)
+        git_said_take(mut err, e)
+        let quiet = (no is .Ok(0) || no.is_err()) && (ne is .Ok(0) || ne.is_err())
+        if quiet && (try c.try_wait()) is .Ok(.Some(_)) {
+            ended = true
+            break
+        }
+        if std.sys.Clock.now() >= deadline { break }
+        if quiet { std.sys.Clock.sleep(std.time.millis(10)) }
     }
-    let out = try c.close()
-    match out {
-        .Ok(o) if o.status == (std.sys.Exit.Code { code: 0 }) && wrote.is_ok() => .Ok(o.stdout.clone()),
-        .Ok(o) => .Err(forge_scrub("${std.text.show(o.status)}: ${o.stderr.trim()}", token)),
-        .Err(e) => .Err("git: ${std.text.show(e.kind)}"),
+    if !ended {
+        c.abort()
+        return .Err(forge_scrub("git did not end within ${ms / 1_000} s: ${git_said_text(err).trim()}", token))
+    }
+    let rest = try c.close()
+    match rest {
+        .Ok(r) => {
+            git_said_take(mut out, std.bytes.Bytes.from_vec(std.bytes.of_str(r.stdout)))
+            git_said_take(mut err, std.bytes.Bytes.from_vec(std.bytes.of_str(r.stderr)))
+            if r.status == (std.sys.Exit.Code { code: 0 }) && wrote.is_ok() { .Ok(git_said_text(out)) } else { .Err(forge_scrub("${std.text.show(r.status)}: ${git_said_text(err).trim()}", token)) }
+        },
+        .Err(x) => .Err("git: ${std.text.show(x.kind)}"),
     }
 }
 
@@ -168,6 +244,8 @@ pub fn forge_ready(keep: KeepAt, at: runtime.ProxyAt, repo: str) -> Option<Forge
     // Too big a day ago, and no more room now: not fetched again, whatever its refs.
     let now = objstore.unix_now().to_u64() * 1_000
     if kept_big_now(root, project, repo, now, limit) { return .None }
+    // Too slow a day ago: not waited for again, for a day.
+    if kept_slow_now(root, project, repo, now) { return .None }
     let token = std.Redacted.new(random_hex(24) ?? "")
     if token.expose().is_empty() { return .None }
     // A test's own file, 0600, for it to search everything else for each token; never in
@@ -247,7 +325,7 @@ priv fn forge_fetched(keep: KeepAt, repo: str, env: Vec<str>, token: std.Redacte
                     match second {
                         .Ok(_) => .Some((l2, r2)),
                         .Err(why2) => {
-                            if forge_fsck_refused(why2) { forge_refused(dir, kept_set(r2, format), project, why2) } else { forge_unfetched(project, why2) }
+                            if forge_fsck_refused(why2) { forge_refused(dir, kept_set(r2, format), project, why2) } else { forge_unfetched(keep, repo, why2) }
                             .None
                         },
                     }
@@ -256,7 +334,7 @@ priv fn forge_fetched(keep: KeepAt, repo: str, env: Vec<str>, token: std.Redacte
             }
         },
         .Err(why) => {
-            forge_unfetched(project, why)
+            forge_unfetched(keep, repo, why)
             .None
         },
     }
@@ -300,8 +378,13 @@ priv fn forge_refused(dir: str, set: str, project: str, why: str) needs { std.Lo
     std.Log.log(.Warn, "node.keep", "the repository of project $project is not kept for this set of refs: git refused what the forge sent: $why", [.Str(telemetry.STATE, "kept.refused")])
 }
 
-priv fn forge_unfetched(project: str, why: str) needs { std.Log } {
-    std.Log.log(.Info, "node.keep", "the repository of project $project is not kept for this start: its fetch failed: $why", [.Str(telemetry.STATE, "kept.unfetched")])
+priv fn forge_unfetched(keep: KeepAt, repo: str, why: str) needs { std.Log, std.sys.Fs, std.sys.Clock } {
+    if forge_too_slow(why) {
+        kept_slow_write(keep.root, keep.project, repo, objstore.unix_now().to_u64() * 1_000)
+        std.Log.log(.Warn, "node.keep", "the repository of project ${keep.project} is not kept for a day: its fetch ran out of time: $why", [.Str(telemetry.STATE, "kept.slow")])
+        return
+    }
+    std.Log.log(.Info, "node.keep", "the repository of project ${keep.project} is not kept for this start: its fetch failed: $why", [.Str(telemetry.STATE, "kept.unfetched")])
 }
 
 /// What the forge lists for this session's person: None, said, when it does not answer or

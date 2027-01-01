@@ -83,7 +83,11 @@ machine keeps, as the sections below say (`apps/mend-node/src/forge_fetch.blood`
 - **How long it may take.** A listing has 60 s; a fetch 5 minutes in all, and ends sooner when it
   gets nowhere (under 1 KiB a second for 30 s: `http.lowSpeedLimit`, `http.lowSpeedTime`). Only a
   ref that moved between the listing and the fetch (the forge's "not our ref") is listed and
-  fetched again, once; any other failure goes straight on to the clone. The ids go to git on its
+  fetched again, once; any other failure goes straight on to the clone. A fetch that ran out of
+  time is remembered beside the pair's lock (`<key>.slow`): for a day no start waits for it again,
+  and each clones as before. Git's two streams are read all the while it runs, each kept within
+  64 KiB (its head and its tail), so a refusal of thousands of objects is said as the refusal it
+  is, never waited out as a fetch that did not end. The ids go to git on its
   standard input (`fetch --stdin`): a repository of tens of thousands of refs never passes the
   system's limit on a command line. What the bridge said of a fetch that came to nothing (a
   refusal, a proxy that did not answer) is a record, scrubbed.
@@ -254,3 +258,8 @@ Not built yet.
   made from the kept repository on the node. The transfer from the forge is already only the new
   objects.
 - Keeping before the first message (above).
+- A fetch too slow for a start, carried on in the background: git cannot resume a pack, so today a
+  fetch that runs out of time is thrown away and remembered for a day (`<key>.slow`). Better, it
+  would go on under the pair's lock while that start clones as before, so the next start finds the
+  repository kept. It needs the lock held past the start, and the start's proxy and login past the
+  start's own end.
