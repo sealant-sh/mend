@@ -65,6 +65,7 @@ pub extern service Sys {
     fn inotify_add(ino: i32, dirfd: i32, mask: u32) -> i32 = "mg_inotify_add"
     fn give_way(oom_adj: i32) -> i32 = "mg_give_way"
     fn machine(mut buf: [u8]) -> i32 = "mg_machine"
+    fn local_port(fd: i32) -> i32 = "mg_local_port"
 }
 
 pub const EBUSY: i64 = 16

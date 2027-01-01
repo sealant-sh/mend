@@ -18,6 +18,8 @@ pub const FORWARD_BUFFER: u64 = 65_536
 pub const FORWARD_MAX: u64 = 1_024
 
 const F_LISTEN: u64 = 0
+/// The bridge's standard input: it ends when the node closes it, or dies.
+const F_INPUT: u64 = 3
 
 /// One side of a connection: the program's (`a`) or the proxy's (`b`).
 priv struct Leg {
@@ -38,6 +40,9 @@ priv struct Pair {
     ba: std.bytes.Bytes
     ba_at: u64 = 0
     live: bool = true
+    /// A bridge's connection whose head was not yet let through, and since when (ms).
+    held: bool = false
+    since: u64 = 0
 }
 
 priv fn free_pair() -> Pair { Pair { a: Leg { fd: -1 }, b: Leg { fd: -1 }, ab: std.bytes.Bytes.new(), ba: std.bytes.Bytes.new(), live: false } }
@@ -51,13 +56,28 @@ priv struct Forwarder {
     free: Vec<u64> = []
     live: u64 = 0
     scratch: std.bytes.Bytes
+    /// A bridge (`bridge`), which lets through only what `gate` says.
+    gated: bool = false
+    gate: Gate = Gate {}
+}
+
+/// What a bridge lets through (`bridge`): a `CONNECT` to `host`:`port` with `auth`, and at most
+/// `limit` bytes back from the proxy in all.
+priv struct Gate {
+    auth: std.Redacted<str> = std.Redacted.new("")
+    host: str = ""
+    port: u16 = 0
+    limit: u64 = 0
+    back: u64 = 0
+    refused: u64 = 0
+    asked: u64 = 0
 }
 
 /// What waits in `b` from `at`.
 priv fn waiting(b: std.bytes.Bytes, at: u64) -> u64 { b.len() - at }
 
 /// Reads what `from` has, up to the room left in `into`. Returns false when the connection broke.
-priv fn take_in(mut leg: Leg, mut into: std.bytes.Bytes, mut at: u64, mut scratch: std.bytes.Bytes) -> bool needs { Sys } {
+priv fn take_in(mut leg: Leg, mut into: std.bytes.Bytes, mut at: u64, mut scratch: std.bytes.Bytes, mut count: u64) -> bool needs { Sys } {
     if leg.eof || waiting(into, at) >= FORWARD_BUFFER { return true }
     // What was sent already goes, so a buffer never holds more than its room.
     if at > 0 {
@@ -74,6 +94,7 @@ priv fn take_in(mut leg: Leg, mut into: std.bytes.Bytes, mut at: u64, mut scratc
     }
     if n < 0 { return n == -EAGAIN }
     into.push_bytes(scratch.view_range(0, n.to_u64()))
+    count += n.to_u64()
     true
 }
 
@@ -92,12 +113,16 @@ priv fn give_out(leg: Leg, mut from: std.bytes.Bytes, mut at: u64) -> bool needs
 
 /// Moves what it can both ways, half-closes a side once its peer has finished, and watches each
 /// side for what it needs next.
-priv fn pump_pair(mut f: Forwarder, i: u64) needs { Sys } {
+priv fn pump_pair(mut f: Forwarder, i: u64) needs { std.Log, Sys } {
+    if f.pairs[i].held { return admit(mut f, i) }
     let p = std.mem.replace(mut f.pairs[i], free_pair())
-    let ok = take_in(mut p.a, mut p.ab, mut p.ab_at, mut f.scratch)
-        && take_in(mut p.b, mut p.ba, mut p.ba_at, mut f.scratch)
+    let up: u64 = 0
+    let back: u64 = 0
+    let ok = take_in(mut p.a, mut p.ab, mut p.ab_at, mut f.scratch, mut up)
+        && take_in(mut p.b, mut p.ba, mut p.ba_at, mut f.scratch, mut back)
         && give_out(p.b, mut p.ab, mut p.ab_at)
         && give_out(p.a, mut p.ba, mut p.ba_at)
+    f.gate.back += back
     if ok && p.a.eof && waiting(p.ab, p.ab_at) == 0 && !p.b.shut {
         let _ = Sys.shutdown_write(p.b.fd)
         p.b.shut = true
@@ -125,7 +150,7 @@ priv fn close_pair(mut f: Forwarder, i: u64) needs { Sys } {
     f.live -= 1
 }
 
-priv fn accept_all(mut f: Forwarder) needs { Sys } {
+priv fn accept_all(mut f: Forwarder) needs { std.Log, Sys } {
     for _ in 0u64..64 {
         let c = Sys.accept(f.listen)
         if c < 0 { return }
@@ -133,13 +158,15 @@ priv fn accept_all(mut f: Forwarder) needs { Sys } {
             let _ = Sys.close(c)
             continue
         }
-        let up = Sys.connect_nb(f.to.view_of())
-        if up < 0 {
+        // A bridge's connection reaches the proxy only once its head is let through.
+        let held = f.gated
+        let up = if held { -1 } else { Sys.connect_nb(f.to.view_of()) }
+        if !held && up < 0 {
             // No proxy answers: the program's connection ends, and nothing else is tried.
             let _ = Sys.close(c)
             continue
         }
-        let p = Pair { a: Leg { fd: c }, b: Leg { fd: up }, ab: std.bytes.Bytes.new(), ba: std.bytes.Bytes.new() }
+        let p = Pair { a: Leg { fd: c }, b: Leg { fd: up }, ab: std.bytes.Bytes.new(), ba: std.bytes.Bytes.new(), held, since: now() }
         let i = match try f.free.pop() {
             .Ok(i) => {
                 f.pairs[i] = move p
@@ -193,4 +220,132 @@ pub fn forward(host: str, port: u32, to: str) -> u8 needs { std.Log, Sys } {
             if i < f.pairs.len() && f.pairs[i].live { pump_pair(mut f, i) }
         }
     }
+}
+
+/// A bridge's connection `i` whose head is not yet let through: read what more it sent, and pass
+/// it on, ask for the token, or close it, as `guestproto.bridge_admit` says. Nothing of the head
+/// is ever logged: it may hold the token.
+priv fn admit(mut f: Forwarder, i: u64) needs { std.Log, Sys } {
+    let p = std.mem.replace(mut f.pairs[i], free_pair())
+    let ignored: u64 = 0
+    let ok = take_in(mut p.a, mut p.ab, mut p.ab_at, mut f.scratch, mut ignored)
+    let said = guestproto.bridge_admit(p.ab.view_range(p.ab_at, p.ab.len()), f.gate.auth, f.gate.host, f.gate.port)
+    f.pairs[i] = move p
+    match said {
+        .More if ok && !f.pairs[i].a.eof => {
+            f.pairs[i].a.watch = rewatch(f.ep, f.pairs[i].a.fd, f.pairs[i].a.watch, EPOLLIN, (i << 2) | 1)
+        },
+        .More => close_pair(mut f, i),
+        .Ask => {
+            f.gate.asked += 1
+            // A fresh connection has room for these few bytes; what does not fit is never sent.
+            let _ = Sys.write(f.pairs[i].a.fd, std.bytes.of_str(guestproto.BRIDGE_ASK).view_of())
+            close_pair(mut f, i)
+        },
+        .Refuse { why } => {
+            f.gate.refused += 1
+            if f.gate.refused == 1 { std.Log.log(.Warn, "guest.bridge", "a connection was refused: $why", [.Str(telemetry.STATE, "bridge.refused")]) }
+            close_pair(mut f, i)
+        },
+        .Pass { head } => {
+            let up = Sys.connect_nb(f.to.view_of())
+            if up < 0 {
+                std.Log.log(.Warn, "guest.bridge", "the workspace's proxy did not answer: errno ${-up}", [.Str(telemetry.STATE, "bridge.unreached")])
+                return close_pair(mut f, i)
+            }
+            let p = std.mem.replace(mut f.pairs[i], free_pair())
+            p.held = false
+            p.b = Leg { fd: up }
+            p.ab = std.bytes.Bytes.new()
+            p.ab.push_bytes(head.view_of())
+            p.ab_at = 0
+            f.pairs[i] = move p
+            pump_pair(mut f, i)
+        },
+    }
+}
+
+/// Closes each held connection whose head took longer than `guestproto.BRIDGE_HEAD_MS`.
+priv fn expire_held(mut f: Forwarder) needs { std.Log, Sys } {
+    let t = now()
+    for i in 0..f.pairs.len() {
+        if f.pairs[i].live && f.pairs[i].held && t >= f.pairs[i].since + guestproto.BRIDGE_HEAD_MS {
+            f.gate.refused += 1
+            if f.gate.refused == 1 { std.Log.log(.Warn, "guest.bridge", "a connection was refused: its head took more than ${guestproto.BRIDGE_HEAD_MS} ms", [.Str(telemetry.STATE, "bridge.refused")]) }
+            close_pair(mut f, i)
+        }
+    }
+}
+
+/// What `bridge` reads first on its standard input: the token, on one line.
+priv fn read_token() -> Option<std.Redacted<str>> needs { Sys } {
+    let got = std.bytes.Bytes.new()
+    let one = std.bytes.Bytes.zeroed(1)
+    while got.len() < 512 {
+        let n = Sys.read(0, mut one.slice_mut(0, 1))
+        if n <= 0 { return .None }
+        if one.byte(0) == 10 { break }
+        got.push_bytes(one.view_range(0, 1))
+    }
+    let text = got.to_str() ?? ""
+    if text.is_empty() || got.len() >= 512 { return .None }
+    .Some(std.Redacted.new(text))
+}
+
+/// The bridge of one fetch of the node's own: on a port of the node's loopback that it says on
+/// its standard output, a connection that sends a `CONNECT` to `host`:`port` with the token read
+/// first from its standard input is joined to the workspace's proxy at `to`, its token taken out;
+/// any other is asked for the token or closed (`guestproto.bridge_admit`). At most
+/// `guestproto.BRIDGE_CONNECTIONS` at once, each head within its bounds, and at most `limit`
+/// bytes back from the proxy in all: past it every connection ends, and so does the bridge, 3. It
+/// ends, 0, when its standard input does: the node closes it once its git ends, and the kernel
+/// when the node does.
+pub fn bridge(to: str, host: str, port: u16, limit: u64) -> u8 needs { std.Log, Sys, std.sys.Stdio } {
+    let _ = Sys.ignore_pipe()
+    let .Some(token) = read_token() else {
+        std.Log.log(.Error, "guest.bridge", "no token on its standard input", [.Str(telemetry.ERROR_PLACE, "guest.bridge.token")])
+        return 2
+    }
+    let listen = Sys.tcp_listen(ip_be("127.0.0.1"), 0)
+    let at = if listen >= 0 { Sys.local_port(listen) } else { listen }
+    let ep = Sys.epoll()
+    if listen < 0 || at <= 0 || ep < 0 {
+        std.Log.log(.Error, "guest.bridge", "cannot listen on 127.0.0.1: errno ${-std.num.min(std.num.min(listen, at), ep)}", [.Str(telemetry.ERROR_PLACE, "guest.bridge.listen")])
+        return 1
+    }
+    let _ = Sys.watch(ep, WATCH_ADD, listen, EPOLLIN, F_LISTEN)
+    let _ = Sys.watch(ep, WATCH_ADD, 0, EPOLLIN, F_INPUT)
+    let f = Forwarder { ep, listen, to: cpath(to), most: guestproto.BRIDGE_CONNECTIONS, scratch: std.bytes.Bytes.zeroed(FORWARD_BUFFER), gated: true, gate: Gate { auth: guestproto.bridge_auth(token), host: host.clone(), port, limit } }
+    let said = try std.sys.Stdio.write_out("$at\n")
+    if said.is_err() { return 1 }
+    std.Log.log(.Debug, "guest.bridge", "127.0.0.1:$at to $to, for $host:$port")
+    let events: [u64; 128] = [0; 128]
+    loop {
+        let n = Sys.wait(ep, mut events, 250)
+        if n < 0 && n != -4 {
+            std.Log.log(.Error, "guest.bridge", "epoll failed: errno ${-n}", [.Str(telemetry.ERROR_PLACE, "guest.bridge.wait")])
+            return 1
+        }
+        for k in 0..std.num.max(n, 0).to_u64() {
+            let tok = events[2 * k]
+            if tok == F_LISTEN {
+                accept_all(mut f)
+                continue
+            }
+            if tok == F_INPUT { return bridge_end(f, 0) }
+            let i = tok >> 2
+            if i < f.pairs.len() && f.pairs[i].live { pump_pair(mut f, i) }
+        }
+        expire_held(mut f)
+        if f.gate.back > f.gate.limit {
+            std.Log.log(.Warn, "guest.bridge", "the fetch passed its limit of $limit bytes, and was ended", [.Str(telemetry.STATE, "bridge.limit"), .Uint(telemetry.BYTES, limit)])
+            return bridge_end(f, 3)
+        }
+    }
+}
+
+/// How a bridge ends: what it refused, once, then `code`.
+priv fn bridge_end(f: Forwarder, code: u8) -> u8 needs { std.Log } {
+    if f.gate.refused > 1 { std.Log.log(.Warn, "guest.bridge", "${f.gate.refused} connections were refused in all", [.Str(telemetry.STATE, "bridge.refused")]) }
+    code
 }

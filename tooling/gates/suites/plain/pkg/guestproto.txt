@@ -16,6 +16,7 @@ guestproto.every event survives encoding
 guestproto.every request survives encoding
 guestproto.names are short and safe as file names
 guestproto.random bytes never trap the decoder
+guestproto.the bridge passes only a CONNECT to this fetch's host with its token, the token taken out, and asks for one not sent
 guestproto.the encoding of a call is pinned
 guestproto.the most tool calls a guest holds, each its largest, fit one frame with room to spare
 guestproto.the network a guest is given comes back as it went, and one it cannot use is refused

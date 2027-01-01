@@ -503,6 +503,15 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
         egress.node.broker_ensured(config.egress, place, egress_access(a, false, next), mine, gits, next, running) catch { e => fail egress_failed(e) }
     }
 
+    fn proxy_at(id: str) -> runtime.ProxyAt {
+        if !runtime.valid_id(id) { return runtime.ProxyAt {} }
+        let p = egress_place(config, id)
+        // An open network has no proxy: nothing answers, and nothing is fetched through one.
+        let up = match egress.node.health(p) { .Some(h) => h.loaded, .None => false }
+        if !up { return runtime.ProxyAt {} }
+        runtime.ProxyAt { socket: p.explicit_unix.clone(), ca: std.path.join(p.dir, "ca.pem"), roots: config.egress.roots.clone() }
+    }
+
     fn refused(id: str, since: u64, wait_ms: u64) -> runtime.Refused {
         if !runtime.valid_id(id) { return runtime.Refused { seq: since } }
         let .Some(first) = egress.node.refused_within(egress_place(config, id), since, wait_ms) else { return runtime.Refused { seq: since } }

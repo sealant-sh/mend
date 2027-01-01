@@ -925,6 +925,9 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         egress.node.broker_ensured(config.egress, place, egress_access(a, false, next), mine, gits, next, running) catch { e => fail failed("the workspace's proxy: ${e.why}") }
     }
 
+    // A microVM's proxy has no socket of its own for the node yet: its fetch is its own PR.
+    fn proxy_at(id: str) -> runtime.ProxyAt { runtime.ProxyAt {} }
+
     fn refused(id: str, since: u64, wait_ms: u64) -> runtime.Refused {
         if !runtime.valid_id(id) { return runtime.Refused { seq: since } }
         let .Some(first) = egress.node.refused_within(egress_place(config, id), since, wait_ms) else { return runtime.Refused { seq: since } }

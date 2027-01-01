@@ -296,4 +296,19 @@ pub shareable service Runtime {
     /// What the workspace's proxy refused since cursor `since`, waited for at most `wait_ms`; an
     /// empty one with the same cursor when its proxy does not answer.
     fn refused(id: str, since: u64, wait_ms: u64) -> Refused
+    /// Where the node's own git reaches a forge through workspace `id`'s proxy, with the logins
+    /// it holds: the proxy's own socket and the CA its certificates are made from, once its proxy
+    /// answers with a policy loaded. Empty when there is none: an open network, a proxy not
+    /// answering, and a microVM's, which has no socket of its own for the node yet.
+    fn proxy_at(id: str) -> ProxyAt
+}
+
+/// A workspace's proxy, for the node's own fetch (`Runtime.proxy_at`): its socket, the CA of the
+/// certificates it answers with for a host it holds a login for, and the roots it checks a host's
+/// own certificate against, which a connection it passes through comes back with.
+@derive(Eq, Show)
+pub struct ProxyAt {
+    pub socket: str = ""
+    pub ca: str = ""
+    pub roots: str = ""
 }

@@ -1,0 +1,163 @@
+namespace guest
+
+// The bridge of a node's fetch (`mend-guest bridge`), run as the built program ($MEND_GUEST_BIN)
+// against a stand-in proxy on a Unix socket of the test's own, with connections made by a
+// stand-in client and by this machine's own git. Both stand-ins are one Python script, each run
+// as the test's own child and ended by closing its standard input. Tagged `guest-bin`; without
+// the variable the test says SKIPPED, which fails CI.
+
+priv const STANDIN: str = "import socket, sys, threading, time\ndef proxy(path, log):\n    s = socket.socket(socket.AF_UNIX)\n    s.bind(path)\n    s.listen(16)\n    def serve(c):\n        buf = b''\n        while b'\\r\\n\\r\\n' not in buf:\n            d = c.recv(65536)\n            if not d:\n                c.close()\n                return\n            buf += d\n        head, rest = buf.split(b'\\r\\n\\r\\n', 1)\n        with open(log, 'ab') as f:\n            f.write(head.replace(b'\\r\\n', b'|') + b'\\n')\n        c.sendall(b'HTTP/1.1 200 Connection established\\r\\n\\r\\n' + rest)\n        while True:\n            d = c.recv(65536)\n            if not d:\n                break\n            c.sendall(d)\n        c.close()\n    def accept():\n        while True:\n            c, _ = s.accept()\n            threading.Thread(target=serve, args=(c,), daemon=True).start()\n    threading.Thread(target=accept, daemon=True).start()\n    print('up', flush=True)\n    sys.stdin.read()\ndef read_head(c, wait):\n    c.settimeout(wait)\n    got = b''\n    try:\n        while b'\\r\\n\\r\\n' not in got:\n            d = c.recv(65536)\n            if not d:\n                return got, True\n            got += d\n    except socket.timeout:\n        return got, False\n    return got, False\ndef client(port, send, more, wait):\n    c = socket.create_connection(('127.0.0.1', port))\n    c.sendall(send)\n    got, closed = read_head(c, wait)\n    print('head', got.split(b'\\r\\n')[0].decode('latin-1') if got else '-')\n    if more and not closed:\n        c.sendall(more)\n        back = b''\n        c.settimeout(wait)\n        try:\n            while len(back) < len(more):\n                d = c.recv(65536)\n                if not d:\n                    closed = True\n                    break\n                back += d\n        except (socket.timeout, ConnectionResetError):\n            pass\n        print('echo', 'ok' if back == more else 'no %d' % len(back))\n    if not closed:\n        c.settimeout(wait)\n        try:\n            closed = c.recv(1) == b''\n        except socket.timeout:\n            pass\n        except ConnectionResetError:\n            closed = True\n    print('closed', 'yes' if closed else 'no')\ndef many(port, n):\n    held = [socket.create_connection(('127.0.0.1', port)) for _ in range(n)]\n    last = socket.create_connection(('127.0.0.1', port))\n    last.settimeout(3)\n    try:\n        shut = last.recv(1) == b''\n    except socket.timeout:\n        shut = False\n    except ConnectionResetError:\n        shut = True\n    opened = 0\n    for h in held:\n        h.settimeout(0.2)\n        try:\n            if h.recv(1) != b'':\n                opened += 1\n        except socket.timeout:\n            opened += 1\n        except ConnectionResetError:\n            pass\n    print('last', 'closed' if shut else 'open', 'held', opened)\ndef flood(port, send, n):\n    c = socket.create_connection(('127.0.0.1', port))\n    c.sendall(send)\n    got, closed = read_head(c, 10)\n    c.settimeout(20)\n    chunk = b'x' * 65536\n    sent = 0\n    try:\n        while sent < n:\n            c.sendall(chunk)\n            sent += len(chunk)\n            c.recv(65536)\n    except (socket.timeout, ConnectionResetError, BrokenPipeError):\n        pass\n    print('flooded', sent >= n)\na = sys.argv\nif a[1] == 'proxy':\n    proxy(a[2], a[3])\nelif a[1] == 'client':\n    client(int(a[2]), bytes.fromhex(a[3]), bytes.fromhex(a[4]), float(a[5]))\nelif a[1] == 'many':\n    many(int(a[2]), int(a[3]))\nelif a[1] == 'flood':\n    flood(int(a[2]), bytes.fromhex(a[3]), int(a[4]))\n"
+
+priv const TOKEN: str = "bridge-test-token-5f1c0a"
+
+priv fn hex_of_str(s: str) -> str {
+    let out = ""
+    std.enc.push_hex(mut out, std.bytes.of_str(s).view_of(), s.len())
+    out
+}
+
+priv fn py(dir: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let c = std.sys.command("python3")
+    c.args = ["-I", "$dir/standin.py"]
+    for a in args { c.args.push(a.clone()) }
+    c.timeout_ns = 60_000_000_000
+    match try std.sys.Process.run_status(c) {
+        .Ok(o) => "${o.stdout.trim()}${if o.stderr.trim().is_empty() { "" } else { " (${o.stderr.trim()})" }}",
+        .Err(e) => "cannot run python3: ${std.text.show(e.kind)}",
+    }
+}
+
+/// A line of the child's standard output, within 20 s.
+priv fn line_of(mut c: std.sys.IoChild) -> str needs { std.sys.Clock } {
+    let got = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 20_000_000_000
+    while std.sys.Clock.now() < deadline {
+        let n = try c.read_stdout_within(mut got, 1_000_000_000)
+        if n is .Err(_) { break }
+        let text = got.to_str() ?? ""
+        if text.contains("\n") { return text.trim() }
+        if n is .Ok(0) && (try c.try_wait()) is .Ok(.Some(_)) { break }
+    }
+    (got.to_str() ?? "").trim()
+}
+
+priv fn bridge_up(bin: str, sock: str, limit: u64) -> (std.sys.IoChild, u64) needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command(bin)
+    cmd.args = ["bridge", "--to", sock.clone(), "--gate", "git.test:443", "--limit", "$limit"]
+    cmd.env = .Some(["BLOOD_LOG=debug"])
+    let b = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let wrote = try b.write_all(std.bytes.of_str("$TOKEN\n").view_of())
+    if wrote is .Err(e) {
+        b.abort()
+        fail e
+    }
+    let port = std.num.parse_u64(line_of(mut b)) ?? 0
+    (move b, port)
+}
+
+/// How the child ended once its standard input closed, within 20 s, and what it said.
+priv fn ended(move b: std.sys.IoChild) -> (str, str) needs { std.sys.Process } {
+    b.close_stdin()
+    let done = try b.wait_within(20_000_000_000)
+    let code = match done {
+        .Ok(.Some(e)) => std.text.show(e),
+        _ => "still running",
+    }
+    let out = try b.close()
+    let said = match out { .Ok(o) => o.stderr.clone(), .Err(_) => "" }
+    (code, said)
+}
+
+/// What one bridge at `port`, whose fetch's token is `TOKEN`, must do: each check that failed goes
+/// in `bad`.
+priv fn bridge_checks(dir: str, heads: str, port: u64, mut bad: Vec<str>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let auth = guestproto.bridge_auth(std.Redacted.new(TOKEN.clone())).expose()
+    let right = hex_of_str("CONNECT git.test:443 HTTP/1.1\r\nHost: git.test:443\r\nProxy-Authorization: $auth\r\n\r\n")
+    // No token: asked for one, Basic, and closed.
+    let none = py(dir, ["client", "$port", hex_of_str("CONNECT git.test:443 HTTP/1.1\r\nHost: git.test:443\r\n\r\n"), "", "10"])
+    ck(mut bad, none.contains("head HTTP/1.1 407 Proxy Authentication Required") && none.contains("closed yes"), "no token is asked for: $none")
+    // A wrong token, another host or port, or not a CONNECT: closed, nothing said.
+    let wrong = guestproto.bridge_auth(std.Redacted.new("bridge-test-token-5f1c0b")).expose()
+    for head in ["CONNECT git.test:443 HTTP/1.1\r\nProxy-Authorization: $wrong\r\n\r\n", "CONNECT other.test:443 HTTP/1.1\r\nProxy-Authorization: $auth\r\n\r\n", "CONNECT git.test:22 HTTP/1.1\r\nProxy-Authorization: $auth\r\n\r\n", "GET http://git.test/ HTTP/1.1\r\nProxy-Authorization: $auth\r\n\r\n"] {
+        let said = py(dir, ["client", "$port", hex_of_str(head), "", "10"])
+        ck(mut bad, said.contains("head -") && said.contains("closed yes"), "refused, silently: ${head.split("\r\n")[0]}: $said")
+    }
+    // The right one reaches the proxy, its token taken out, and what follows passes both ways.
+    let through = py(dir, ["client", "$port", right.clone(), hex_of_str("ping-pong"), "10"])
+    ck(mut bad, through.contains("head HTTP/1.1 200 Connection established") && through.contains("echo ok"), "the right CONNECT gets through: $through")
+    // This machine's git, sending Basic at once, and as curl does by default, after a 407.
+    for method in ["basic", "anyauth"] {
+        let git = std.sys.command("git")
+        git.args = ["ls-remote", "https://git.test/acme/app.git"]
+        git.env = .Some(["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "HOME=$dir", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=http.proxy", "GIT_CONFIG_VALUE_0=http://mend:$TOKEN@127.0.0.1:$port", "GIT_CONFIG_KEY_1=http.proxyAuthMethod", "GIT_CONFIG_VALUE_1=$method"])
+        git.timeout_ns = 60_000_000_000
+        match try std.sys.Process.run_status(git) {
+            // The stand-in proxy echoes git's TLS back, so git fails; its CONNECT got through.
+            .Ok(o) => ck(mut bad, o.status != (std.sys.Exit.Code { code: 0 }) && !o.stderr.contains(TOKEN), "git ($method) fails at TLS, its words without the token: ${o.stderr.trim()}"),
+            .Err(e) => ck(mut bad, false, "cannot run git: ${std.text.show(e.kind)}"),
+        }
+    }
+    let seen = std.sys.Fs.read_text(heads) ?? ""
+    let lines = seen.trim().lines()
+    ck(mut bad, lines.len() == 3 && lines.all({ l => l.starts_with("CONNECT git.test:443 HTTP/1.1|") }), "the proxy saw three CONNECTs to git.test:443, the client's and git's two: $seen")
+    ck(mut bad, !seen.lower().contains("proxy-authorization") && !seen.contains(TOKEN) && !seen.contains(auth), "the proxy never sees the token: $seen")
+    // At most BRIDGE_CONNECTIONS at once; a head that never comes is closed after its time.
+    let many = py(dir, ["many", "$port", "${guestproto.BRIDGE_CONNECTIONS}"])
+    ck(mut bad, many == "last closed held ${guestproto.BRIDGE_CONNECTIONS}", "one past the connections is closed: $many")
+    let slow = py(dir, ["client", "$port", "", "", "${guestproto.BRIDGE_HEAD_MS / 1_000 + 10}"])
+    ck(mut bad, slow.contains("head -") && slow.contains("closed yes"), "a head that never comes is closed: $slow")
+}
+
+@tag("guest-bin")
+@timeout(ms: 180_000)
+test "a node's bridge lets through only a CONNECT to its fetch's host with its token, asks git for it, bounds each head, the connections and the bytes, and ends with its input" {
+    provide { std.sys.Host } {
+        // The built guest, in a run that may start processes (`guest_bin`, saves_tests.blood).
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let mk = std.sys.command("mktemp")
+        mk.args = ["-d", "/tmp/mend-bridge.XXXXXX"]
+        let dir = std.sys.Process.run(mk)?.stdout.trim()
+        std.sys.Fs.write("$dir/standin.py", std.bytes.of_str(STANDIN))?
+        let sock = "$dir/proxy.sock"
+        let heads = "$dir/heads"
+        let pc = std.sys.command("python3")
+        pc.args = ["-I", "$dir/standin.py", "proxy", sock.clone(), heads.clone()]
+        let proxy = std.sys.spawn_io(pc, std.sys.SpawnOptions.piped())?
+        let bad: Vec<str> = []
+        ck(mut bad, line_of(mut proxy) == "up", "the stand-in proxy is up")
+        match move try bridge_up(bin, sock, 1_000_000) {
+            .Ok((b, port)) => {
+                ck(mut bad, port > 0 && port < 65_536, "the bridge says its port: $port")
+                bridge_checks(dir, heads, port, mut bad)
+                // Its input closed: it ends, 0, and its words never hold the token.
+                let auth = guestproto.bridge_auth(std.Redacted.new(TOKEN.clone())).expose()
+                let (code, said) = ended(move b)
+                ck(mut bad, code == std.text.show(std.sys.Exit.Code { code: 0 }), "it ends, 0, with its input: $code")
+                ck(mut bad, said.contains("connections were refused in all") && !said.contains(TOKEN) && !said.contains(auth), "it says what it refused, never the token: $said")
+            },
+            .Err(e) => ck(mut bad, false, "cannot start the bridge: ${std.text.show(e.kind)}"),
+        }
+        // Past its limit of bytes back from the proxy: every connection ends, and so does it, 3.
+        match move try bridge_up(bin, sock, 1_000_000) {
+            .Ok((b, port)) => {
+                let auth = guestproto.bridge_auth(std.Redacted.new(TOKEN.clone())).expose()
+                let flooded = py(dir, ["flood", "$port", hex_of_str("CONNECT git.test:443 HTTP/1.1\r\nProxy-Authorization: $auth\r\n\r\n"), "4000000"])
+                ck(mut bad, flooded == "flooded False", "a flood past the limit is cut short: $flooded")
+                let (code, said) = ended(move b)
+                ck(mut bad, code == std.text.show(std.sys.Exit.Code { code: 3 }), "it ends, 3, past its limit: $code")
+                ck(mut bad, said.contains("passed its limit"), "it says it passed its limit: $said")
+            },
+            .Err(e) => ck(mut bad, false, "cannot start the bridge: ${std.text.show(e.kind)}"),
+        }
+        let _ = ended(move proxy)
+        let rm = std.sys.command("rm")
+        rm.args = ["-rf", "--", dir.clone()]
+        // The test's own temp directory; what is left of it goes with /tmp.
+        let _ = try std.sys.Process.run_status(rm)
+        for b in bad { let _ = dbg(b.clone()) }
+        assert bad.is_empty()
+    }
+}

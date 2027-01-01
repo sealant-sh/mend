@@ -1,0 +1,170 @@
+namespace mend.server
+
+// What a forge's first start costs with the machine keeping repositories against the same start
+// without it (`mend-node serve --no-keep`), on the real server, node and store against the stand-in
+// forge of `gitlend_e2e_tests`, at 80 and 300 MiB, in both orders, each forge repository read once
+// just before its start. And where a large first start's time goes: git's own phases of the start's
+// clone (`GIT_TRACE2_PERF`, through `MEND_NODE_TEST_CLONE_TRACE`) beside a bare clone in the same
+// workspace, into /tmp and into /workspace, with the runner's free memory and dirty pages around
+// each. Tagged `db` and `measure`: it runs in no suite; it is run by hand, by name, on a runner of
+// its own, and prints what it found.
+
+/// The trace's regions summed by their category and label, each with its seconds, the longest
+/// first; and git's own total.
+priv const TRACE_SUMS: str = "import sys\nsums = {}\ntotal = 0.0\nfor line in open(sys.argv[1], errors='replace'):\n    f = [x.strip() for x in line.split('|')]\n    if len(f) < 9:\n        continue\n    if f[3] == 'region_leave':\n        key = f[7] + ':' + f[8].split(' ')[0]\n        try:\n            sums[key] = sums.get(key, 0.0) + float(f[6])\n        except ValueError:\n            pass\n    if f[3] == 'atexit' and f[1] == 'd0':\n        try:\n            total = float(f[5])\n        except ValueError:\n            pass\ntop = sorted(sums.items(), key=lambda kv: -kv[1])[:8]\nprint('git %.1f s; ' % total + ', '.join('%s %.1f s' % kv for kv in top))\n"
+
+/// The trace at `path` in session `sid`'s workspace, summed (`TRACE_SUMS`).
+priv fn measure_trace(r: Rig, sid: str, path: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let got = try in_workspace(r, sid, "agent", "cat '$path' 2>/dev/null")
+    let text = match got { .Ok(o) => o.stdout.clone(), .Err(_) => "" }
+    if text.is_empty() { return "(no trace)" }
+    let file = rig_path(r, "trace-${std.text.show(std.sys.Clock.now())}")
+    let _ = try std.sys.Fs.write(file, std.bytes.of_str(text))
+    let script = rig_path(r, "trace_sums.py")
+    let _ = try std.sys.Fs.write(script, std.bytes.of_str(TRACE_SUMS))
+    sh_out("python3 -I '$script' '$file'")
+}
+
+/// The runner's free memory, what it could free, its page cache and its dirty pages, in MiB.
+priv fn measure_memory() -> str needs { std.sys.Process } {
+    sh_out("awk '/^(MemFree|MemAvailable|Cached|Dirty|Writeback):/ { printf \"%s %d MiB \", $$1, $$2 / 1024 }' /proc/meminfo")
+}
+
+/// A bare `git clone` of `url` into `dir` in session `sid`'s workspace, traced to `trace`: how long
+/// it took in ms.
+priv fn measure_bare(r: Rig, sid: str, url: str, dir: str, trace: str) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let got = try in_workspace(r, sid, "agent", "rm -rf '$dir' '$trace'; t0=$$(date +%s%N); GIT_LFS_SKIP_SMUDGE=1 GIT_TRACE2_PERF='$trace' git clone -q '$url' '$dir' && t1=$$(date +%s%N) && echo $$(( (t1 - t0) / 1000000 ))")
+    std.num.parse_u64(match got { .Ok(o) => o.stdout.trim(), .Err(_) => "" }) ?? 0
+}
+
+/// One first start of a fresh project on forge repository `path`, with the forge warm: its time
+/// (the node's `start.code` record), printed with git's phases of its clone, a bare clone beside it
+/// into /tmp and into /workspace, and the runner's memory around it. With `keep`, it waits for the
+/// background to keep it before it returns, so no fetch runs beside the next start.
+priv fn measure_start(r: Rig, f: LendForge, port: u16, node_log: str, base: str, path: str, label: str, keep: bool, mut failures: Vec<str>) -> u64 needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let warmed = sh_out("git -C '${f.dir}/smart/$path.git' pack-objects --all --stdout < /dev/null > /dev/null && echo warm")
+    check(mut failures, warmed == "warm", "$label: the forge's repository is read once first")
+    let cloned_before = kept_now(node_log, CLONED_MS)
+    let mem_before = measure_memory()
+    let p = project_on(port, r.key, "measure-$label", "$base/$path.git", mut failures)?
+    let sid = session_in(port, r.key, p, mut failures)?
+    check(mut failures, kept_first_turn(port, r.key, sid, mut failures)? == "completed", "$label: its first turn completed")
+    let mem_after = measure_memory()
+    let ms = kept_last_ms(node_log, CLONED_MS)
+    check(mut failures, kept_now(node_log, CLONED_MS) == cloned_before + 1, "$label: its first start cloned")
+    let start_trace = measure_trace(r, sid, "/tmp/mend-clone-trace")
+    let tmp_ms = measure_bare(r, sid, "$base/$path.git", "/tmp/bare", "/tmp/bare-trace")
+    let tmp_trace = measure_trace(r, sid, "/tmp/bare-trace")
+    let ws_ms = measure_bare(r, sid, "$base/$path.git", "/workspace/bare", "/tmp/bare-ws-trace")
+    let ws_trace = measure_trace(r, sid, "/tmp/bare-ws-trace")
+    let _ = try in_workspace(r, sid, "agent", "rm -rf /tmp/bare /workspace/bare")
+    std.sys.Stdio.eprintln("measured: $label (${if keep { "keeping" } else { "--no-keep" }}): the first start $ms ms; a bare clone after it into /tmp $tmp_ms ms, into /workspace $ws_ms ms\n    the start's clone: $start_trace\n    the bare one into /tmp: $tmp_trace\n    the bare one into /workspace: $ws_trace\n    memory before: $mem_before\n    memory after: $mem_after")
+    if keep { check(mut failures, wait_said(node_log, kept_ready(p), 1, 1_200_000), "$label: the background kept it") }
+    ms
+}
+
+@tag("db")
+@tag("measure")
+@timeout(ms: 5_400_000)
+test "measured: a forge's first start with keeping costs what it costs without, at 80 and 300 MiB, in both orders, warm; with git's own phases beside a bare clone" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "measured: a forge's first start with keeping costs what it costs without, at 80 and 300 MiB, in both orders, warm; with git's own phases beside a bare clone"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE (apps/mend-runner/testdata's image)")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r)
+                fail e
+            },
+        }
+        // Repositories made alike for each start, in files of 10 MiB of random bytes.
+        let names: Vec<(u64, str)> = []
+        for x in ["a", "b", "c", "d"] { names.push((80, "private/m80$x")) }
+        for x in ["a", "b", "c", "d", "e", "f", "g", "h"] { names.push((300, "private/m300$x")) }
+        let made: Option<()> = try {
+            for (mib, path) in names { forge_repo(f.dir, path, "i=0; while [ $$i -lt ${mib / 10} ]; do i=$$((i + 1)); head -c 10M /dev/urandom > blob-$$i.bin; git add blob-$$i.bin; git commit -qm \"blob $$i\"; done")? }
+        }
+        let image = match try image_trusting(r, f.ca) {
+            .Ok(x) if made is .Some(_) => x,
+            other => {
+                std.sys.Stdio.eprintln("the forge's repositories or image: ${std.text.show(other.err())} ${made.is_some()}")
+                end_lend_forge(f)
+                end_rig(r)
+                assert false
+                return
+            },
+        }
+        let rk = r.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let node_env: Vec<str> = ["MEND_NODE_TEST_CLONE_TRACE=/tmp/mend-clone-trace", "MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"]
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
+            let node = bg_node_with(r, port, node_log, [], node_env)?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        check(mut failures, wait_said(node_log, "MEND_NODE_TEST_CLONE_TRACE is set", 1, 60_000), "the node says at start that its test hook is set")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}/smart"
+            connect_test_login(port, r.key, "codex")?
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login: ${g.status} ${g.body}")
+            // Keeping, then not, then not, then keeping: each size's pairs in both orders, the
+            // node started again with `--no-keep` and without it between them.
+            let rounds: Vec<(u64, Vec<str>)> = [(80, ["a", "b", "c", "d"]), (300, ["a", "b", "c", "d"]), (300, ["e", "f", "g", "h"])]
+            for (mib, xs) in rounds {
+                let keeping = measure_start(r, f, port, node_log, base, "private/m$mib${xs[0]}", "$mib MiB ${xs[0]}", true, mut failures)?
+                let off_before = kept_now(node_log, "this machine keeps no repositories")
+                kill_bg(node)
+                node = bg_node_with(r, port, node_log, ["--no-keep"], node_env)?
+                check(mut failures, wait_said(node_log, "this machine keeps no repositories", off_before + 1, 60_000), "the node starts again with --no-keep")
+                let plain1 = measure_start(r, f, port, node_log, base, "private/m$mib${xs[1]}", "$mib MiB ${xs[1]}", false, mut failures)?
+                let plain2 = measure_start(r, f, port, node_log, base, "private/m$mib${xs[2]}", "$mib MiB ${xs[2]}", false, mut failures)?
+                kill_bg(node)
+                node = bg_node_with(r, port, node_log, [], node_env)?
+                let keeping2 = measure_start(r, f, port, node_log, base, "private/m$mib${xs[3]}", "$mib MiB ${xs[3]}", true, mut failures)?
+                std.sys.Stdio.eprintln("measured: $mib MiB first starts: keeping ${keeping} then --no-keep ${plain1}; --no-keep ${plain2} then keeping ${keeping2}")
+                // What decides: a first start with keeping costs what one without costs.
+                check(mut failures, keeping <= plain1 * 13 / 10 + 5_000, "$mib MiB, keeping first: $keeping ms against $plain1 ms without")
+                check(mut failures, keeping2 <= plain2 * 13 / 10 + 5_000, "$mib MiB, keeping second: $keeping2 ms against $plain2 ms without")
+            }
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        kill_bg(node)
+        kill_bg(srv)
+        end_lend_forge(f)
+        if !failures.is_empty() {
+            let nlog = std.sys.Fs.read_text(node_log) ?? ""
+            let msgs: Vec<str> = []
+            for l in nlog.lines() { if l.contains("node.keep") || l.contains("start.code") { msgs.push(json_field(l, "msg")) } }
+            std.sys.Stdio.eprintln("--- node.keep\n${std.text.join(msgs, "\n")}\n---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

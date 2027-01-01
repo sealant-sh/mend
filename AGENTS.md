@@ -72,7 +72,10 @@ rules describe `main` and do not apply here.
   process of the guest's as git makes it and cloned only once it came in whole (`code.blood`).
   It keeps the pack a start of a repository on its own disk made, for the next start of the same
   refs, for the projects and addresses its server's `ToNode.Kept` names alone (`kept.blood`,
-  `mend-node serve --no-keep`, `mend-node forget-kept`). `docs/blood-kept-packs.md`.
+  `mend-node serve --no-keep`, `mend-node forget-kept`), and a forge's as the forge lists it for
+  the session's person, fetched by id into a kept repository through the workspace's proxy and a
+  bridge of its own that lets through one host's `CONNECT` with its token (`forge_fetch.blood`,
+  `forge_keep.blood`, `mend-guest bridge`). `docs/blood-kept-packs.md`.
   `docs/blood-starts.md`. `words.blood`: its codes that may leave; each of
   `serve`'s tasks provides its own export layer (`serve.blood` says why).
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,

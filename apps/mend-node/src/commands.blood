@@ -11,6 +11,8 @@ pub struct Ctx {
     pub runtime: str = "docker"
     /// How often a running workspace's network is tended: `tend_ms()`.
     pub tend_ms: u64 = TEND_MS
+    /// The PATH this node was started with: where the git of its own fetches is found.
+    pub path: str = ""
 }
 
 pub struct Want {
@@ -46,6 +48,14 @@ pub struct Want {
     /// is (`KeepAt`): both '' for a person's `mend-node run`, which keeps nothing.
     pub project: str = ""
     pub keep_root: str = ""
+    /// The `mend-guest` a forge's fetch bridges through, and the PATH its git is found on.
+    pub keep_guest: str = ""
+    pub keep_path: str = ""
+    /// `MEND_NODE_TEST_BRIDGE_TOKENS`: a file, 0600, each bridge token made is written to, for a
+    /// test to search everything else for. '' in production.
+    pub keep_tokens: str = ""
+    /// `MEND_NODE_TEST_CLONE_TRACE` (`KeepAt.clone_trace`).
+    pub clone_trace: str = ""
     /// The `traceparent` of the turn the workspace is made for, '' for none: its runner and its
     /// proxy start under it, and each step of its start (`start.image` and the rest).
     pub trace: str = ""
@@ -262,7 +272,7 @@ priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, sc
     if !w.git.is_empty() && is_url(w.repo) {
         runtime.Runtime.broker(w.id, w.secrets, w.git, w.lend_version, .None) catch { e => fail broke("giving the workspace's proxy the Git login: ${show_runtime(e)}") }
     }
-    let b = bring_code(mut c, w.user, w.repo, scratch_root, KeepAt { root: w.keep_root.clone(), project: w.project.clone() })?
+    let b = bring_code(mut c, w.user, w.repo, scratch_root, KeepAt { root: w.keep_root.clone(), project: w.project.clone(), guest: w.keep_guest.clone(), path: w.keep_path.clone(), workspace: w.id.clone(), tokens: w.keep_tokens.clone(), clone_trace: w.clone_trace.clone() })?
     c.keep(keep_of(w.user, if w.worktree.is_empty() { w.id.clone() } else { w.worktree.clone() }, w.epoch)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }
     b
 }

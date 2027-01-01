@@ -65,6 +65,13 @@ A UDP echo listens too, on the port ports.json calls "udp".
                     held once git has taken it, with DIR/smart-held written: a push cut off after
                     it landed. The file may name a path the push's must start with (one
                     repository's); empty, it holds every push.
+                    DIR/smart-delay (`PREFIX SECONDS` lines) holds each fetch's answer under
+                    PREFIX that long, as a forge still making its pack; DIR/smart-hang-once holds
+                    the next listing under PREFIX, once. DIR/smart-trickle (`PREFIX SKIP`
+                    lines) answers each fetch under PREFIX after the first SKIP 64 bytes every 5 s,
+                    for as long as the file is there.
+                    A repository whose path starts with a line of DIR/made-private (say
+                    `/smart/open/pub.git/`) answers as a private one does: made private since.
 """
 
 import asyncio
@@ -516,8 +523,16 @@ async def gl_api(writer, method, target, token_in, body_in):
     await writer.drain()
 
 
+def made_private(path):
+    try:
+        with open(os.path.join(DIR, "made-private")) as f:
+            return any(line.strip() and path.startswith(line.strip()) for line in f)
+    except OSError:
+        return False
+
+
 def smart_allowed(path, auth):
-    if not path.startswith("/smart/private/"):
+    if not path.startswith("/smart/private/") and not made_private(path):
         return True
     try:
         with open(os.path.join(DIR, "smart-token")) as f:
@@ -533,6 +548,41 @@ def smart_allowed(path, auth):
     return bool(user) and password == token
 
 
+TRICKLE_SEEN = {}
+
+
+def trickled(path):
+    """Whether this fetch (a POST with `command=fetch`) of a path under a line `PREFIX SKIP` of
+    DIR/smart-trickle is one to trickle: every one after the first SKIP of that prefix."""
+    try:
+        with open(os.path.join(DIR, "smart-trickle")) as f:
+            lines = [l.split() for l in f if l.strip()]
+    except OSError:
+        return False
+    for l in lines:
+        if len(l) == 2 and path.startswith(l[0]):
+            TRICKLE_SEEN[l[0]] = TRICKLE_SEEN.get(l[0], 0) + 1
+            return TRICKLE_SEEN[l[0]] > int(l[1])
+    return False
+
+
+async def hold(path, name, once):
+    at = os.path.join(DIR, name)
+    try:
+        with open(at) as f:
+            lines = [l.split() for l in f if l.strip()]
+    except OSError:
+        return
+    for i, l in enumerate(lines):
+        if len(l) == 2 and path.startswith(l[0]):
+            if once:
+                rest = lines[:i] + lines[i + 1:]
+                with open(at, "w") as f:
+                    f.write("".join(" ".join(x) + "\n" for x in rest))
+            await asyncio.sleep(float(l[1]))
+            return
+
+
 async def smart(writer, method, target, headers, body_in):
     path, _, query = target.partition("?")
     auth = headers.get("authorization", "")
@@ -544,6 +594,14 @@ async def smart(writer, method, target, headers, body_in):
                       f"Content-Length: {len(body)}\r\n\r\n").encode() + body)
         await writer.drain()
         return
+    # A forge still making its pack says nothing meanwhile: DIR/smart-delay's lines `PREFIX SECONDS`
+    # hold the answer to each fetch (POST .../git-upload-pack) whose path starts with PREFIX.
+    # DIR/smart-hang-once's do the same to the next listing (GET .../info/refs) of PREFIX alone,
+    # and the line goes.
+    if method == "POST" and path.endswith("/git-upload-pack"):
+        await hold(path, "smart-delay", False)
+    if method == "GET" and path.endswith("/info/refs"):
+        await hold(path, "smart-hang-once", True)
     pushing = "git-receive-pack" in path or "service=git-receive-pack" in query
     if pushing and path.startswith("/smart/private/echo.git/"):
         _, _, password = base64.b64decode(auth[6:]).decode().partition(":")
@@ -590,7 +648,22 @@ async def smart(writer, method, target, headers, body_in):
         elif line:
             lines.append(line)
     extra = "".join(f"{l}\r\n" for l in lines)
-    writer.write(f"HTTP/1.1 {status}\r\n{extra}{echo}Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    head_bytes = f"HTTP/1.1 {status}\r\n{extra}{echo}Content-Length: {len(body)}\r\n\r\n".encode()
+    if method == "POST" and b"command=fetch" in body_in and trickled(path):
+        # A fetch that goes on and on: 64 bytes every 5 s while DIR/smart-trickle is there, then
+        # the rest. It never goes quiet for long, so git's own low-speed rule never ends it.
+        writer.write(head_bytes)
+        await writer.drain()
+        at = 0
+        while os.path.exists(os.path.join(DIR, "smart-trickle")) and at + 64 < len(body):
+            writer.write(body[at:at + 64])
+            await writer.drain()
+            at += 64
+            await asyncio.sleep(5)
+        writer.write(body[at:])
+        await writer.drain()
+        return
+    writer.write(head_bytes + body)
     await writer.drain()
 
 
