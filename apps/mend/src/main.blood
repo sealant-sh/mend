@@ -542,7 +542,7 @@ priv fn show_saves(s: api.Saves) -> str {
     if !s.idle_words.is_empty() { out.push("${clean_text(s.idle_words)}\n") }
     if s.state == "not_saved" { out.push("  mend stop --save <session> tries again now; mend discard <session> loses what is not saved\n") }
     for w in s.workspaces {
-        out.push("workspace ${clean_text(w.workspace)} (${w.inc}) on machine ${clean_text(w.node)}: ${clean_text(w.words)}\n")
+        out.push("workspace ${clean_text(w.workspace)} (${w.inc}) on ${clean_text(if w.machine.is_empty() { "machine ${w.node}" } else { w.machine })}: ${clean_text(w.words)}\n")
     }
     for w in s.stale {
         out.push("workspace ${clean_text(w.workspace)}: ${clean_text(w.label)}; ${w.unsaved} captures of its work no chain has\n")

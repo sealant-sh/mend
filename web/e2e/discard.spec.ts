@@ -37,7 +37,7 @@ test("discarding a kept workspace's work shows the server's words, asks for the 
   const { sid } = await session(server, ada);
   await page.route(
     (url) => url.pathname === `/sessions/${sid}/saves`,
-    (r) => json(r, 200, { state: "live", label: "saving as it goes", last_secs: 60, workspaces: [{ node: "mac-mini", workspace: "s-old-1", inc: 1, label: "kept", words: "kept: not confirmed saved", can: ["discard"] }] }),
+    (r) => json(r, 200, { state: "live", label: "saving as it goes", last_secs: 60, workspaces: [{ node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", machine: "mac-mini", workspace: "s-old-1", inc: 1, label: "kept", words: "kept: not confirmed saved", can: ["discard"] }] }),
   );
   const asked: unknown[] = [];
   // The workspace's evidence moves on once its first code is sent: that code no longer stands, and
@@ -52,8 +52,8 @@ test("discarding a kept workspace's work shows the server's words, asks for the 
         moved = true;
         return json(r, 409, { error: "changed", message: "the workspace changed since its preview" });
       }
-      if (body.confirm === "d4e5f6") return json(r, 200, { result: "discarded", node: "mac-mini", workspace: "s-old-1", label: "discarded", lost: LOST_2, code: "d4e5f6" });
-      return json(r, 200, { result: "preview", node: "mac-mini", workspace: "s-old-1", label: "kept", lost: moved ? LOST_2 : LOST_1, code: moved ? "d4e5f6" : "a1b2c3" });
+      if (body.confirm === "d4e5f6") return json(r, 200, { result: "discarded", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", machine: "mac-mini", workspace: "s-old-1", label: "discarded", lost: LOST_2, code: "d4e5f6" });
+      return json(r, 200, { result: "preview", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", machine: "mac-mini", workspace: "s-old-1", label: "kept", lost: moved ? LOST_2 : LOST_1, code: moved ? "d4e5f6" : "a1b2c3" });
     },
   );
   await signIn(page, server, ada);
@@ -85,7 +85,7 @@ test("discarding a kept workspace's work shows the server's words, asks for the 
   await page.getByRole("alertdialog").getByLabel("Type discard to lose it").fill("discard");
   await page.getByRole("alertdialog").getByRole("button", { name: "Discard the work" }).click();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
-  expect(asked).toEqual([{ workspace: "s-old-1", node: "mac-mini" }, { workspace: "s-old-1", node: "mac-mini" }, { workspace: "s-old-1", node: "mac-mini", confirm: "a1b2c3" }, { workspace: "s-old-1", node: "mac-mini" }, { workspace: "s-old-1", node: "mac-mini", confirm: "d4e5f6" }]);
+  expect(asked).toEqual([{ workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", confirm: "a1b2c3" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c" }, { workspace: "s-old-1", node: "3c1e9a7b-2f4d-4b8e-9a6c-5d7e8f9a0b1c", confirm: "d4e5f6" }]);
 });
 
 test("work left behind offers its export first in the discard dialog", async ({ page, server, ada, pg }) => {

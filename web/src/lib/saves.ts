@@ -46,7 +46,7 @@ export interface Known {
   readonly answered: boolean;
   readonly leftOn: ReadonlyArray<string | null>;
   /** The machines of kept workspaces that may hold work no save has. */
-  readonly keptOn?: ReadonlyArray<string>;
+  readonly keptOn?: ReadonlyArray<string | null>;
   /** Who chooses how to go on after a lost save: `null` when it is the person reading. */
   readonly chooser?: string | null;
 }
@@ -61,10 +61,13 @@ const machines = (on: ReadonlyArray<string | null>): string => {
  * The machines of workspaces kept because their work isn't confirmed saved (`label` `kept`, which
  * the owner may discard), apart from the work left behind, which says so itself.
  */
-export const keptBehind = (s: Saves): ReadonlyArray<string> => {
+export const keptBehind = (s: Saves): ReadonlyArray<string | null> => {
   const left = new Set((s.stale ?? []).map((w) => w.workspace));
-  return (s.workspaces ?? []).filter((w) => w.label === "kept" && (w.can ?? []).includes("discard") && !left.has(w.workspace)).map((w) => w.node);
+  return (s.workspaces ?? []).filter((w) => w.label === "kept" && (w.can ?? []).includes("discard") && !left.has(w.workspace)).map(nameOf);
 };
+
+/** A workspace's machine by its name; `null` when it has none, never its id. */
+const nameOf = (w: { readonly machine?: string }): string | null => ((w.machine ?? "") === "" ? null : (w.machine ?? null));
 
 /** The work left behind no export has taken: exported work is safe on its branch. */
 export const leftBehind = (s: Saves): ReadonlyArray<string | null> => (s.stale ?? []).filter((w) => w.export !== "exported").map((w) => machineOf(s, w.workspace));
@@ -143,8 +146,17 @@ export const idleWords = (at: string): string => {
   return `If nothing more is asked of it, it stops on its own at ${when}. Nothing is lost: its work is saved first, and the next prompt goes on from where it stopped. A process started in it, a dev server too, stops with it.`;
 };
 
-/** The machine a workspace was on, from the session's workspaces; `null` when none says. */
-export const machineOf = (s: Saves, workspace: string): string | null => (s.workspaces ?? []).find((w) => w.workspace === workspace)?.node ?? null;
+/**
+ * The machine a stale workspace was on, by its name: its record's own, else the session's
+ * workspace of that name (one name on every machine, so the stale record's comes first). `null`
+ * when none has a name: a machine's id is no word for a person.
+ */
+export const machineOf = (s: Saves, workspace: string): string | null => {
+  const stale = (s.stale ?? []).find((w) => w.workspace === workspace);
+  if (stale !== undefined && (stale.machine ?? "") !== "") return stale.machine ?? null;
+  const w = (s.workspaces ?? []).find((x) => x.workspace === workspace);
+  return w === undefined ? null : nameOf(w);
+};
 
 /** How a machine is named in a sentence: by its name, or, with none known, as "that machine". */
 export const machineWords = (machine: string | null): { readonly title: string; readonly there: string } =>

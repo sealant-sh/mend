@@ -596,7 +596,7 @@ priv fn delete_words(f: DeleteFacts, size: SessionSize, ws: [WsRow]) -> str need
     for w in ws {
         if w.removal == "removed" { continue }
         let l = lost_words_of(w)?
-        parts.push("its workspace ${w.name} on machine ${w.node_id}, and in it ${l}")
+        parts.push("its workspace ${w.name} on ${if w.machine.is_empty() { "a machine with no name" } else { w.machine }}, and in it ${l}")
     }
     "${std.text.join(parts, "; ")} Branches already landed or exported to the project's repository are yours and stay."
 }

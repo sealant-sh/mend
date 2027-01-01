@@ -124,9 +124,9 @@ export function SavesView({ session, projectId, mine, owner, refresh, onTell }: 
             {kept.map((w) => (
               <li key={`${w.node}/${w.workspace}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2">
                 <span className="text-row text-foreground">
-                  On {w.node}: <span className="text-foreground-2">{sentence(w.words)}</span>
+                  On {(w.machine ?? "") === "" ? "another machine" : w.machine}: <span className="text-foreground-2">{sentence(w.words)}</span>
                 </span>
-                <DiscardControl session={session} node={w.node} workspace={w.workspace} machine={w.node} exportable={false} exportedTo={null} onExport={() => undefined} onDone={reread} />
+                <DiscardControl session={session} node={w.node} workspace={w.workspace} machine={(w.machine ?? "") === "" ? "that machine" : (w.machine ?? "")} exportable={false} exportedTo={null} onExport={() => undefined} onDone={reread} />
               </li>
             ))}
           </ul>
@@ -209,7 +209,7 @@ function LeftItem({ session, projectId, work: w, machine, discardable, repositor
             <Button variant="outline" size="sm" className="max-lg:h-11" disabled={pending} onClick={() => void ask()}>
               {pending ? "Asking…" : "Export as a branch"}
             </Button>
-            {discardable ? <DiscardControl session={session} node={machine ?? ""} workspace={w.workspace} machine={named.there} exportable exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => void ask()} onDone={onAsked} /> : null}
+            {discardable ? <DiscardControl session={session} node={w.node ?? ""} workspace={w.workspace} machine={named.there} exportable exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => void ask()} onDone={onAsked} /> : null}
           </div>
         </div>
       ) : mine && discardable && exporting(w) ? (
@@ -217,7 +217,7 @@ function LeftItem({ session, projectId, work: w, machine, discardable, repositor
         <p className="text-meta text-foreground-2">An export is on its way. Discard once it's done.</p>
       ) : mine && discardable ? (
         <div>
-          <DiscardControl session={session} node={machine ?? ""} workspace={w.workspace} machine={named.there} exportable={false} exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => undefined} onDone={onAsked} />
+          <DiscardControl session={session} node={w.node ?? ""} workspace={w.workspace} machine={named.there} exportable={false} exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => undefined} onDone={onAsked} />
         </div>
       ) : null}
       <p role="status" className="text-meta text-foreground-2">
