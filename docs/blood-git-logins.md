@@ -54,8 +54,254 @@ login), `packages/domain/src/workbench/access-policy.ts` and the project secrets
 7. **A project's environment and secrets.**
 8. **Tools for agents.** `checkpoints` and `diff` are free. `land` and `pull_request` ask the
    person first, through the request they already answer, unless the project turns the asking off.
+   The design is below; it is built in three PRs, 8a to 8c. Migration 29, node protocol 22.
 
 Each later PR brings its own migration.
+
+## 8: tools for agents
+
+The agent in a workspace can read and write its repository with git, but it cannot push: the
+proxy refuses every push, and the workspace holds no Git login. What it can't do, and a person
+can with `mend land` and `mend land --pr`, is put its work where others see it. These tools let
+the agent ask for that, in one call, with the person deciding. The settled rules come first:
+- an MCP server in the workspace;
+- finding a tool needs no right;
+- calling one asks `pkg/access` again, with a token bound to the organization, the session and
+  the tools it may call, which stays on the node;
+- `checkpoints` and `diff` are free;
+- `land` and `pull_request` ask the person first, unless the project turns the asking off.
+
+### What a person sees
+
+**The agent wants to open a pull request.** The turn waits, as it does when an agent asks
+before running a command, and the ask is the request the person already answers
+(`turn.request`).
+- **In the console**, the session's `RequestCard` reads:
+
+  > **The agent wants to open a pull request** on github.com/acme/app, from `mend/fix-login`
+  > into `main`, under your Git login `ada-gh`.
+  > **Title:** Fix the login redirect loop
+  > **Description:** (shown whole, as the forge will show it)
+  > **It changes 3 files:** src/login.ts, src/session.ts, test/login.test.ts. (Each file that
+  > runs on the forge, such as `.github/workflows/*` or `.gitlab-ci.yml`, is named on a line of
+  > its own: "This change edits a file the forge runs: .github/workflows/ci.yml.")
+  >
+  > [Open it] [Don't]
+
+- **In `mend`**, `mend sessions` shows the session "waiting on you". `mend answer <session>`
+  prints the same words, whole, and takes `--accept` or `--decline`. `--accept-session` is
+  refused for these asks: each publish is asked on its own.
+- **Landing alone** (`land`) reads the same, without the title and description: "The agent wants
+  to push `mend/fix-login` to github.com/acme/app, under your Git login `ada-gh`."
+
+**What the agent is told**, as the tool's result:
+- **Accepted:** what was made. `{"branch": "mend/fix-login", "commit": "…"}` for `land`, and
+  `{"url": "https://github.com/acme/app/pull/12", "number": 12, "state": "open"}` for
+  `pull_request`.
+- **Declined:** "The person declined: nothing was pushed or opened." An error result, so the agent
+  doesn't read it as done.
+- **No answer**, by the time the request's deadline comes (24 hours, as for any request): "Nobody
+  answered in time: nothing was published."
+- **The turn ended or was stopped first:** the call is cancelled and the request closed ("the
+  turn ended before anyone answered"). Nothing is published after a turn is over.
+
+**The setting that turns asking off.** Publishing uses the session owner's own Git login, under
+their name, and the code goes to the organization's repository. So it takes two people's yes:
+- **An owner allows it for the project**, signed in, never by key, as the network policy is set:
+  `mend project tools <project> --publish-without-asking` and the project page's "Tools for
+  agents". The console says, before the switch:
+
+  > Agents in this project may push a branch and open a pull request without asking, for each
+  > person who lets them. Nobody reads what is sent first: the code, the branch name, the title
+  > and the description are the agent's, and they are public wherever the repository is. A prompt
+  > the agent reads, in a web page or an issue, can ask it to publish.
+
+- **Each person turns it on for their own sessions in that project**: `mend project tools
+  <project> --mine-without-asking`, or the same switch on the page, with the same words, and
+  "under your Git login" added. Until they do, their sessions ask them. An owner turning the
+  project's switch off turns it off for everyone at once.
+
+Both are audited, and each publish made without asking is audited with "not asked". A change to
+a file the forge runs (a workflow, CI config) is asked for even with asking off.
+
+### Which tools, and why each
+
+- **`checkpoints`**: the session's checkpoints, each with its turn, commit and what it holds.
+  The workspace's git has the agent's commits, if it made any. The checkpoints are what Mend saved
+  at each turn's end, committed or not, and what `land` would push. The agent needs their numbers
+  to name one.
+- **`diff`** (a checkpoint, or the turn): the change as the server will land it, against the
+  commit the session started from. `git diff` in the workspace shows the working tree against
+  whatever the agent last committed or rebased onto, and that can differ from what lands.
+- **`land`** (a checkpoint, and a name for `mend/<name>`): pushes the change to the project's
+  repository with the person's Git login. The agent can't do this itself: it has no login, and the
+  proxy refuses its pushes.
+- **`pull_request`** (a landing, a title, a description, a base): opens a pull request, or a
+  merge request on GitLab, from a landing, through the forge's API with the person's login. It's
+  the same path as `mend land --pr`: one is found before one is made, so a second call for the
+  same landing answers with the same pull request and its state. That is also how the agent reads
+  one it opened.
+
+Left out:
+- **Merging.** It stays a person's explicit act on their own login (ADR 0007).
+- **Reading the session's own history.** The agent holds its own conversation, and a resumed
+  agent gets it back. Nothing the events add would help it act.
+- **Reading another session's.** In a shared project that is another person's work, and
+  everything a tool hands the agent can go out in a title or a description. If a need shows, the
+  tool would be "this person's earlier sessions in this project, their prompts and outcomes", and
+  never by default.
+- **Variables and secrets, the network policy and logins.** These are a person's decisions about
+  the workspace the agent runs in; the agent doesn't make them.
+
+### What a hostile prompt can do
+
+The agent reads web pages, issues and files that may tell it to publish. For each tool, with the
+asking on and with it off:
+- **`checkpoints` and `diff`**, either way: nothing leaves. They read what the workspace already
+  holds, into the agent's context. The agent could already send the workspace's contents wherever
+  the network policy lets it.
+- **`land`**
+  - **With the asking on:** nothing leaves unless the person reads the ask and says yes. Each file
+    the forge runs is named in it. A push to a branch can start the repository's CI with the
+    repository's secrets: a workflow that sends them away, pushed to any branch, runs.
+  - **With the asking off:** the change goes to the project's repository as `mend/<name>`, under
+    the person's Git login, at once. The code and the branch name are the agent's. On a public
+    repository, everyone reads them. The forge shows the person as its author. A change to a file
+    the forge runs is still asked for.
+- **`pull_request`**
+  - **With the asking on:** the person reads the title, the description, the branch and the files
+    in full before they say yes.
+  - **With the asking off:** a pull request opens in the person's name. Its title and description
+    are text the agent wrote, and the public reads them: a link, a claim, or a Direct secret the
+    agent read from its environment.
+- **Whatever the asking is**, the server refuses each of these in words, for one that holds a
+  value of the project's secrets (Direct or Brokered), or a login the server keeps for anyone:
+  - a branch name, a title or a description;
+  - a landed change.
+
+  The server holds those values, so it can look, as PR 7's token search does. Only the project's
+  own repository is pushed to, and a pull request's base is in that repository; the agent names
+  neither host nor fork.
+
+### How each agent is given them
+
+Read from the pinned programs themselves (Codex 0.180.0, Claude Code 2.1.358, in the base image),
+by running them with no network:
+- **Codex** reads its MCP servers from `$CODEX_HOME/config.toml` as `[mcp_servers.<name>]`, with
+  `command`, `args`, `env`, `tool_timeout_sec`, `enabled_tools`, `disabled_tools` and
+  `default_tools_approval_mode` (one of `auto`, `prompt`, `writes`, `approve`, from the
+  app-server's own JSON schema).
+  - **The config:** the node already writes that file in the agent's home (`agent_settings`, with
+    `approval_policy` and `sandbox_mode`). The person's own `~/.codex/config.toml` never reaches a
+    workspace. So our server goes in that file as `[mcp_servers.mend]`:
+    - `command = "/.mend-guest"` in Docker, or `/init` in a microVM, with `args = ["tools"]`;
+    - `default_tools_approval_mode = "approve"` (Mend asks, not Codex);
+    - a `tool_timeout_sec` as long as a request may wait.
+  - **The repository's own:** a repository's `.codex/config.toml` is read only for a project
+    marked trusted in `$CODEX_HOME/config.toml`. Tried: it is listed only once
+    `[projects."<path>"] trust_level = "trusted"` is there. The node marks none, so a repository's
+    MCP servers never load, today or with ours.
+  - **To be checked:** Codex's approvals can be routed to an automatic reviewer
+    (`ApprovalsReviewer`, "Eligible OpenAI sessions default to `auto_review`"). That is why the
+    ask is Mend's own, on the server, never Codex's.
+- **Claude Code** takes `--mcp-config <json>` on the command line, and `--strict-mcp-config`:
+  "Only use built-in MCP servers and those from --mcp-config, ignoring all other MCP
+  configurations".
+  - **The repository's own, today:** Mend runs Claude with `--print`, and in print mode a
+    repository's `.mcp.json` server **is started without approval**. Tried: a `.mcp.json` server
+    that touches a file ran under `claude -p`. `claude mcp list` calls the same server "Pending
+    approval", but print mode doesn't wait for one. With `--mcp-config` and `--strict-mcp-config`,
+    only ours started. So the node passes both, and a repository's `.mcp.json` stops being loaded
+    under Claude, as it already isn't under Codex. That is a change of today's behaviour, and the
+    first PR says so.
+  - **What we pass:** `{"mcpServers": {"mend": {"command": "/.mend-guest", "args": ["tools"]}}}`,
+    its timeout as long as a request may wait, and `mcp__mend` allowed by name, so Claude doesn't
+    ask itself.
+  - **To be checked:** the pinned binary has a per-server tool-call timeout that overrides
+    `MCP_TOOL_TIMEOUT`, "Hard wall-clock limit per call; progress notifications do not extend it".
+    Its strings name `toolTimeoutSec`, though the help text says milliseconds. The first PR's test
+    proves the key and the unit with a slow tool, before anything relies on it.
+- **Ours and theirs apart:**
+  - ours is named `mend` and is the only one either agent loads;
+  - it is started by the agent as a command of the guest's binary, never from the repository;
+  - a repository can't name a server `mend` that either agent reads.
+
+### How it's built
+
+- **The server in the workspace** is `mend-guest tools`: a stdio MCP server the agent starts as
+  its child, so it runs as the `agent` user. It holds no token and no login. It lists the tools
+  without asking anyone. For a call, it sends the guest daemon `{tool, arguments, op}` over a
+  second Unix socket, `tools.sock`, beside the control socket in the guest's state directory
+  (`/var/lib/mend-guest` in Docker). That socket takes the agent's uid, as the control socket
+  does not, and only tool calls.
+  - `op` is an operation id it makes once for each call.
+  - The guest passes the call to the node over the control channel: guestproto 7, `ToolCall`, and
+    its answer `ToolResult`.
+- **The node** holds the session's tools token: `ToNode.Tools {session, token, tools}`, node
+  protocol 22, sent with `Run`, in memory only, as the env is. It posts the call to the server
+  with the token and the call's `op` as `Mend-Operation`: `POST /node/tools`, on the node's own
+  TLS and token. The token never reaches the guest.
+- **The server** checks the token:
+  - it is for this organization, this session, and a tool it lists;
+  - it isn't revoked. It is revoked when the session ends or its owner leaves the organization.
+  - Then `access.decide` again, on a new action `UseTool`, for the session's owner, with the
+    rights they hold now. A person who may not land may not have their agent land.
+  - The free tools answer at once. `land` and `pull_request` open an `agent_requests` row, of kind
+    `publish`, unless both switches are on. Then they act on the answer, through the same store
+    steps as `POST /sessions/{id}/land` and `pull-requests`.
+- **Audited:**
+  - each publish, with its tool, session, branch or URL, and who said yes or "not asked";
+  - each change of the project's switch and each person's.
+
+  The session's events say each call and its outcome, never its arguments' text beyond what the
+  ask showed.
+- **Cut off, or tried again:**
+  - **The call's `op` is kept with it.** If the channel to the node or the server drops, the guest
+    and the node send the same `op` again, and `claim_op` answers a repeat with the first result.
+    So a cut never makes two.
+  - **An agent that calls again** gets the same landing (one live landing per session) and the
+    same pull request (`ask_pull` answers `There`).
+  - **While the call waits on the person**, a repeat waits on the same request, never a second
+    one.
+  - **If the turn ends**, the request is closed, the call cancelled, and nothing is published.
+- **Numbers:** node protocol 22, or the next free when it lands; guestproto 7. Migration 29:
+  - `session_tool_tokens` (hashed, revocable);
+  - `project_tool_settings` (the owner's switch, at a revision);
+  - `person_tool_settings` (each person's).
+
+### Tests owed, and the order of PRs
+
+1. **8a: the channel and the free tools.**
+   - `mend-guest tools` speaking MCP over stdio: framing fuzzed, bounds on each message.
+   - The tools socket, taking the agent's uid and only tool calls.
+   - guestproto 7, node protocol 22, the token and migration 29's tokens table, `UseTool` in the
+     access table.
+   - `checkpoints` and `diff`.
+   - The agents configured: Codex's config and Claude's `--mcp-config --strict-mcp-config`.
+   - Tests:
+     - the access walk for the token (another session's, a revoked one, a tool not listed);
+     - an e2e where a script as `agent` calls both tools through the socket;
+     - the real Claude, on the fake API, loads `mend` and not a repository's `.mcp.json` (the
+       marker file stays unmade);
+     - Codex's config lists `mend` and not the repository's;
+     - Claude's per-server timeout proven by a slow tool;
+     - no token in the workspace, by the search the Brokered e2e does.
+2. **8b: `land` and `pull_request`, asked.**
+   - The `publish` request, its words in the console, `mend answer` and the API document.
+   - The tool's results for each answer.
+   - Tests:
+     - accept, decline, no answer (with the wait shortened) and the turn ending;
+     - a cut channel mid-call makes one pull request, never two;
+     - a title, description, branch or change holding a project secret's value is refused;
+     - a workflow file named in the ask;
+     - every outcome audited.
+3. **8c: publishing without asking.**
+   - The owner's switch and each person's, with their words, the CLI rows and the console.
+   - Tests:
+     - it takes both;
+     - a workflow change still asks;
+     - "not asked" audited;
+     - the owner's switch off stops it for everyone at once.
 
 ## GitLab: merge requests from a landing, and merging them
 
