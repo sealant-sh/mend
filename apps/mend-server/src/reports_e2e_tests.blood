@@ -35,6 +35,18 @@ while os.path.exists("/proc/" + owner):
     c.close()
 "#
 
+/// The last 25 lines of a server's log that bear on its reports: what it said of the switch, the
+/// export, and the errors made.
+priv fn re_said_of(log: str) -> str {
+    let kept: Vec<str> = []
+    for l in log.lines() {
+        let low = l.lower()
+        if low.contains("report") || low.contains("telemetry") || low.contains("\"level\":\"error\"") || low.contains("level=error") { kept.push(l.clone()) }
+    }
+    let from = if kept.len() > 25 { kept.len() - 25 } else { 0 }
+    std.text.join(kept.slice(from, kept.len()), "\n")
+}
+
 /// Starts the recorder in `dir`: its pid and port, the port 0 when it did not start.
 priv fn re_recorder(dir: str) -> (u64, u64) needs { std.sys.Process, std.sys.Fs } {
     let _ = try std.sys.Fs.make_dir_all(dir)
@@ -283,7 +295,11 @@ test "error reports are off until the operator says yes, go at once to the one d
         if own_pid.len() > 0 { let _ = testkill.kill(std.num.parse_u64(own_pid) ?? 0, it, 9) }
         if makers_pid > 0 { let _ = testkill.kill(makers_pid, it, 9) }
         if !failures.is_empty() {
-            std.sys.Stdio.eprintln("the server said of its reports:\n${tr_sh("printf '%s' ${quote(said)} | grep -i 'report\\|sentry\\|telemetry\\|warn\\|error' | tail -40")}")
+            let run: u64 = 0
+            for l in logs {
+                run += 1
+                std.sys.Stdio.eprintln("run $run of the server said of its reports:\n${re_said_of(l)}")
+            }
         }
         provide { tls.Disabled } { pool.close() }
         dropped_or_said(try store.drop_scratch(base, db))

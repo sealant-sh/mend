@@ -353,6 +353,7 @@ pub fn main() -> u8 {
                 defer {
                     q.shutdown()
                     let _ = std.tasks.Task.join(move worker)
+                    say_export_end(q)
                 }
                 command(o, q)
             }
@@ -407,4 +408,14 @@ pub fn web_origins(origin: str, addr: u32, port: u16) -> Vec<str> {
     let out: Vec<str> = ["http://$host:$port"]
     if addr == http.LOOPBACK { out.push("http://localhost:$port") }
     out
+}
+
+/// What the export did of error reports, once it has ended: said on standard error alone, as its
+/// queue is shut, so an operator and a test can tell a report sent from one that failed, was
+/// withheld while reports were off, or was folded into a repeat.
+priv fn say_export_end(q: telemetry.export.Queue) needs { std.Log } {
+    let k = q.counts()
+    if k.queued_errors == 0 && k.withheld_errors == 0 { return }
+    let last = q.last_error()
+    std.Log.log(.Info, "server", "the telemetry export's error reports at the end: ${k.queued_errors} queued, ${k.sent_errors} sent, ${k.failed_errors} failed, ${k.withheld_errors} withheld, ${k.repeated_errors} folded into repeats, ${k.dropped_errors} dropped${if last.is_empty() { "" } else { "; the last failure: $last" }}", [.Uint(telemetry.COUNT, k.sent_errors)])
 }
