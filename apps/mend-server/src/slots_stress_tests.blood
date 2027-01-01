@@ -22,6 +22,29 @@ priv fn stress_done(port: u16, key: str, sid: str, t: str, label: str, ms: u64) 
     (outcome == "completed" && text == reply_to(label, 10), outcome)
 }
 
+/// Lets the hold in session `sid`'s workspace go: "" once the file is gone, or what the exec said.
+priv fn stress_let_go_once(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    match try in_workspace(r, sid, "agent", "rm -f /workspace/repo/codex-hold && test ! -e /workspace/repo/codex-hold && echo let-go") {
+        .Ok(o) => if o.status == (std.sys.Exit.Code { code: 0 }) && o.stdout.trim() == "let-go" { "" } else { "status ${std.text.show(o.status)}, out '${o.stdout.trim()}', err '${o.stderr.trim()}'" },
+        .Err(e) => "the exec did not run: ${std.text.show(e)}",
+    }
+}
+
+/// Lets the hold go, trying again every 2 s for 30 s: whether it went, and each try that failed,
+/// with how long after the first it was, for the measurement's count.
+priv fn stress_let_go(r: Rig, sid: str) -> (bool, Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let t0 = now_ns()
+    let said: Vec<str> = []
+    loop {
+        let why = stress_let_go_once(r, sid)
+        if why.is_empty() { return (true, said) }
+        let at = (now_ns() - t0) / 1_000_000
+        said.push("after $at ms: $why")
+        if at >= 30_000 { return (false, said) }
+        sleep_ms(2_000) // wait: a failed release is tried again, and each try is counted
+    }
+}
+
 /// Rounds of the slots part from variation `offset` on, on a rig of its own, until one fails or
 /// the time is up. Returns whether every round passed.
 priv fn stress_rounds(kit: Kit, offset: u64) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { store.ControlError, std.sys.IoError, std.sys.Nonzero } {
@@ -37,6 +60,7 @@ priv fn stress_rounds(kit: Kit, offset: u64) -> bool needs { linux.Sys, std.sys.
     let watched: Vec<(str, str)> = []
     let rounds: u64 = 0
     let said_round = ""
+    let exec_failed: Vec<str> = []
     let ran = try {
         let dirs: Vec<str> = []
         for i in 0u64..3 {
@@ -61,7 +85,7 @@ priv fn stress_rounds(kit: Kit, offset: u64) -> bool needs { linux.Sys, std.sys.
             let as_queued = (k / (2 * STRESS_KINDS)) % 2 == 0
             said_round = "round $k: silence $silence s, ${if a_first { "a" } else { "b" }} let go first, ${if as_queued { "as the third is queued" } else { "once the third waits" }}"
             // Each later round puts the holds back in the workspaces.
-            if k > 0 {
+            if rounds > 0 {
                 for sid in [a.clone(), b.clone()] {
                     let held = match try in_workspace(r, sid, "agent", "touch /workspace/repo/codex-hold && echo held") { .Ok(o) => o.stdout.trim(), .Err(e) => std.text.show(e) }
                     check(mut failures, held == "held", "$said_round: the hold goes back in $sid: $held")
@@ -83,12 +107,16 @@ priv fn stress_rounds(kit: Kit, offset: u64) -> bool needs { linux.Sys, std.sys.
                 check(mut failures, pc == "sending", "$said_round: the third waits while both slots are busy: $pc")
             }
             let (first, t_first, l_first, second, t_second, l_second) = if a_first { (a.clone(), ta.clone(), "hold a $k", b.clone(), tb.clone(), "hold b $k") } else { (b.clone(), tb.clone(), "hold b $k", a.clone(), ta.clone(), "hold a $k") }
-            check(mut failures, let_go(r, first), "$said_round: the first is let go in its own workspace")
+            let (went1, tries1) = stress_let_go(r, first)
+            for t in tries1 { exec_failed.push("$said_round, the first: $t") }
+            check(mut failures, went1, "$said_round: the first is let go in its own workspace within 30 s")
             let (c_ok, c_out) = stress_done(port, r.key, c, tc, "third $k", 120_000)?
             check(mut failures, c_ok, "$said_round: the third ran once a slot was free: $c_out")
             let (f_ok, f_out) = stress_done(port, r.key, first, t_first, l_first, 120_000)?
             check(mut failures, f_ok, "$said_round: the first let go completed: $f_out")
-            check(mut failures, let_go(r, second), "$said_round: the second is let go in its own workspace")
+            let (went2, tries2) = stress_let_go(r, second)
+            for t in tries2 { exec_failed.push("$said_round, the second: $t") }
+            check(mut failures, went2, "$said_round: the second is let go in its own workspace within 30 s")
             let (s_ok, s_out) = stress_done(port, r.key, second, t_second, l_second, 120_000)?
             check(mut failures, s_ok, "$said_round: the second let go completed: $s_out")
             if failures.is_empty() { rounds += 1 }
@@ -97,7 +125,8 @@ priv fn stress_rounds(kit: Kit, offset: u64) -> bool needs { linux.Sys, std.sys.
     if node is .Ok(n) { kill_bg(n) }
     kill_bg(srv)
     check(mut failures, node.is_ok() && ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
-    std.sys.Stdio.eprintln("slots-stress: from variation $offset, $rounds rounds passed${if failures.is_empty() { "" } else { "; then $said_round failed" }}")
+    std.sys.Stdio.eprintln("slots-stress: from variation $offset, $rounds rounds passed${if failures.is_empty() { "" } else { "; then $said_round failed" }}; ${exec_failed.len()} releases failed and were tried again")
+    for x in exec_failed { std.sys.Stdio.eprintln("slots-stress: a release failed: $x") }
     if !failures.is_empty() {
         for (label, sid) in watched {
             let agent = match try in_workspace(r, sid, "agent", "cat /tmp/fake-codex.hold 2>&1; tail -n 20 /tmp/fake-codex.in 2>&1") { .Ok(o) => o.stdout, .Err(e) => std.text.show(e) }
