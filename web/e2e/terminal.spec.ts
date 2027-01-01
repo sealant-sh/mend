@@ -610,12 +610,22 @@ test("after a minute of tries the console gives up in words, and Try again tries
   await openOne(page, server, sid);
   await dropLine(line.sockets[0], line.ups[0]);
   await expect.poll(() => asked.length).toBe(1);
-  // A made-up clock: each wait run through, then the try it sets off awaited.
+  // A made-up clock: each wait run through, a second at a time, then the try it sets off awaited.
   const gaveUp = page.getByText("Couldn't reconnect. The shell keeps running for 10 minutes.", { exact: true });
   for (let i = 0; i < 20 && (await gaveUp.count()) === 0; i++) {
     const before = asked.length;
-    await page.clock.runFor(16_000);
-    await expect.poll(async () => asked.length > before || (await gaveUp.count()) > 0).toBe(true);
+    // A second of the page's clock at a time until its next try: the page sets its wait only once
+    // the refusal reached it, and a jump made before that would run past a wait not yet set.
+    await expect
+      .poll(
+        async () => {
+          if (asked.length > before || (await gaveUp.count()) > 0) return true;
+          await page.clock.runFor(1_000);
+          return false;
+        },
+        { intervals: [50], timeout: 60_000 },
+      )
+      .toBe(true);
   }
   await expect(gaveUp).toBeVisible();
   const tries = asked.length;
@@ -647,9 +657,14 @@ test("a hidden page tries nothing while hidden, and tries at once when shown", a
   await expect(shownFrame(page).locator(".xterm-rows")).toContainText("shown again");
 });
 
+/** How long each socket after the first stays up before the test's server closes it. */
+const DROP_MS = 50;
+
 /**
  * The sockets after the first, as a server behind a failing line answers: taken, then closed with
- * 1011 a moment after each opens. The first is the real server's.
+ * 1011 `DROP_MS` after each opens. The first is the real server's. `dropped` says whether the page
+ * has seen every socket it opened close: until then a line is up, and the page's clock must not be
+ * moved, or the seconds a line must stand pass while it does.
  */
 const takenThenClosed = async (page: Page, server: Server) => {
   const sockets: WebSocketRoute[] = [];
@@ -660,9 +675,22 @@ const takenThenClosed = async (page: Page, server: Server) => {
       ups.push(ws.connectToServer());
       return;
     }
-    setTimeout(() => void ws.close({ code: 1011, reason: "" }), 50);
+    setTimeout(() => void ws.close({ code: 1011, reason: "" }), DROP_MS);
   });
-  return { sockets, ups };
+  await page.addInitScript(() => {
+    const Base = window.WebSocket;
+    window.WebSocket = class extends Base {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        this.addEventListener("close", () => {
+          const w = window as unknown as { socketsClosed?: number };
+          w.socketsClosed = (w.socketsClosed ?? 0) + 1;
+        });
+      }
+    };
+  });
+  const dropped = async () => (await page.evaluate(() => (window as unknown as { socketsClosed?: number }).socketsClosed ?? 0)) === sockets.length;
+  return { sockets, ups, dropped };
 };
 
 test("a line that opens and drops at once is tried after each wait, never faster, and given up after the minute", async ({ page, server, ada }) => {
@@ -672,6 +700,9 @@ test("a line that opens and drops at once is tried after each wait, never faster
   const asked = await attaches(page, server, sid, () => "ticket");
   await signIn(page, server, ada);
   await openOne(page, server, sid);
+  // From here the page's clock moves only when the test moves it: installed, it would also run on
+  // with real time, and a slow runner's seconds would count toward the page's waits.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
   await dropLine(line.sockets[0], line.ups[0]);
   // The first drop is tried at once; it opens, and drops again at once.
   await expect.poll(() => line.sockets.length).toBe(2);
@@ -680,7 +711,8 @@ test("a line that opens and drops at once is tried after each wait, never faster
   for (const wait of [1_000, 2_000, 4_000, 8_000, 15_000]) {
     const before = asked.length;
     const sockets = line.sockets.length;
-    await expect.poll(() => line.sockets.length === sockets && page.getByText("Connection lost. Reconnecting…", { exact: true }).isVisible()).toBe(true);
+    // The try's socket opened and dropped, as the page saw it: its clock moves only then.
+    await expect.poll(line.dropped).toBe(true);
     await page.clock.runFor(wait - 200);
     expect(asked, `nothing asked before ${wait} ms`).toHaveLength(before);
     await page.clock.runFor(400);
@@ -691,8 +723,12 @@ test("a line that opens and drops at once is tried after each wait, never faster
   const gaveUp = page.getByText("Couldn't reconnect. The shell keeps running for 10 minutes.", { exact: true });
   for (let i = 0; i < 10 && (await gaveUp.count()) === 0; i++) {
     const before = asked.length;
+    const sockets = line.sockets.length;
+    await expect.poll(line.dropped).toBe(true);
     await page.clock.runFor(16_000);
     await expect.poll(async () => asked.length > before || (await gaveUp.count()) > 0).toBe(true);
+    // A try opens a socket, which drops: the next wait is run only once it has.
+    if (asked.length > before) await expect.poll(() => line.sockets.length).toBe(sockets + 1);
   }
   await expect(gaveUp).toBeVisible();
   expect(asked.length).toBeLessThan(12);
