@@ -826,7 +826,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // workspace's own, and `prepare` is given the node's.
         if s.node_user.is_empty() { s.node_user = s.cfg.user.clone() }
         s.cfg.user = s.node_user.clone()
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true }
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true, code_later: !has_work(s) }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
         start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
         match move opened {

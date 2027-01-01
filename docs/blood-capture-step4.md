@@ -184,7 +184,10 @@ are damaged in the store, or that the store answered 503. No agent starts on hal
 next prompt tries again, from what the guest has; once the store is whole it goes on. Nothing
 else does: with its turn answered, the node has nothing to do for the session, and it opens a
 workspace with no turn to run only when it holds it (a record with a base, or the lease's file),
-to put a changed login in place. A workspace not held here, as a restore that failed leaves it,
+to put a changed login in place. Opened so, it brings no code in: one whose code never came in
+whole (a start that failed, its lease taken) gets the login alone, and the next turn that runs
+brings the code in, as its start would have; until then it is told nothing of what to save. A
+workspace not held here, as a restore that failed leaves it,
 gets the changed login in its proxy alone. Until then a login the server sent again (the proxy
 given the owner's login at once, and so "holding" one older than the server's) opened it: it was
 restored again, and took the worktree for a turn nobody sent, a moment after the person read that

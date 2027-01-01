@@ -145,3 +145,17 @@ test "the names git index-pack and sha1sum give are read only when they are name
     assert sum_of("$A  -\n") == A
     assert sum_of("sha1sum: x: No such file\n") == "" && sum_of("") == ""
 }
+
+test "a workspace opened with no turn to run brings no code in; a turn's start brings it into one with none, and none into one that holds it" {
+    let w = Want { id: "ws-1", image: "mend-base:dev", repo: "/src/repo", user: "mend" }
+    assert brings_code(w, "")
+    assert !brings_code(w, "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+    let idle = w.clone()
+    idle.code_later = true
+    assert !brings_code(idle, "")
+    assert !brings_code(idle, "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+    // Restored from the server's saves: the restore brings what it holds, never a clone.
+    let restored = w.clone()
+    restored.no_code = true
+    assert !brings_code(restored, "")
+}
