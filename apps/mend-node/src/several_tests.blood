@@ -26,3 +26,14 @@ test "what the links script found the person's is read back path by path, any by
     assert taken_of(std.bytes.of_str(out).view_of()) == ["/workspace/repo/.claude/skills/api-check", "/workspace/repo/.agents/skills/a b"]
     assert taken_of(std.bytes.of_str("").view_of()).is_empty()
 }
+
+test "the scripts the node runs in the guest hold no NUL byte: an argument of a process cannot, and one would cut the script short" {
+    for s in [NOTE_LOOK, NOTE_WRITE, LINKS_LOOK, LINKS_MAKE] {
+        let b = std.bytes.of_str(s)
+        let nul = false
+        for i in 0u64..b.len() { if b.byte(i) == 0 { nul = true } }
+        assert !nul && !s.is_empty()
+    }
+    // Their NULs are printf's `\0`, written out.
+    assert LINKS_MAKE.contains("taken\\0%s\\0") && LINKS_LOOK.contains("commands\\0%s\\0\\0%s\\0")
+}
