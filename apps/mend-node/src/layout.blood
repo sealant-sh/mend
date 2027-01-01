@@ -120,9 +120,9 @@ pub fn link_plan(root: str, repos: Vec<str>, found: Vec<Found>) -> (Vec<Link>, V
     let ok: Vec<bool> = []
     for f in found {
         let what = match f.kind {
-            .Commands => "its slash commands (.claude/commands)",
-            .ClaudeSkill => "its skill ${shown_name(f.name)} (.claude/skills)",
-            .AgentsSkill => "its skill ${shown_name(f.name)} (.agents/skills)",
+            .Commands => "slash commands (.claude/commands)",
+            .ClaudeSkill => "skill ${shown_name(f.name)} (.claude/skills)",
+            .AgentsSkill => "skill ${shown_name(f.name)} (.agents/skills)",
         }
         if !known.contains(f.repo) || !linkable_name(f.repo) {
             at_of.push("")
@@ -164,7 +164,7 @@ pub fn link_plan(root: str, repos: Vec<str>, found: Vec<Found>) -> (Vec<Link>, V
         let f = found[i].clone()
         if (count.lookup(at_of[i]) ?? 0) > 1 {
             let base = at_of[i][root.len() + 1..].clone()
-            skipped.push(Skipped { repo: f.repo.clone(), what: "its skill ${shown_name(f.name)}", why: "another repository's would be linked as $base too" })
+            skipped.push(Skipped { repo: f.repo.clone(), what: "skill ${shown_name(f.name)}", why: "another repository's would be linked as $base too" })
             continue
         }
         links.push(Link { at: at_of[i].clone(), to: f.real.clone() })

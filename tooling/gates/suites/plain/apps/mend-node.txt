@@ -26,6 +26,8 @@ node.a host the session's own agent calls by itself is marked as that, only when
 node.a kept repository made and never fetched into counts as empty, so no start fetches it whole
 node.a kept repository's key is its address's own, and a list names it by project and address
 node.a line's start is looked for only near the tail's beginning, and a later one does not empty the replay
+node.a link never leads out of its repository: a skill that is a link out, a directory on the way that is, one that leads nowhere, or into another repository
+node.a name is linked only when it is letters, digits, '.', '_' and '-', from a letter or a digit
 node.a new conversation id is a version 4 UUID
 node.a new state directory is for its owner alone
 node.a node keeps what is named, and forgets its own a day after it was last named, never before
@@ -40,12 +42,15 @@ node.a prompt sent as its session gives its slot back is never lost, whatever th
 node.a proxy is given a new version at once, whatever came of the last; only a failed try of the same version waits
 node.a replay's tail never starts inside an escape sequence or a character, whatever the cut, and however the stream came
 node.a replay's tail starts at a line when its window holds one
+node.a repository that did not come in is said by its name, and how it came: cloned or brought in
 node.a repository's format is one a workspace takes, and a full disk of this machine is told apart
 node.a resize while typing leaves the input's reply to its input, so what is typed after still goes
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
 node.a served workspace of another runtime is told how to keep its work, never to remove it
 node.a set of refs is one text whatever order git lists them in, and another for any moved ref or HEAD
+node.a skill whose name has a line break or a leading dash is not linked, and says so with the break shown
 node.a slot waits only for this start's word on its own image, through a few failed tries
+node.a start of several repositories spends one 20 s on the forge in all, and once it is spent the rest clone as a first start does
 node.a start spends its 20 s on the forge at most, and the background all of its own time
 node.a start's clearing removes the repository and a bundle a node before the pack left, and nothing else of the temp dir
 node.a stop's answer says whether the shell stopped, was gone, or may still run
@@ -84,6 +89,7 @@ node.contract gate, joined again in the middle: the same output and inputs ask f
 node.contract: a question is opened by both agents and answered once, in each one's words
 node.contract: a turn is started, streamed and ended the same way by both agents
 node.contract: an answer that cannot be read, or the end of the output, is unknown and never a refusal
+node.each repository's commands and skills are linked beside the repositories, to where they really are
 node.every code the node's sources send is one of its words
 node.git's words are read while it runs and kept within their bound, so a refusal of thousands of objects is said, not waited out
 node.lingering is said as it is, and not knowing is not a no
@@ -101,16 +107,20 @@ node.the agent starts with the project's variables and secrets, and starts again
 node.the agents a session remembers survive a node restart, and records from before them still read
 node.the bridge's host and port come from an https address alone, with no login in it
 node.the fetch wants the listed ids by id, into the kept repository, and its git inherits nothing
+node.the guest's listing is read record by record, any byte but NUL in a name, and one cut short left out
 node.the kept repository's refs become the listed ones and no other, so its next fetch says what it has
 node.the model catches a replaced worker that stops the shell its newer viewer uses
 node.the model catches a sweep that writes back a stale copy of the record
 node.the model catches an old worker whose writes are taken after a newer one attached
 node.the modes set before the cut are said first, and none set after it, or reset before it
 node.the names git index-pack and sha1sum give are read only when they are names
+node.the node takes each repository's name only as one plain directory name, each once, whatever the server said
 node.the node's ledger admits incarnations and asks in rising order, and none after a removal
+node.the note names each repository, its branch and base, its rules to read before the first change, and its MCP servers not started yet, and copies no rules
 node.the pack's git looks for no delta for a loose file of 8 MiB or more, reads its tips on its input and writes the pack on its output
 node.the replay agents' scripts, land: included, are bash that parses
 node.the shells of a save's stop are stopped all at once, their exits heard, and waited for once
+node.two skills that would be linked under one name are neither linked, the clash said for each
 node.what a start queues for the background comes back once, one for each pair, and a record that names no process of ours ends none
 node.what the server's list no longer names, what is a day unused, and everything on forget-kept goes
 node.with every slot taken a session waits in line with its messages, and a failed one goes back
