@@ -113,8 +113,10 @@ rules describe `main` and do not apply here.
   the `Grant` that every store function acting for a person takes, which only `check` makes.
   `pkg/store`: `actors.blood` reads who a key or a sign-in is, the facts a decision needs (`ask`),
   and decides again under the write's locks (`hold`); `accounts.blood` (logins, sign-ins, failure
-  counts, the audit helper) and `orgs.blood` (invitations, roles, removal, resets, sharing, keys,
-  approvals, the operator, the audit log). `apps/mend-server`: `gate.blood` says what each route
+  counts, the audit helper), `orgs.blood` (invitations, roles, removal, resets, sharing, keys,
+  approvals, the operator, the audit log), `accounts_delete.blood` (account deletion and anonymized
+  tombstones), and `orgs_delete.blood` (organization deletion and step 6c purge,
+  `docs/blood-deletion.md`). `apps/mend-server`: `gate.blood` says what each route
   asks, with no default arm; `auth.blood` (scrypt through `pkg/ossl`, cookies, ADR 0004's origin
   rule, the device cookie); `people.blood` the routes of people and access; `approve.blood` the one
   HTML page, for `mend login`. `apps/mend/src/people.blood`: the CLI's access commands, which sign

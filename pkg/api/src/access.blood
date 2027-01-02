@@ -335,6 +335,42 @@ pub struct AccountDeleted {
     pub personal_machines: u64
 }
 
+/// `GET /org/deletion` and `GET /operator/organizations/{id}/deletion`: what deleting the
+/// organization would do, and the code that confirms it.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct OrgDeletion {
+    pub id: str
+    pub name: str
+    pub projects: u64
+    pub sessions: u64
+    pub live_sessions: u64
+    pub machines: u64
+    pub members: u64
+    pub last_organization: bool = false
+    @std.Json(omit_empty) pub busy: str = ""
+    pub unsaved: Vec<str> = []
+    pub lost: str
+    pub code: str
+}
+
+/// `POST /org/deletion`: confirm deleting the current organization with `code` from the preview
+/// and the owner's current password (held in `std.Redacted`; schema written by hand in `secrets.blood`).
+@derive(std.Json, Show)
+pub struct OrgDeletionDraft {
+    pub code: str
+    pub discard_unsaved: bool = false
+    pub password: std.Redacted<str> = std.Redacted.new("")
+}
+
+/// What an organization deletion did.
+@derive(Copy, std.Json, std.JsonSchema, Eq, Show)
+pub struct OrgDeleted {
+    pub projects: u64
+    pub sessions: u64
+    pub machines: u64
+    pub members_removed: u64
+}
+
 /// Why an address change is refused before anything is asked, or "".
 pub fn AddressDraft.problem(d: AddressDraft) -> str {
     if d.repository < 1 || d.repository > MAX_REPOSITORIES { return "no project has a repository ${d.repository}" }

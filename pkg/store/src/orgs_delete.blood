@@ -1,0 +1,277 @@
+namespace store
+
+// Organization deletion (Phase 4.4): an organization's owner (`DeleteOrg`) or the server's
+// operator (`OperatorWrite`) permanently deletes an organization. What would go is shown first
+// with a confirmation code (`org_deletion`, `operator_org_deletion`); the deletion runs in one
+// transaction (`delete_org`, `operator_delete_org`):
+// - Refused if it is the server's last remaining live organization (`LastOrganization`, serialized
+//   under advisory lock 7003) so the operator can never be locked out of browser sign-in.
+// - Every live project and session in the organization is deleted atomically by the same steps as
+//   `delete_project` (refused on `Busy` or `Unsaved` unless `discard_unsaved`); project keys and
+//   env/secrets go immediately, and retention steps 6/6b remove bare repos, store blobs and rows.
+// - Every live machine of the organization (shared or personal) is drained and scheduled for
+//   removal (`standby_target = 0`, `drained_at`, `removing_at`), so the engine retires standbys,
+//   removes workspaces and revokes node tokens.
+// - Every invitation is revoked, waiting approvals are denied, access keys for the organization
+//   are revoked, web sessions acting in the organization end, and memberships are removed.
+// - The `organizations` row stays as a tombstone (`deleted_at = now()`) for audit FKs until
+//   retention step 6c (`orgs_purge_due`, `purge_organization`) clears invitations and approvals
+//   and sets `purged_at = now()` once all projects are purged and all nodes are revoked.
+
+/// What deleting an organization would do, with the code that confirms it.
+@derive(Eq, Show)
+pub struct OrgDeletion {
+    pub id: str
+    pub name: str
+    pub projects: i64
+    pub sessions: i64
+    pub live_sessions: i64
+    pub machines: i64
+    pub members: i64
+    pub last_organization: bool = false
+    /// Why it cannot be deleted now, "" when it can.
+    pub busy: str = ""
+    /// Each workspace holding unsaved work that would go unless discarded.
+    pub unsaved: Vec<str> = []
+    pub lost: str
+    pub code: str
+    /// Per-session lost words for every session in the organization, in id order.
+    pub each: Vec<SessionLost> = []
+}
+
+/// What an organization deletion came to.
+@derive(Eq, Show)
+pub enum OrgDeleted {
+    Done {
+        projects: u64
+        sessions: u64
+        machines: u64
+        members_removed: u64
+        credentials: Vec<str>
+        deleted_sessions: Vec<str>
+    }
+    LastOrganization
+    Changed
+    Busy { why: str }
+    Unsaved { what: Vec<str> }
+    NotFound
+}
+
+priv fn org_projects_in(tx: sql.Tx, org: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = tx.scalar<str>(sql"SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM projects WHERE organization_id = $org::uuid AND deleted_at IS NULL")?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+priv fn org_sessions_in(tx: sql.Tx, org: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = tx.scalar<str>(sql"SELECT coalesce(string_agg(s.id::text, ',' ORDER BY s.id), '') FROM sessions s JOIN projects p ON p.id = s.project_id WHERE p.organization_id = $org::uuid AND p.deleted_at IS NULL AND s.deleted_at IS NULL")?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+priv fn org_live_sessions_in(tx: sql.Tx, org: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    tx.scalar<i64>(sql"SELECT count(*)::bigint FROM sessions s JOIN projects p ON p.id = s.project_id WHERE p.organization_id = $org::uuid AND p.deleted_at IS NULL AND s.deleted_at IS NULL AND (s.save_state <> 'saved' OR EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled'))")?
+}
+
+priv fn org_machines_in(tx: sql.Tx, org: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = tx.scalar<str>(sql"SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM nodes WHERE organization_id = $org::uuid AND revoked_at IS NULL")?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+priv fn org_members_count_in(tx: sql.Tx, org: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    tx.scalar<i64>(sql"SELECT count(*)::bigint FROM memberships WHERE organization_id = $org::uuid")?
+}
+
+priv fn is_last_org_in(tx: sql.Tx, org: str) -> bool needs { sql.Db } fails { sql.Error } {
+    tx.scalar<bool>(sql"SELECT NOT EXISTS (SELECT 1 FROM organizations o WHERE o.deleted_at IS NULL AND o.id <> $org::uuid)")?
+}
+
+priv fn org_code_head(org: str, projs: Vec<str>, machines: Vec<str>, members: i64) -> str {
+    "org:$org|projs:${std.text.join(projs, ",")}|m:${std.text.join(machines, ",")}|mem:$members"
+}
+
+priv fn org_deletion_preview(org: str) -> Option<OrgDeletion> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(org) { return .None }
+    let .Some(name) = sql"SELECT name FROM organizations WHERE id = $org::uuid AND deleted_at IS NULL".scalar_opt<str>()? else { return .None }
+    let (last_org, projs, sids, live_n, machines, members) = sql.tx({ mut tx =>
+        let last_org = is_last_org_in(tx, org)?
+        let projs = org_projects_in(tx, org)?
+        let sids = org_sessions_in(tx, org)?
+        let live_n = org_live_sessions_in(tx, org)?
+        let machines = org_machines_in(tx, org)?
+        let members = org_members_count_in(tx, org)?
+        (last_org, projs, sids, live_n, machines, members)
+    })?
+    let codes = org_code_head(org, projs, machines, members)
+    let busy = if last_org { "this is the server's only remaining organization" } else { "" }
+    let unsaved: Vec<str> = []
+    let each: Vec<SessionLost> = []
+    for sid in sids {
+        let ws = workspaces_of(sid)?
+        let size = session_size(sid)?
+        let facts = sql.tx({ mut tx => delete_facts(tx, sid)? })?
+        let .Some(f) = facts else { continue }
+        let label = session_label(sid)?
+        if busy.is_empty() && !busy_of(f).is_empty() { busy = "$label: ${busy_of(f)}" }
+        let words = delete_words(f, size, ws.view_of())?
+        each.push(SessionLost { session: sid.clone(), lost: words.clone(), label: label.clone(), unlanded: session_unlanded(sid)? })
+        for w in ws { if unsaved_of(w) { unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}: ${lost_words_of(w)?}") } }
+        codes.push("/${delete_code(sid, f, ws.view_of())}")
+    }
+    let parts: Vec<str> = []
+    if !projs.is_empty() { parts.push(plural_words(projs.len(), "project", "projects")) }
+    if !sids.is_empty() { parts.push(plural_words(sids.len(), "session", "sessions")) }
+    if !machines.is_empty() { parts.push(plural_words(machines.len(), "machine", "machines")) }
+    if members > 0 { parts.push(plural_words(members.to_u64(), "membership", "memberships")) }
+    let lost = if parts.is_empty() { "the organization" } else { "the organization and ${std.text.join(parts, ", ")}" }
+    .Some(OrgDeletion {
+        id: org.clone(),
+        name,
+        projects: projs.len().to_i64(),
+        sessions: sids.len().to_i64(),
+        live_sessions: live_n,
+        machines: machines.len().to_i64(),
+        members,
+        last_organization: last_org,
+        busy,
+        unsaved,
+        lost,
+        code: deletion_code(codes),
+        each,
+    })
+}
+
+/// Preview deleting the caller's current organization (`DeleteOrg`).
+pub fn org_deletion(g: access.Grant) -> Option<OrgDeletion> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.DeleteOrg { return .None }
+    org_deletion_preview(g.org())?
+}
+
+/// Preview deleting organization `org` as the operator (`OperatorRead` or `OperatorWrite`).
+pub fn operator_org_deletion(g: access.Grant, org: str) -> Option<OrgDeletion> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorRead && g.action() != access.Action.OperatorWrite { return .None }
+    org_deletion_preview(org)?
+}
+
+/// Permanently deletes the caller's current organization (`DeleteOrg`).
+pub fn delete_org(g: access.Grant, code: str, discard_unsaved: bool, session_words: str) -> OrgDeleted needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.DeleteOrg { return OrgDeleted.NotFound }
+    delete_org_tx(g, g.org(), false, code, discard_unsaved, session_words)?
+}
+
+/// The operator permanently deletes organization `org` (`OperatorWrite`).
+pub fn operator_delete_org(g: access.Grant, org: str, code: str, discard_unsaved: bool, session_words: str) -> OrgDeleted needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorWrite || !is_uuid_text(org) { return OrgDeleted.NotFound }
+    delete_org_tx(g, org, true, code, discard_unsaved, session_words)?
+}
+
+priv fn delete_org_tx(g: access.Grant, org: str, as_operator: bool, code: str, discard_unsaved: bool, session_words: str) -> OrgDeleted needs { sql.Db } fails { sql.Error } {
+    let by = g.person()
+    let .Some(shown) = org_deletion_preview(org)? else { return OrgDeleted.NotFound }
+    sql.tx({ mut tx =>
+        // Serialize organization deletions so two concurrent deletes of the last two organizations
+        // never both succeed.
+        let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(7003)")?
+        // Lock in canonical order: sessions (by id) -> projects (by id) -> organization ->
+        // hold/hold_operator -> worktrees -> workspaces.
+        let sids = org_sessions_in(tx, org)?
+        for sid in sids {
+            let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid AND deleted_at IS NULL FOR UPDATE")? else { return OrgDeleted.Changed }
+        }
+        let projs = org_projects_in(tx, org)?
+        for pid in projs {
+            let .Some(_) = tx.scalar_opt<bool>(sql"SELECT shared FROM projects WHERE id = $pid::uuid AND deleted_at IS NULL FOR UPDATE")? else { return OrgDeleted.Changed }
+        }
+        if !org_lock(tx, org)? { return OrgDeleted.NotFound }
+        let ok_grant = if as_operator { hold_operator(tx, g)? } else { hold(tx, g)? }
+        if !ok_grant { return OrgDeleted.NotFound }
+        // Re-read sets under the locks to detect any concurrent creation.
+        if org_sessions_in(tx, org)? != sids { return OrgDeleted.Changed }
+        if org_projects_in(tx, org)? != projs { return OrgDeleted.Changed }
+        if is_last_org_in(tx, org)? { return OrgDeleted.LastOrganization }
+        let machines = org_machines_in(tx, org)?
+        let members = org_members_count_in(tx, org)?
+        let codes = org_code_head(org, projs, machines, members)
+        let locked: Vec<(str, Vec<WsRow>)> = []
+        let unsaved: Vec<str> = []
+        for sid in sids {
+            let .Some(f) = delete_facts(tx, sid)? else { return OrgDeleted.Changed }
+            if !busy_of(f).is_empty() { return OrgDeleted.Busy { why: "${session_label(sid)?}: ${busy_of(f)}" } }
+            let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $sid::uuid FOR UPDATE")?
+            let select = ws_select_text()
+            let ws = tx.query_as<WsRow>(sql"${sql.frag(select)} WHERE session_id = $sid::uuid ORDER BY node_id, inc DESC FOR UPDATE")?
+            let label = session_label(sid)?
+            for w in ws { if unsaved_of(w) { unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}") } }
+            codes.push("/${delete_code(sid, f, ws.view_of())}")
+            locked.push((sid.clone(), ws))
+        }
+        if deletion_code(codes) != code || code != shown.code { return OrgDeleted.Changed }
+        if !unsaved.is_empty() && !discard_unsaved { return OrgDeleted.Unsaved { what: unsaved } }
+        // Delete every session and project in the organization atomically.
+        let deleted_sids: Vec<str> = []
+        for (sid, ws) in locked {
+            let lost = session_lost(shown.each, sid)
+            delete_session_in(tx, by, sid, ws, lost, session_words)?
+            deleted_sids.push(sid.clone())
+        }
+        for pid in projs {
+            let _ = tx.exec(sql"UPDATE projects SET deleted_at = now(), deleted_by = $by::uuid, name = '', hidden_xid = pg_current_xact_id() WHERE id = $pid::uuid")?
+            let _ = tx.exec(sql"DELETE FROM project_keys WHERE project_id = $pid::uuid")?
+            let _ = drop_project_env(tx, pid)?
+            audit(tx, org, by, api.AuditAction.ProjectDeleted, pid, sql"jsonb_build_object('reason', 'org_deleted')")?
+        }
+        // Record audit rows in the organization and server-level.
+        let actor_kind = if as_operator { "operator" } else { "owner" }
+        let org_name_now = shown.name.clone()
+        let n_proj = projs.len().to_i64()
+        let n_sess = deleted_sids.len().to_i64()
+        let n_mach = machines.len().to_i64()
+        let n_unsaved = unsaved.len().to_i64()
+        audit(tx, org, by, api.AuditAction.OrganizationDeleted, org, sql"jsonb_build_object('name', $org_name_now::text, 'by', $actor_kind::text, 'projects', $n_proj::bigint, 'sessions', $n_sess::bigint, 'machines', $n_mach::bigint, 'members', $members::bigint, 'discarded_unsaved', $n_unsaved::bigint)")?
+        audit(tx, "", by, api.AuditAction.OrganizationDeleted, org, sql"jsonb_build_object('name', $org_name_now::text, 'by', $actor_kind::text, 'projects', $n_proj::bigint, 'sessions', $n_sess::bigint, 'machines', $n_mach::bigint, 'members', $members::bigint, 'discarded_unsaved', $n_unsaved::bigint)")?
+        // Revoke invitations, deny waiting approvals, revoke access keys and end web sessions in this org.
+        let _ = tx.exec(sql"UPDATE invitations SET revoked_at = now() WHERE organization_id = $org::uuid AND accepted_at IS NULL AND revoked_at IS NULL")?
+        let _ = tx.exec(sql"UPDATE approvals SET state = 'denied', decided_at = now() WHERE organization_id = $org::uuid AND state = 'waiting'")?
+        let creds: Vec<str> = []
+        for k in tx.query_as<IdRow>(sql"UPDATE access_keys SET revoked_at = now(), revoked_why = 'org_deleted' WHERE organization_id = $org::uuid AND revoked_at IS NULL RETURNING id::text AS id")? { creds.push("key:${k.id}") }
+        for w in tx.query_as<IdRow>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'org_deleted' WHERE organization_id = $org::uuid AND ended_at IS NULL RETURNING id::text AS id")? { creds.push("web:${w.id}") }
+        // Drain and schedule removal of every machine in the organization.
+        let _ = tx.exec(sql"UPDATE nodes SET standby_target = 0, drained_at = coalesce(drained_at, now()), removing_at = coalesce(removing_at, now()) WHERE organization_id = $org::uuid AND revoked_at IS NULL")?
+        // Remove all memberships of this organization and mark the organization deleted.
+        let _ = tx.exec(sql"DELETE FROM memberships WHERE organization_id = $org::uuid")?
+        let _ = tx.exec(sql"UPDATE organizations SET deleted_at = now(), deleted_by = $by::uuid WHERE id = $org::uuid")?
+        OrgDeleted.Done {
+            projects: projs.len(),
+            sessions: deleted_sids.len(),
+            machines: machines.len(),
+            members_removed: members.to_u64(),
+            credentials: creds,
+            deleted_sessions: deleted_sids,
+        }
+    })?
+}
+
+/// What holds back purging a deleted organization: any project of it not yet purged (which itself
+/// waits for all sessions, bare repos, store objects, packs and 1-day trash retries to clear), or
+/// any node of it whose token has not yet been revoked.
+priv const ORG_PURGE_HELD: str = "EXISTS (SELECT 1 FROM projects p WHERE p.organization_id = o.id AND p.purged_at IS NULL) OR EXISTS (SELECT 1 FROM nodes n WHERE n.organization_id = o.id AND n.revoked_at IS NULL)"
+
+/// Deleted organizations ready for retention step 6c (`purge_organization`).
+pub fn orgs_purge_due(limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let held = sql.frag(ORG_PURGE_HELD)
+    let all = sql"SELECT coalesce(string_agg(id::text, ','), '') FROM (SELECT o.id FROM organizations o WHERE o.deleted_at IS NOT NULL AND o.purged_at IS NULL AND NOT (${held}) ORDER BY o.deleted_at LIMIT $limit) q".scalar<str>()?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+/// Purges remaining operational rows of deleted organization `id` (invitations, approvals) once
+/// all of its projects are purged and all of its nodes are revoked, keeping the organization
+/// tombstone and audit history intact. Idempotent and crash-safe.
+pub fn purge_organization(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM organizations WHERE id = $id::uuid AND deleted_at IS NOT NULL AND purged_at IS NULL FOR UPDATE")? else { return false }
+        let held = sql.frag(ORG_PURGE_HELD)
+        if tx.scalar<bool>(sql"SELECT ${held} FROM organizations o WHERE o.id = $id::uuid")? { return false }
+        let _ = tx.exec(sql"DELETE FROM invitations WHERE organization_id = $id::uuid")?
+        let _ = tx.exec(sql"DELETE FROM approvals WHERE organization_id = $id::uuid")?
+        let _ = tx.exec(sql"UPDATE organizations SET purged_at = now() WHERE id = $id::uuid")?
+        true
+    })?
+}

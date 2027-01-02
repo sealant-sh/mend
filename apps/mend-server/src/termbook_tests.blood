@@ -327,6 +327,33 @@ test "stop_person stops all attached and detached terminals of one person while 
     assert orders.any({ o => o.id == "cccccccccccccccc" && o.end is .None })
 }
 
+test "stop_org stops all attached and detached terminals in one organization while leaving other organizations untouched" {
+    let b = TermBook {}
+    let e1 = node_entry("aaaaaaaaaaaaaaaa", "s1", [1], [2])
+    let e2 = node_entry("bbbbbbbbbbbbbbbb", "s2", [3], [4])
+    let e3 = node_entry("cccccccccccccccc", "s3", [5], [6])
+    e3.who.org = "other-org"
+    assert b.mint(e1) is .Ok(()) && b.mint(e2) is .Ok(()) && b.mint(e3) is .Ok(())
+    assert b.spend("s1", [1], [1, 2, 3], false, 2_000) is .Some(_)
+    assert b.spend_node("aaaaaaaaaaaaaaaa", "n1", [2], 2_000) == 1
+    b.taken("aaaaaaaaaaaaaaaa", 1)
+    assert b.spend("s2", [3], [1, 2, 3], false, 2_000) is .Some(_)
+    assert b.spend_node("bbbbbbbbbbbbbbbb", "n1", [4], 2_000) == 1
+    b.taken("bbbbbbbbbbbbbbbb", 1)
+    b.detached("bbbbbbbbbbbbbbbb", 1, 3_000, 0, 0)
+    assert b.spend("s3", [5], [1, 2, 3], false, 2_000) is .Some(_)
+    assert b.spend_node("cccccccccccccccc", "n1", [6], 2_000) == 1
+    b.taken("cccccccccccccccc", 1)
+    let stops = b.stop_org(e1.who.org, "access", 5_000)
+    assert stops.len() == 2
+    let ends = b.take_ends()
+    assert ends.len() == 1 && ends[0].terminal == "bbbbbbbbbbbbbbbb" && ends[0].why == "access"
+    assert b.holds("cccccccccccccccc")
+    let orders = b.orders()
+    assert orders.any({ o => o.id == "aaaaaaaaaaaaaaaa" && o.end == .Some(.Access) })
+    assert orders.any({ o => o.id == "cccccccccccccccc" && o.end is .None })
+}
+
 test "a hello ends every terminal its node had taken and no longer names, and none still being opened" {
     let b = TermBook {}
     // Detached: its machine slept, or its end was said while the channel was down.

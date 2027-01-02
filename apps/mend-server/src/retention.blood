@@ -210,6 +210,18 @@ pub fn retention_once(pool: sql.pg.Pool, keep: Option<Keeping>, idle_secs: i64, 
             .Err(err) => std.Log.log(.Error, "server.retention", "retention: a deleted project could not be purged, and is passed over until the next look: ${std.text.show(err)}", [.Str(telemetry.PROJECT_ID, pid), .Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.retention.project_purge")]),
         }
     }
+    // 6c. Deleted organizations: once every project of the organization is purged and every node
+    // of it has its token revoked, clear its remaining invitations and approvals and mark the
+    // tombstone purged. One that cannot be purged is logged and passed over until the next look.
+    let dead_orgs = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.orgs_purge_due(8)? }
+    for oid in dead_orgs {
+        let purged = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.purge_organization(oid) }
+        match purged {
+            .Ok(true) => std.Log.log(.Info, "server.retention", "what was left of a deleted organization is gone", [.Str(telemetry.OUTCOME, "purged")]),
+            .Ok(false) => {},
+            .Err(err) => std.Log.log(.Error, "server.retention", "retention: a deleted organization could not be purged, and is passed over until the next look: ${std.text.show(err)}", [.Str(telemetry.ORG_ID, oid), .Str(telemetry.ERROR_KIND, "db.error"), .Str(telemetry.ERROR_PLACE, "server.retention.org_purge")]),
+        }
+    }
     // 7. Operation ids past their days: a request sent again after them is a new one.
     let forgot = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { store.sweep_operations(1_000)? }
     out.forgot = forgot.to_u64()

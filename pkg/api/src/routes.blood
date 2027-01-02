@@ -62,6 +62,10 @@ pub enum Route {
     /// The organization, its members and their roles.
     GetOrg
     RenameOrg
+    /// What deleting the current organization would do, with a confirmation code.
+    OrgDeletion
+    /// Permanently delete the current organization, confirming the preview code and current password.
+    DeleteOrg
     /// Whether the server waits for its first password, for the sign-in page to say where the first
     /// sign-in link comes from. Open, as a page nobody has signed in on reads it.
     FirstRun
@@ -114,6 +118,10 @@ pub enum Route {
     OperatorLimit
     /// The operator invites another owner of an organization.
     OperatorInviteOwner
+    /// What deleting an organization would do, for the operator, with a confirmation code.
+    OperatorOrgDeletion
+    /// The operator permanently deletes an organization, confirming the preview code.
+    OperatorDeleteOrg
     /// The operator lists accounts.
     OperatorPeople
     /// The operator's one-time reset link for any account.
@@ -203,7 +211,7 @@ pub enum Route {
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
-     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .AccountDeletion, .DeleteAccount, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .RenameOrg, .FirstRun, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .RenameProject, .ProjectDeletion, .DeleteProject, .ChangeAddress, .CheckAddress, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .OperatorEnable, .OperatorPersonDeletion, .OperatorDeletePerson, .ServerReports, .OperatorReports, .SetReports, .AnswerRequest, .ListLogins, .AgentModels, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
+     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .AccountDeletion, .DeleteAccount, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .RenameOrg, .OrgDeletion, .DeleteOrg, .FirstRun, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .RenameProject, .ProjectDeletion, .DeleteProject, .ChangeAddress, .CheckAddress, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorOrgDeletion, .OperatorDeleteOrg, .OperatorPeople, .OperatorReset, .OperatorDisable, .OperatorEnable, .OperatorPersonDeletion, .OperatorDeletePerson, .ServerReports, .OperatorReports, .SetReports, .AnswerRequest, .ListLogins, .AgentModels, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
      .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest, .NetworkPolicy, .SetNetwork, .ProjectEnv, .SetEnv, .OpenTerminal, .ListTerminals, .CloseTerminal, .OpenSsh, .RenameSession]
 }
 
@@ -211,7 +219,7 @@ pub fn Route.all() -> Vec<Route> {
 pub fn Route.method(r: Route) -> str {
     match r {
         .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard | .DeleteSession | .Recover | .Land => "POST",
-        .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .DeleteAccount | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .RenameProject | .RenameOrg | .DeleteProject | .ChangeAddress | .CheckAddress | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson | .SetReports => "POST",
+        .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .DeleteAccount | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .RenameProject | .RenameOrg | .DeleteOrg | .DeleteProject | .ChangeAddress | .CheckAddress | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorDeleteOrg | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson | .SetReports => "POST",
         .AnswerRequest | .ConnectLogin | .RemoveLogin => "POST",
         .ChangeMachine | .EvictMachine | .MarkSession => "POST",
         .ConnectGitLogin | .RemoveGitLogin | .AnswerGit | .AskPullRequest | .MergePullRequest | .SetNetwork | .SetEnv | .OpenTerminal | .CloseTerminal | .OpenSsh | .RenameSession => "POST",
@@ -251,6 +259,7 @@ pub fn Route.pattern(r: Route) -> str {
         .AcceptInvitation => "/invitations/accept",
         .GetOrg => "/org",
         .RenameOrg => "/org/name",
+        .OrgDeletion | .DeleteOrg => "/org/deletion",
         .FirstRun => "/auth/first-run",
         .CreateInvitation | .ListInvitations => "/org/invitations",
         .RevokeInvitation => "/org/invitations/{id}/revoke",
@@ -274,6 +283,7 @@ pub fn Route.pattern(r: Route) -> str {
         .OperatorOrgs | .OperatorCreateOrg => "/operator/organizations",
         .OperatorLimit => "/operator/organizations/{id}/limit",
         .OperatorInviteOwner => "/operator/organizations/{id}/invite",
+        .OperatorOrgDeletion | .OperatorDeleteOrg => "/operator/organizations/{id}/deletion",
         .OperatorPeople => "/operator/people",
         .OperatorReset => "/operator/people/{id}/reset",
         .OperatorDisable => "/operator/people/{id}/disable",
@@ -376,6 +386,10 @@ pub fn Route.id(r: Route) -> u32 {
         .DeleteAccount => 201,
         .OperatorPersonDeletion => 202,
         .OperatorDeletePerson => 203,
+        .OrgDeletion => 204,
+        .DeleteOrg => 205,
+        .OperatorOrgDeletion => 206,
+        .OperatorDeleteOrg => 207,
         .ServerReports => 95,
         .OperatorReports => 96,
         .SetReports => 97,

@@ -21,6 +21,8 @@ pub const ACCESS_HELP: str = """
       mend account delete [--confirm CODE] [--discard-unsaved] [--json]
                                                      permanently delete your account
       mend org [--json]                              the organization and its members
+      mend org delete [--confirm CODE] [--discard-unsaved] [--json]
+                                                     permanently delete this organization
       mend keys [--json]                             your keys in this organization
       mend keys add <name> [--days N]                a new key, shown once (0 days: never expires)
       mend keys revoke <key id>
@@ -52,6 +54,8 @@ pub const ACCESS_HELP: str = """
       mend operator org add <name>                   an organization, and its first owner's link
       mend operator org limit <org id> <sessions>    -1 for no limit
       mend operator org invite <org id>              another owner's link
+      mend operator org delete <org id> [--confirm CODE] [--discard-unsaved] [--json]
+                                                     permanently delete an organization
       mend operator reset <person id>
       mend operator disable <person id>
       mend operator enable <person id>
@@ -397,6 +401,29 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
             res?
         },
         "org" => {
+            if sub == "delete" {
+                // Keep the CLI's current organization when signing in with a password, so a
+                // multi-org owner always deletes the organization their key acts in.
+                let target_org = current_org_of(mut io, at)
+                let signed = password_endpoint(mut io, at, a, mut secrets)?
+                if !target_org.is_empty() {
+                    let sw = call(mut io, signed, .Post, api.Route.SwitchOrg.pattern(), std.json.encode(api.SwitchDraft { organization: target_org })) catch {
+                        t => {
+                            sign_out(mut io, signed)
+                            fail t
+                        },
+                    }
+                    if sw.status != 200 {
+                        sign_out(mut io, signed)
+                        fail trouble_of(sw)
+                    }
+                }
+                let pw = secrets_used_last(secrets)
+                let code = a.flags.lookup("--confirm") ?? ""
+                let res = try org_delete_cmd(mut io, signed, a, pw, json)
+                if code.is_empty() || res != .Ok(0) { sign_out(mut io, signed) }
+                return res?
+            }
             let r = call(mut io, at, .Get, api.Route.GetOrg.pattern(), "")?
             let o = expect<api.Org>(r, 200)?
             if json { put_json(r.body) } else {
@@ -740,7 +767,10 @@ priv fn operator_signed(mut io: Io, at: Endpoint, sub: str, a: Args, json: bool)
             out_text("${l.link}\n")
             return 0
         }
-        say("operator org takes add, limit or invite.")
+        if what == "delete" {
+            return operator_delete_org_cmd(mut io, at, a, id, json)?
+        }
+        say("operator org takes add, limit, invite or delete.")
         return 2
     }
     let id = a.operands.get_cloned(0) ?? ""
@@ -1063,7 +1093,7 @@ priv fn account_delete_cmd(mut io: Io, signed: Endpoint, a: Args, pw: std.Redact
             put_json(shown.body)
         } else {
             say("deleting your account loses ${clean_text(p.lost)}")
-            for s in p.sole_owner_orgs { say("  sole owner of ${clean_text(s.name)} (${s.id}): add another owner or delete the organization first") }
+            for s in p.sole_owner_orgs { say("  sole owner of ${clean_text(s.name)} (${s.id}): add another owner or delete the organization first (mend org delete)") }
             for u in p.unsaved { say("  not saved, and lost unless its session is stopped first: ${clean_text(u)}") }
             if !p.busy.is_empty() { say("it cannot be deleted now: ${clean_text(p.busy)}") }
             let extra = if p.unsaved.is_empty() { "" } else { " --discard-unsaved" }
@@ -1098,7 +1128,7 @@ priv fn operator_delete_person_cmd(mut io: Io, signed: Endpoint, a: Args, id: st
             put_json(shown.body)
         } else {
             say("deleting account ${clean_text(p.name)} ($id) loses ${clean_text(p.lost)}")
-            for s in p.sole_owner_orgs { say("  sole owner of ${clean_text(s.name)} (${s.id}): add another owner or delete the organization first") }
+            for s in p.sole_owner_orgs { say("  sole owner of ${clean_text(s.name)} (${s.id}): add another owner or delete the organization first (mend org delete)") }
             for u in p.unsaved { say("  not saved, and lost unless its session is stopped first: ${clean_text(u)}") }
             if !p.busy.is_empty() { say("it cannot be deleted now: ${clean_text(p.busy)}") }
             let extra = if p.unsaved.is_empty() { "" } else { " --discard-unsaved" }
@@ -1119,6 +1149,82 @@ priv fn operator_delete_person_cmd(mut io: Io, signed: Endpoint, a: Args, id: st
         put_json(w.body)
     } else {
         say("deleted account $id (${d.private_projects} private project(s), ${d.private_sessions} private session(s), ${d.personal_machines} personal machine(s); ${d.shared_sessions_stopped} shared session(s) stopped and kept for their organizations).")
+    }
+    0
+}
+
+/// The organization id of the saved key, or "" when unread.
+priv fn current_org_of(mut io: Io, at: Endpoint) -> str needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } {
+    if at.key.is_empty() { return "" }
+    let r = match try call(mut io, at, .Get, api.Route.Me.pattern(), "") { .Ok(x) if x.status == 200 => x, _ => return "" }
+    let me: Option<api.Me> = try std.json.decode<api.Me>(r.body)
+    me.map({ move m => m.organization }) ?? ""
+}
+
+/// `mend org delete`: preview what goes, or confirm deleting the current organization.
+priv fn org_delete_cmd(mut io: Io, signed: Endpoint, a: Args, pw: std.Redacted<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let shown = call(mut io, signed, .Get, api.Route.OrgDeletion.pattern(), "")?
+    let p = expect<api.OrgDeletion>(shown, 200)?
+    let code = a.flags.lookup("--confirm") ?? ""
+    if code.is_empty() {
+        if json {
+            put_json(shown.body)
+        } else {
+            say("deleting organization ${clean_text(p.name)} (${p.id}) loses ${clean_text(p.lost)}")
+            for u in p.unsaved { say("  not saved, and lost unless its session is stopped first: ${clean_text(u)}") }
+            if !p.busy.is_empty() { say("it cannot be deleted now: ${clean_text(p.busy)}") }
+            let extra = if p.unsaved.is_empty() { "" } else { " --discard-unsaved" }
+            say("nothing was deleted: run mend org delete --confirm ${clean_text(p.code)}$extra to delete it")
+        }
+        return 2
+    }
+    let discard = a.switches.contains("--discard-unsaved")
+    let w = call(mut io, signed, .Post, api.Route.DeleteOrg.pattern(), wire_account_delete(code, discard, pw))?
+    if w.status == 403 || w.status == 409 {
+        let m = std.json.decode<api.ErrorBody>(w.body) ?? api.ErrorBody { error: "", message: "the deletion was refused" }
+        say("nothing was deleted: ${clean_text(m.message)}")
+        if m.error == "unsaved" { say("to delete it anyway, losing that work: mend org delete --confirm ${clean_text(code)} --discard-unsaved") }
+        return 2
+    }
+    let d = expect<api.OrgDeleted>(w, 200)?
+    if json {
+        put_json(w.body)
+    } else {
+        say("deleted organization ${clean_text(p.name)} (${p.id}): ${d.projects} project(s), ${d.sessions} session(s), ${d.machines} machine(s), ${d.members_removed} membership(s) removed.")
+    }
+    0
+}
+
+/// `mend operator org delete <org id>`: preview what goes, or confirm deleting an organization.
+priv fn operator_delete_org_cmd(mut io: Io, signed: Endpoint, a: Args, id: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let shown = call(mut io, signed, .Get, api.Route.OperatorOrgDeletion.path_for(id), "")?
+    let p = expect<api.OrgDeletion>(shown, 200)?
+    let code = a.flags.lookup("--confirm") ?? ""
+    if code.is_empty() {
+        if json {
+            put_json(shown.body)
+        } else {
+            say("deleting organization ${clean_text(p.name)} ($id) loses ${clean_text(p.lost)}")
+            for u in p.unsaved { say("  not saved, and lost unless its session is stopped first: ${clean_text(u)}") }
+            if !p.busy.is_empty() { say("it cannot be deleted now: ${clean_text(p.busy)}") }
+            let extra = if p.unsaved.is_empty() { "" } else { " --discard-unsaved" }
+            say("nothing was deleted: run mend operator org delete $id --confirm ${clean_text(p.code)}$extra to delete it")
+        }
+        return 2
+    }
+    let draft = api.DeletionDraft { code: code.clone(), discard_unsaved: a.switches.contains("--discard-unsaved") }
+    let w = call(mut io, signed, .Post, api.Route.OperatorDeleteOrg.path_for(id), std.json.encode(draft))?
+    if w.status == 409 {
+        let m = std.json.decode<api.ErrorBody>(w.body) ?? api.ErrorBody { error: "", message: "the deletion was refused" }
+        say("nothing was deleted: ${clean_text(m.message)}")
+        if m.error == "unsaved" { say("to delete it anyway, losing that work: mend operator org delete $id --confirm ${clean_text(code)} --discard-unsaved") }
+        return 2
+    }
+    let d = expect<api.OrgDeleted>(w, 200)?
+    if json {
+        put_json(w.body)
+    } else {
+        say("deleted organization ${clean_text(p.name)} ($id): ${d.projects} project(s), ${d.sessions} session(s), ${d.machines} machine(s), ${d.members_removed} membership(s) removed.")
     }
     0
 }

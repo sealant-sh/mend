@@ -1,0 +1,148 @@
+namespace store
+
+@tag("db")
+test "organization deletion enforces last_organization, busy, unsaved, changed, wipes org data, and purges cleanly in step 6c" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("organization deletion") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, _, _) = held_session("n1")?
+                let _ = sql"UPDATE people SET operator = true WHERE id = $ada::uuid".exec()?
+                let org1 = sql"SELECT organization_id::text FROM memberships WHERE person_id = $ada::uuid LIMIT 1".scalar<str>()?
+                // Only one organization on the server: owner delete is refused with LastOrganization.
+                assert grant_as(ada, .DeleteOrg, "")? is .None
+                let ag = grant_signed(ada, .DeleteOrg, "")? ?? fail sql.Error.NotFound
+                let p1 = org_deletion(ag)? ?? fail sql.Error.NotFound
+                assert p1.last_organization && !p1.busy.is_empty()
+                assert delete_org(ag, p1.code, true, "deleted")? == OrgDeleted.LastOrganization
+                // Create a second organization via create_person (Bob is its owner).
+                let bob_key = key_of(40)
+                let bob = create_person("Bob", bob_key.clone(), "")?
+                let bid = bob.id.clone()
+                let org2 = sql"SELECT organization_id::text FROM memberships WHERE person_id = $bid::uuid LIMIT 1".scalar<str>()?
+                assert org2 != org1
+                assert org_count()? == 2
+                // Add Carol as a plain member of org2, plus an open invitation, waiting approval, web session,
+                // project with keys+env, session with unsaved workspace, and an org machine.
+                let binv_g = grant_signed(bid, .Invite, "")? ?? fail sql.Error.NotFound
+                let cinv_tok = key_of(41)
+                assert create_invitation(binv_g, .Member, 7, "carol", cinv_tok.clone())? is .Some(_)
+                let .Joined { person: cid, .. } = accept_invitation_new(cinv_tok, "Carol", "carol-org", "hash-co", .Some(key_of(42)), "k")? else { assert false; return }
+                // Member Carol cannot delete org2.
+                assert grant_signed(cid, .DeleteOrg, "")? is .None
+                let open_inv = key_of(43)
+                assert create_invitation(binv_g, .Member, 7, "open", open_inv.clone())? is .Some(_)
+                let web_tok = key_of(44)
+                let .Some(_) = start_web_session(bid, org2, web_tok.clone())? else { assert false; return }
+                let _ = sql"INSERT INTO approvals (code, poll_sha256, key_sha256, machine, person_id, organization_id, expires_at) VALUES ('ORG2-1234', decode(repeat('44', 32), 'hex'), decode(repeat('55', 32), 'hex'), 'box', $bid::uuid, $org2::uuid, now() + interval '10 minutes')".exec()?
+                let node_id = sql"INSERT INTO nodes (name, token_sha256, organization_id, standby_target) VALUES ('org2-node', decode(repeat('99', 32), 'hex'), $org2::uuid, 2) RETURNING id::text".scalar<str>()?
+                let p2 = create_project(grant_as(bid, .CreateProject, "")? ?? fail sql.Error.NotFound, "proj2", ["https://example.com/r.git"], true)? ?? fail sql.Error.NotFound
+                let _ = sql"INSERT INTO project_keys (project_id, public, sealed) VALUES (${p2.id}::uuid, decode(repeat('11', 32), 'hex'), decode('22', 'hex'))".exec()?
+                let _ = sql"INSERT INTO project_env (project_id, name, lane, value) VALUES (${p2.id}::uuid, 'FOO', 'variable', 'bar')".exec()?
+                let s2 = create_session(grant_as(bid, .CreateSession, p2.id)? ?? fail sql.Error.NotFound, p2.id, "work")? ?? fail sql.Error.NotFound
+                let _ = sql"INSERT INTO workspaces (session_id, node_id, inc, name) VALUES (${s2.id}::uuid, $node_id, 1, 'ws-org2')".exec()?
+                // Preview org2 deletion as Bob.
+                let bg = grant_signed(bid, .DeleteOrg, "")? ?? fail sql.Error.NotFound
+                let prev = org_deletion(bg)? ?? fail sql.Error.NotFound
+                assert !prev.last_organization && prev.projects == 1 && prev.sessions == 1 && prev.machines == 1 && prev.members == 2 && prev.unsaved.len() == 1
+                // Wrong code -> Changed.
+                assert delete_org(bg, "000000", false, "deleted")? == OrgDeleted.Changed
+                // Unsaved without discard_unsaved -> Unsaved.
+                assert delete_org(bg, prev.code, false, "deleted")? is .Unsaved { .. }
+                // Running turn -> Busy.
+                let t = p_queue_prompt(bid, s2.id, "busy")? ?? fail sql.Error.NotFound
+                let tid = t.id.clone()
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
+                let busy = org_deletion(bg)? ?? fail sql.Error.NotFound
+                assert !busy.busy.is_empty()
+                assert delete_org(bg, busy.code, true, "deleted")? is .Busy { .. }
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed' WHERE id = $tid::uuid".exec()?
+                // Confirm with discard_unsaved = true -> Done.
+                let ok_prev = org_deletion(bg)? ?? fail sql.Error.NotFound
+                let res = delete_org(bg, ok_prev.code, true, "Bob deleted the organization.")?
+                let .Done { projects, sessions, machines, members_removed, credentials, deleted_sessions } = res else { assert false; return }
+                assert projects == 1 && sessions == 1 && machines == 1 && members_removed == 2
+                assert credentials.len() >= 3 && deleted_sessions == [s2.id.clone()]
+                // Projects, keys, env, sessions, invitations, approvals, keys, web sessions, nodes, memberships all updated.
+                assert sql"SELECT deleted_at IS NOT NULL FROM organizations WHERE id = $org2::uuid".scalar<bool>()?
+                assert sql"SELECT deleted_at IS NOT NULL AND name = '' FROM projects WHERE id = ${p2.id}::uuid".scalar<bool>()?
+                assert sql"SELECT deleted_at IS NOT NULL FROM sessions WHERE id = ${s2.id}::uuid".scalar<bool>()?
+                assert sql"SELECT count(*)::bigint FROM project_keys WHERE project_id = ${p2.id}::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM project_env WHERE project_id = ${p2.id}::uuid".scalar<i64>()? == 0
+                assert sql"SELECT standby_target = 0 AND drained_at IS NOT NULL AND removing_at IS NOT NULL FROM nodes WHERE id = $node_id::uuid".scalar<bool>()?
+                assert sql"SELECT count(*)::bigint FROM memberships WHERE organization_id = $org2::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM access_keys WHERE organization_id = $org2::uuid AND revoked_at IS NULL".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM web_sessions WHERE organization_id = $org2::uuid AND ended_at IS NULL".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM invitations WHERE organization_id = $org2::uuid AND accepted_at IS NULL AND revoked_at IS NULL".scalar<i64>()? == 0
+                assert sql"SELECT state FROM approvals WHERE code = 'ORG2-1234'".scalar<str>()? == "denied"
+                assert invitation_look(open_inv)?.is_none()
+                assert actor_for_key(bob_key)?.is_none()
+                assert actor_for_web(web_tok)?.is_none()
+                assert org_count()? == 1
+                let op_r = grant_signed(ada, .OperatorRead, "")? ?? fail sql.Error.NotFound
+                assert !operator_orgs(op_r)?.any({ o => o.id == org2 })
+                // Audited in org and server-level.
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'organization.deleted' AND subject = $org2 AND organization_id = $org2::uuid".scalar<i64>()? == 1
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'organization.deleted' AND subject = $org2 AND organization_id IS NULL".scalar<i64>()? == 1
+                // Retention step 6c: held back until project is purged and node is revoked.
+                assert orgs_purge_due(10)?.is_empty()
+                assert !purge_organization(org2)?
+                let _ = sql"UPDATE workspaces SET removal = 'removed', basis = 'discarded' WHERE session_id = ${s2.id}::uuid".exec()?
+                assert purge_session(s2.id)?
+                assert purge_project(p2.id)?
+                // Still held back while node is not revoked.
+                assert orgs_purge_due(10)?.is_empty()
+                assert !purge_organization(org2)?
+                let _ = sql"UPDATE nodes SET revoked_at = now() WHERE id = $node_id::uuid".exec()?
+                // Now step 6c purges org2 idempotently!
+                assert orgs_purge_due(10)? == [org2.clone()]
+                assert purge_organization(org2)?
+                assert !purge_organization(org2)?
+                assert sql"SELECT purged_at IS NOT NULL FROM organizations WHERE id = $org2::uuid".scalar<bool>()?
+                assert sql"SELECT count(*)::bigint FROM invitations WHERE organization_id = $org2::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM approvals WHERE organization_id = $org2::uuid".scalar<i64>()? == 0
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "operator deletes an organization and is refused on the last remaining organization" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("operator organization deletion") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, _, _) = held_session("n1")?
+                let _ = sql"UPDATE people SET operator = true WHERE id = $ada::uuid".exec()?
+                let org1 = sql"SELECT organization_id::text FROM memberships WHERE person_id = $ada::uuid LIMIT 1".scalar<str>()?
+                let op_r = grant_signed(ada, .OperatorRead, "")? ?? fail sql.Error.NotFound
+                let op_w = grant_signed(ada, .OperatorWrite, "")? ?? fail sql.Error.NotFound
+                let .Some(org2) = create_org(op_w, "Temp Org", key_of(50), 7)? else { assert false; return }
+                let prev2 = operator_org_deletion(op_r, org2)? ?? fail sql.Error.NotFound
+                assert !prev2.last_organization && prev2.name == "Temp Org"
+                assert operator_delete_org(op_w, org2, prev2.code, false, "deleted")? is .Done { .. }
+                assert sql"SELECT detail->>'by' FROM audit_events WHERE action = 'organization.deleted' AND subject = $org2 AND organization_id IS NULL".scalar<str>()? == "operator"
+                // Deleting a second time returns NotFound.
+                assert operator_delete_org(op_w, org2, prev2.code, false, "deleted")? == OrgDeleted.NotFound
+                // Only org1 remains -> refused with LastOrganization.
+                let prev1 = operator_org_deletion(op_r, org1)? ?? fail sql.Error.NotFound
+                assert prev1.last_organization
+                assert operator_delete_org(op_w, org1, prev1.code, true, "deleted")? == OrgDeleted.LastOrganization
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
