@@ -244,6 +244,7 @@ pub fn open_saver(state: str) -> Saver needs { std.Log, Sys, capture.disk.Sys, s
         std.Log.log(.Warn, "guest.saver", "MEND_GUEST_TEST_STALL_MS is set: a save worker that does nothing for $n ms is taken for stuck. Never set it on a workspace people use")
     }
     if !(std.sys.Env.var("MEND_GUEST_TEST_STALL_FILE") ?? "").is_empty() { std.Log.log(.Warn, "guest.saver", "MEND_GUEST_TEST_STALL_FILE is set: save workers sit still as it says. Never set it on a workspace people use") }
+    if !(std.sys.Env.var("MEND_GUEST_TEST_HOLD_FILE") ?? "").is_empty() { std.Log.log(.Warn, "guest.saver", "MEND_GUEST_TEST_HOLD_FILE is set: an automatic save of the chain MEND_GUEST_TEST_SLOW_CHAIN names waits after each file while that file is there. Never set it on a workspace people use") }
     let dir = capture_dir(state)
     if !make_private(dir) {
         std.Log.log(.Error, "guest.saver", "cannot make $dir: saving is off", [.Str(telemetry.ERROR_PLACE, "guest.saver.open_saver")])
@@ -280,6 +281,7 @@ priv fn helper_env() -> Vec<str> needs { std.sys.Env } {
     if std.sys.Env.var("MEND_GUEST_TEST_STALL_FILE") is .Some(v) { env.push("MEND_GUEST_TEST_STALL_FILE=$v") }
     if std.sys.Env.var("MEND_GUEST_TEST_STALL_CHAIN") is .Some(v) { env.push("MEND_GUEST_TEST_STALL_CHAIN=$v") }
     if std.sys.Env.var("MEND_GUEST_TEST_SLOW_CHAIN") is .Some(v) { env.push("MEND_GUEST_TEST_SLOW_CHAIN=$v") }
+    if std.sys.Env.var("MEND_GUEST_TEST_HOLD_FILE") is .Some(v) { env.push("MEND_GUEST_TEST_HOLD_FILE=$v") }
     env
 }
 

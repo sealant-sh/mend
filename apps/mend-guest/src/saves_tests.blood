@@ -901,22 +901,25 @@ test "a checkpoint waits for the repository's own save alone: with a build direc
 
 @tag("guest-bin")
 @timeout(ms: 900_000)
-test "a checkpoint made while a build directory's save is writing leaves that save whole" {
+test "a checkpoint made while a build directory's save is half written leaves that save whole" {
     provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {
             std.test.skip(SKIP_BIN)
             return
         }
         let a = rig(bin, "markbeside")?
-        // Only the build directories' saves are slowed, at each step: theirs writes for seconds.
-        a.env = "MEND_GUEST_TEST_SLOW_CHAIN=bulk"
+        let hold = "${a.dir}/hold"
+        // The build directories' automatic save stops after its first file while `hold` is there,
+        // so the checkpoint is always made beside a save half written; it is never taken for stuck.
+        a.env = "MEND_GUEST_TEST_SLOW_CHAIN=bulk MEND_GUEST_TEST_HOLD_FILE='$hold' MEND_GUEST_TEST_STALL_MS=3600000"
         make_workspace(a)?
         let _ = bash("cd '${a.repo}/node_modules/pkg' && for i in $$(seq 1 80); do head -c 20000 /dev/urandom > f$$i.bin; done")?
-        a.up(150)?
+        a.up(0)?
         assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
         assert settled(a, 1, 600_000)?
         let bulk_at = saved_at_of(a, "bulk-${platform_key()}")?
-        // Every file of the build directory changed: its next save writes them all, slowly.
+        // Every file of the build directory changed; its next save holds after its first file.
+        std.sys.Fs.write(hold, std.bytes.of_str("held\n"))?
         let _ = bash("cd '${a.repo}/node_modules/pkg' && for i in $$(seq 1 80); do head -c 20000 /dev/urandom > f$$i.bin; done")?
         let t_w = now()
         let writing = false
@@ -925,18 +928,28 @@ test "a checkpoint made while a build directory's save is writing leaves that sa
             if !writing { let _ = Sys.sleep_ms(200) }
         }
         assert writing
-        // The repository's checkpoint, while that save is writing.
+        // The repository's checkpoint, beside that half-written save.
         let before = head_n(a, "repo")?
         let _ = bash("printf 'beside\\n' >> '${a.repo}/a.txt'")?
-        let got = call(a, .Save { final_save: false, stop: 0, mark: true }, 120_000)?
+        let t_mark = now()
+        let got = try call(a, .Save { final_save: false, stop: 0, mark: true }, 120_000)
+        let mark_ms = now() - t_mark
         let repo_n = match got {
-            .Saved { heads } => (heads.find { h => h.chain == "repo" } ?? guestproto.Head { chain: "", id: [], n: 0 }).n,
+            .Ok(.Saved { heads }) => (heads.find { h => h.chain == "repo" } ?? guestproto.Head { chain: "", id: [], n: 0 }).n,
             _ => 0,
         }
+        let still = (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
+        if repo_n <= before || !still {
+            let (chains, _, _) = saves(a)?
+            let places: Vec<str> = []
+            for c in chains { places.push("${c.chain} n=${c.n} pending=${c.pending} queued=${c.queued} error=${c.error}") }
+            let _ = dbg("the checkpoint took $mark_ms ms and answered ${std.text.show(got)}; the repository was at $before, the build directory's save still writing: $still; the chains: ${std.text.join(places, "; ")}")
+        }
         assert repo_n > before
-        assert (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
-        // The build directory's save goes on to its end, whole: saved, with no error, and the
-        // workspace restores from a final save exactly.
+        assert still
+        // Let it go: the build directory's save goes on to its end, whole: saved, with no error,
+        // and the workspace restores from a final save exactly.
+        std.sys.Fs.remove(hold)?
         assert saved_past(a, "bulk-${platform_key()}", bulk_at, 600_000)?
         let (chains, _, _) = saves(a)?
         let bulk_error = match (chains.find { c => c.chain.starts_with("bulk") }) {

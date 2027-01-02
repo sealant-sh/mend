@@ -30,6 +30,9 @@ pub struct Options {
     pub attempts: u64 = 3
     /// Sleeps this long after each file and directory: the tests slow every step down with it.
     pub slow_ms: u64 = 0
+    /// For tests: after each file and directory, the read waits while a file of this path is there,
+    /// so a test holds a save half written until it removes it. '' for none.
+    pub hold_file: str = ""
     /// Which names of the root are this chain's.
     pub select: Select = .All
     /// Files of another chain of this root that have more than one name: a file here that is
@@ -321,6 +324,8 @@ priv fn Run.store(mut r: Run, key: capture.format.Key, kind: capture.format.Obje
 
 priv fn Run.slow(r: Run) needs { Sys } {
     if r.opts.slow_ms > 0 { let _ = Sys.sleep_ms(r.opts.slow_ms.to_i32()) }
+    if r.opts.hold_file.is_empty() { return }
+    while (try stat_path(r.opts.hold_file)).is_ok() { let _ = Sys.sleep_ms(100) }
 }
 
 /// Chunks `len` bytes of `fd` from `start` into extents. A read that comes back short means the

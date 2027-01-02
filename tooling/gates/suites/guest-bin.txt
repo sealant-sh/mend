@@ -3,7 +3,7 @@
 guest.300 processes that exit and are never removed all start, the oldest go first, and one still running is kept
 guest.a call the agent cancels, or whose agent ends, is held no more, and its late answer changes nothing
 guest.a chain whose watches run out is walked, and its changes are saved within its longest wait
-guest.a checkpoint made while a build directory's save is writing leaves that save whole
+guest.a checkpoint made while a build directory's save is half written leaves that save whole
 guest.a checkpoint waits for the repository's own save alone: with a build directory's save held still, it is saved in seconds
 guest.a directory of thousands of directories is watched with few descriptors, made before the guest or after
 guest.a directory the guest cannot read is carried by an automatic save and named by a final one
