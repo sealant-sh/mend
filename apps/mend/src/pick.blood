@@ -109,18 +109,3 @@ pub fn name_from_url(url: str) -> str {
     name.clone()
 }
 
-/// A session title from a prompt: its first line, cut to at most `max` bytes on a character boundary.
-pub fn title_from_prompt(prompt: str, max: u64) -> str {
-    let first = prompt.trim()
-    let line: str = match try first.find("\n") {
-        .Ok(at) => {
-            let l: str = first[0..at]
-            l.trim()
-        },
-        .Err(_) => first.clone(),
-    }
-    if line.len() <= max { return line }
-    let end = line.floor_char_boundary(max)
-    let cut: str = line[0..end]
-    cut.clone()
-}

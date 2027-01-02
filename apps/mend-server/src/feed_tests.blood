@@ -53,7 +53,10 @@ test "a member's feed carries no byte of another's private session running a who
                 let .Joined { person: carol, .. } = store.accept_invitation_new(Vec.filled<u8>(32, 2), "Carol", "carol", "$$scrypt$$test", .Some(Vec.filled<u8>(32, 3)), "laptop")? else { fail sql.Error.NotFound }
                 // Ada's project is her own: Carol, in her organization, does not see it.
                 let p = store.create_project(store.grant_as(ada, .CreateProject, "")? ?? fail sql.Error.NotFound, "web", ["/tmp/none"], false)? ?? fail sql.Error.NotFound
-                let sid = (store.create_session(store.grant_as(ada, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
+                // Named, so that its prompt is never its title: a list's feed carries no prompt.
+                let sid = (store.create_session(store.grant_as(ada, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "web work")? ?? fail sql.Error.NotFound).id
+                // Made with no name: its first prompt's first line is its title.
+                let unnamed = (store.create_session(store.grant_as(ada, .CreateSession, p.id)? ?? fail sql.Error.NotFound, p.id, "")? ?? fail sql.Error.NotFound).id
                 let ada_actor = store.actor_of_person(ada)? ?? fail sql.Error.NotFound
                 let carol_actor = store.actor_of_person(carol)? ?? fail sql.Error.NotFound
                 let ada_list = store.list_summaries(store.grant_as(ada, .ListSessions, "")? ?? fail sql.Error.NotFound, "", 100)? ?? fail sql.Error.NotFound
@@ -76,21 +79,30 @@ test "a member's feed carries no byte of another's private session running a who
                 feed_all()?
                 let ada_bytes = drained(ada_feed) ?? "gone"
                 let carol_bytes = drained(carol_feed) ?? "gone"
+                // The unnamed session's first prompt names it, to those who may list it alone, and
+                // only its first line.
+                let _ = store.queue_prompt(store.grant_as(ada, .Steer, unnamed)? ?? fail sql.Error.NotFound, unnamed, "Fix the login redirect\nand a private detail")? ?? fail sql.Error.NotFound
+                Hub.changed(unnamed)
+                feed_all()?
+                let ada_named = drained(ada_feed) ?? "gone"
+                let carol_named = drained(carol_feed) ?? "gone"
                 // Carol is removed: her stream ends at the feeder's next look.
                 let removed = store.remove_member(signed(ada, .RemoveMember, carol)?)?
                 Hub.changed(sid)
                 feed_all()?
                 let after = drained(carol_feed)
-                (before, ada_bytes, carol_bytes, removed is .Removed { .. }, after, sid)
+                (before, ada_bytes, carol_bytes, removed is .Removed { .. }, after, sid, ada_named, carol_named, unnamed)
             }
         }
         provide { tls.Disabled } { pool.close() }
         store.drop_scratch(base, db)?
-        let ((ada_before, carol_before), ada_bytes, carol_bytes, removed, after, sid) = got?
+        let ((ada_before, carol_before), ada_bytes, carol_bytes, removed, after, sid, ada_named, carol_named, unnamed) = got?
         assert ada_before == "" && carol_before == ""
         assert carol_bytes == ""
         assert ada_bytes.contains("event: session.summary\nid: v1.") && ada_bytes.contains(sid) && ada_bytes.contains("\"state\":\"completed\"")
         assert !ada_bytes.contains("private reply") && !ada_bytes.contains("private prompt")
+        assert ada_named.contains(unnamed) && ada_named.contains("\"title\":\"Fix the login redirect\"") && !ada_named.contains("private detail")
+        assert carol_named == ""
         assert removed && after is .None
     }
 }

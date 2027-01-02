@@ -35,6 +35,10 @@ test "every command reads its flags and operands" {
     assert parsed(["saves", "1a2b", "--json"])? == Cmd.Saves { session: "1a2b", json: true }
     assert (try parsed(["stop", "1a2b", "--no-wait"])).is_err()
     assert parsed(["sessions"])? == Cmd.Sessions { json: false }
+    assert parsed(["rename", "1a2b", "the", "login", "page"])? == Cmd.Rename { session: "1a2b", title: "the login page" }
+    assert parsed(["rename", "1a2b", "the login page"])? == Cmd.Rename { session: "1a2b", title: "the login page" }
+    assert (try parsed(["rename", "1a2b"])).is_err()
+    assert (try parsed(["rename"])).is_err()
 }
 
 test "--help anywhere after a command asks for that command's help" {
@@ -114,9 +118,6 @@ test "a project name and a session title come from what was typed" {
     assert name_from_url("git@github.com:acme/api.git/") == "api"
     assert name_from_url("https://example.com/repo") == "repo"
     assert name_from_url("plain") == "plain"
-    assert title_from_prompt("  fix the bug\nand more", 200) == "fix the bug"
-    assert title_from_prompt("καλημέρα", 3) == "κ"
-    assert title_from_prompt("", 10) == ""
 }
 
 test "connect and logins take a forge, and its host" {

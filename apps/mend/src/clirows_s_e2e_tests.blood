@@ -267,7 +267,7 @@ test "cli rows S: each command that needs only a server, run as built" {
             let l2 = as(cli, other, ["login", at.clone()], "$ada_key\n")?
             check(mut failures, ok(l2), "2: mend login, the key on stdin without the flag: $l2")
             // 4: help for every topic, and the version.
-            for topic in ["", "login", "project", "project add", "project ls", "project git", "project store", "codex", "claude", "answer", "connect", "logins", "send", "attach", "stop", "saves", "export", "discard", "session delete", "session machines", "recover", "sessions", "diff", "checkpoints", "pr", "land", "server", "node", "nodes", "keys", "project network", "project share"] {
+            for topic in ["", "login", "project", "project add", "project ls", "project git", "project store", "codex", "claude", "answer", "connect", "logins", "send", "attach", "stop", "saves", "export", "discard", "session delete", "session machines", "rename", "recover", "sessions", "diff", "checkpoints", "pr", "land", "server", "node", "nodes", "keys", "project network", "project share"] {
                 let args: Vec<str> = if topic.is_empty() { ["--help"] } else { topic.split(" ") }
                 if !topic.is_empty() { args.push("--help") }
                 let h = as(cli, ada, args, "")?
@@ -510,6 +510,16 @@ test "cli rows S: each command that needs only a server, run as built" {
             let short: str = if sid.len() >= 8 { sid[0..8].clone() } else { sid.clone() }
             check(mut failures, !sid.is_empty() && sessions.out.contains(sid), "54: the session is listed: $sessions $made")
             json_same(cli, ada, ["sessions"], short, "54", mut failures)?
+            // 76: a session made with no name took one from its first prompt; its owner renames it,
+            // and no one else may.
+            // The session's answer nests it: `{"session":{"title":…},"turns":…}`.
+            let named = api_get(root, port, ada_key, "/sessions/$sid")?
+            check(mut failures, named.contains("\"session\":{") && named.contains("\"title\":\"hello\""), "76: a session with no name is named by its first prompt: $named")
+            let rn1 = as(cli, ada, ["rename", short.clone(), "the", "login", "page"], "")?
+            let rn2 = as(cli, ada, ["rename", short.clone(), "the login page"], "")?
+            let rn3 = as(cli, bob, ["rename", short.clone(), "mine now"], "")?
+            let titled = api_get(root, port, ada_key, "/sessions/$sid")?
+            check(mut failures, ok(rn1) && rn1.err.contains("is now called the login page") && ok(rn2) && rn2.err.contains("already called") && rn3.code != 0 && titled.contains("\"title\":\"the login page\""), "76: mend rename: $rn1 / $rn2 / $rn3 / $titled")
             json_same(cli, ada, ["saves", short.clone()], "", "55", mut failures)?
             let cn = std.sys.command(server_bin)
             cn.args = ["create-node", "--name", "box", "--database-url", db_url.clone()]

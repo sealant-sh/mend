@@ -1,0 +1,231 @@
+namespace api
+
+// A session's first name, from its first prompt, with no model pass: what a person wrote first
+// that reads as a title, cut at a word. The server names a session so when its first prompt comes
+// and it has no title yet; a name a person gave is never replaced. A prompt never fails for its
+// name's sake: a name a person could not give (`RenameDraft.problem`) is no name.
+
+/// The longest first name, in characters: what a list shows on one line.
+pub const NAME_CHARS: u64 = 60
+
+/// How much of a line a name is read from, in characters: more than a name can use, and a bound
+/// on the work for a line of any length (a prompt may be a mebibyte, and the server names a
+/// session while it holds the session's row).
+pub const NAME_READ_CHARS: u64 = 400
+
+/// The first `n` characters of `s`.
+priv fn first_chars(s: str, n: u64) -> str {
+    let out = ""
+    let k: u64 = 0
+    for c in s.chars() {
+        if k == n { break }
+        std.text.push_char(mut out, c)
+        k += 1
+    }
+    out
+}
+
+/// Whether `line` is only a link: a name of nothing.
+priv fn bare_link(line: str) -> bool {
+    let t = line.trim()
+    (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(" ")
+}
+
+/// Whether `line` is a rule or a heading's underline: only `-`, `*`, `_`, `=` and blanks.
+priv fn rule_line(line: str) -> bool {
+    for i in 0u64..line.len() {
+        let b = line.byte(i)
+        if b != '-' && b != '*' && b != '_' && b != '=' && b != ' ' && b != '\t' { return false }
+    }
+    true
+}
+
+/// Whether byte `n` of `t` ends a mark: a blank, or the end of the line.
+priv fn ends_mark(t: str, n: u64) -> bool { n == t.len() || t.byte(n) == ' ' || t.byte(n) == '\t' }
+
+/// `line` without the marks Markdown puts before a line's words: `# ` to `###### `, `>`, `- `,
+/// `* `, `+ `, `1. ` and `1) `. A mark is one only with a blank after it (`>` alone may have
+/// none): "#123 is broken", "3.5 upgrade", "--no-save" and "-1 is returned" keep theirs.
+priv fn unmarked(line: str) -> str {
+    let t = line.trim()
+    let changed = true
+    while changed && !t.is_empty() {
+        changed = false
+        let first = t.byte(0)
+        let n: u64 = 0
+        if first == '>' {
+            n = 1
+        } else if first == '#' {
+            while n < t.len() && t.byte(n) == '#' { n += 1 }
+            if n > 6 || !ends_mark(t, n) { n = 0 }
+        } else if first == '-' || first == '*' || first == '+' {
+            if ends_mark(t, 1) { n = 1 }
+        } else {
+            let d: u64 = 0
+            while d < t.len() && t.byte(d) >= '0' && t.byte(d) <= '9' { d += 1 }
+            if d > 0 && d <= 9 && d < t.len() && (t.byte(d) == '.' || t.byte(d) == ')') && ends_mark(t, d + 1) { n = d + 1 }
+        }
+        if n > 0 {
+            t = t[n..].trim()
+            changed = true
+        }
+    }
+    t
+}
+
+/// A blank between words.
+priv fn blank(c: std.text.Char) -> bool { c == ' ' || c == '\t' || c == '\r' || c == 0xa0 || c == 0x2028 || c == 0x2029 }
+
+/// A character a title never shows: other control characters, and the marks that turn text's
+/// direction or hide in it (a name is shown among others, and must not turn theirs).
+priv fn unseen(c: std.text.Char) -> bool {
+    c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x061c || c == 0x200b || c == 0x200e || c == 0x200f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0xfeff
+}
+
+/// What may stand before emphasis that opens: a bracket or a quote.
+priv fn opens_after(c: std.text.Char) -> bool { c == '(' || c == '[' || c == '"' || c == '\'' }
+
+/// Whether emphasis closes before `cs[j]`: punctuation after a word, a full stop only at its
+/// end ("__init__.py" keeps its marks).
+priv fn closes_before(cs: Vec<std.text.Char>, j: u64) -> bool {
+    let c = cs[j]
+    if c == '.' { return j + 1 == cs.len() || blank(cs[j + 1]) }
+    c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == ')' || c == ']' || c == '"' || c == '\''
+}
+
+/// `s` as words: code marks taken out with what they hold kept as it is, emphasis taken out only
+/// where it is emphasis (a pair of the same run at a word's edges: "**bold** words", never
+/// "user_id" or "a*b"), characters a title never shows dropped, and every run of blanks one space.
+priv fn plain_words(s: str) -> str {
+    let cs: Vec<std.text.Char> = []
+    for c in s.chars() { cs.push(c) }
+    let n = cs.len()
+    let drop: Vec<bool> = []
+    let code: Vec<bool> = []
+    for _ in 0u64..n {
+        drop.push(false)
+        code.push(false)
+    }
+    // Code: each run of backticks goes; between a pair, nothing is read as emphasis.
+    let opened = false
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if cs[i] != '`' {
+            i += 1
+            continue
+        }
+        let j = i
+        while j < n && cs[j] == '`' {
+            drop[j] = true
+            j += 1
+        }
+        if opened {
+            for k in from..i { code[k] = true }
+            opened = false
+        } else {
+            opened = true
+            from = j
+        }
+        i = j
+    }
+    // Emphasis: a run that opens (a blank or a bracket before it, a word after) waits for a run of
+    // the same mark and length that closes (a word before it, a blank or punctuation after).
+    let open_at: Vec<u64> = []
+    let open_len: Vec<u64> = []
+    i = 0
+    while i < n {
+        let c = cs[i]
+        if code[i] || (c != '*' && c != '_') {
+            i += 1
+            continue
+        }
+        let j = i
+        while j < n && cs[j] == c && !code[j] { j += 1 }
+        let opens = j < n && !blank(cs[j]) && (i == 0 || blank(cs[i - 1]) || opens_after(cs[i - 1]))
+        let closes = i > 0 && !blank(cs[i - 1]) && (j == n || blank(cs[j]) || closes_before(cs, j))
+        let matched = false
+        if closes {
+            let k = open_at.len()
+            while k > 0 && !matched {
+                k -= 1
+                if cs[open_at[k]] == c && open_len[k] == j - i {
+                    for m in open_at[k]..open_at[k] + open_len[k] { drop[m] = true }
+                    for m in i..j { drop[m] = true }
+                    open_at.truncate(k)
+                    open_len.truncate(k)
+                    matched = true
+                }
+            }
+        }
+        if !matched && opens {
+            open_at.push(i)
+            open_len.push(j - i)
+        }
+        i = j
+    }
+    let out = ""
+    let gap = false
+    for k in 0u64..n {
+        if drop[k] { continue }
+        let c = cs[k]
+        if blank(c) {
+            if !out.is_empty() { gap = true }
+            continue
+        }
+        if unseen(c) { continue }
+        if gap {
+            out = "$out "
+            gap = false
+        }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+/// How many bytes `c` takes in UTF-8.
+priv fn utf8_len(c: std.text.Char) -> u64 {
+    if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+}
+
+/// At most `NAME_CHARS` characters and `MAX_NAME_BYTES` bytes of `s`, cut at the last word that
+/// fits, with `…` after a cut.
+priv fn cut_at_word(s: str) -> str {
+    let chars: Vec<std.text.Char> = []
+    for c in s.chars() { chars.push(c) }
+    if chars.len() <= NAME_CHARS && s.len() <= MAX_NAME_BYTES { return s.clone() }
+    // The most characters that fit with the ellipsis (three bytes) after them.
+    let fit: u64 = 0
+    let bytes: u64 = 0
+    while fit < chars.len() && fit < NAME_CHARS - 1 && bytes + utf8_len(chars[fit]) <= MAX_NAME_BYTES - 3 {
+        bytes += utf8_len(chars[fit])
+        fit += 1
+    }
+    let at = fit
+    while at > 0 && chars[at] != ' ' { at -= 1 }
+    // One long word: cut it where it is.
+    if at == 0 { at = fit }
+    let kept = ""
+    for i in 0u64..at { std.text.push_char(mut kept, chars[i]) }
+    "${kept.trim()}…"
+}
+
+/// A first name from `prompt`: its first line that is not a code fence, a fenced block's inside, a
+/// bare link, a rule or empty, without Markdown's marks, cut at a word. "" when it has none, or
+/// when what it would be is a name a person could not give.
+pub fn name_from_prompt(prompt: str) -> str {
+    let fenced = false
+    for line in prompt.lines() {
+        let t = line.trim()
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fenced = !fenced
+            continue
+        }
+        if fenced || t.is_empty() || bare_link(t) || rule_line(t) { continue }
+        let name = cut_at_word(plain_words(unmarked(first_chars(t, NAME_READ_CHARS))))
+        if name.is_empty() { continue }
+        if (RenameDraft { name: name.clone() }).problem() != "" || name.trim() != name { return "" }
+        return name
+    }
+    ""
+}

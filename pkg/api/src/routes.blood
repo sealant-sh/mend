@@ -180,12 +180,14 @@ pub enum Route {
     ListTerminals
     /// The owner closes one of the session's terminals, attached or detached: its shell stops.
     CloseTerminal
+    /// The owner gives the session a title: what lists and its page show.
+    RenameSession
 }
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
      .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .RenameProject, .ProjectDeletion, .DeleteProject, .ChangeAddress, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .OperatorEnable, .ServerReports, .OperatorReports, .SetReports, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
-     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest, .NetworkPolicy, .SetNetwork, .ProjectEnv, .SetEnv, .OpenTerminal, .ListTerminals, .CloseTerminal]
+     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest, .NetworkPolicy, .SetNetwork, .ProjectEnv, .SetEnv, .OpenTerminal, .ListTerminals, .CloseTerminal, .RenameSession]
 }
 
 /// `GET` or `POST`.
@@ -195,7 +197,7 @@ pub fn Route.method(r: Route) -> str {
         .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .RenameProject | .DeleteProject | .ChangeAddress | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable | .SetReports => "POST",
         .AnswerRequest | .ConnectLogin | .RemoveLogin => "POST",
         .ChangeMachine | .EvictMachine | .MarkSession => "POST",
-        .ConnectGitLogin | .RemoveGitLogin | .AnswerGit | .AskPullRequest | .MergePullRequest | .SetNetwork | .SetEnv | .OpenTerminal | .CloseTerminal => "POST",
+        .ConnectGitLogin | .RemoveGitLogin | .AnswerGit | .AskPullRequest | .MergePullRequest | .SetNetwork | .SetEnv | .OpenTerminal | .CloseTerminal | .RenameSession => "POST",
         _ => "GET",
     }
 }
@@ -270,6 +272,7 @@ pub fn Route.pattern(r: Route) -> str {
         .ProjectEnv | .SetEnv => "/projects/{id}/env",
         .OpenTerminal | .ListTerminals => "/sessions/{id}/terminals",
         .CloseTerminal => "/sessions/{id}/terminals/{terminal}/close",
+        .RenameSession => "/sessions/{id}/title",
         .ListMachines => "/machines",
         .ChangeMachine => "/machines/{id}",
         .EvictMachine => "/machines/{id}/remove",
@@ -378,6 +381,7 @@ pub fn Route.id(r: Route) -> u32 {
         .OpenTerminal => 72,
         .ListTerminals => 73,
         .CloseTerminal => 74,
+        .RenameSession => 98,
     }
 }
 

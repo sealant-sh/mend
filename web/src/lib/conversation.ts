@@ -249,6 +249,10 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
     case "session.deleted":
       // The server's words when there is more to say (its project deleted, and by whom).
       return note(c, e.seq, e.kind, e.data.words === undefined || e.data.words === "" ? "The session was deleted." : sentence(e.data.words), "warning");
+    case "session.renamed":
+      // The name is the header's, read from the session; a note in the transcript for each rename, or
+      // for the first prompt naming it, would say nothing a person acts on.
+      return c;
     case "login.refused":
       return note(c, e.seq, e.kind, sentence(e.data.reason), "warning");
     case "restore.chosen":

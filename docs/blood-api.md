@@ -107,6 +107,8 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
   the id. Their reasons are
   the server's words for each state; what a machine, the store or git said stays on the thing's
   own route (`mend saves`, `mend land`).
+- `session.renamed` `{title}`: the session's name, written when its owner renames it or its
+  first prompt names it.
 - `session.waiting` is written when the words a session waits with change, and only then,
   compared in the UPDATE itself. The words never hold what changes by itself, such as a count or a
   time.
@@ -184,6 +186,15 @@ What a list of sessions shows, and how a page keeps it right without reading any
   place the codes live: the engine says a wait only with one of them, and the summary maps each by
   it. Not an `enum`: a newer server's code reads as text, never as an answer that does not decode.
 - `POST /sessions/{id}/mark` marks a session done, or snoozed until a time, for the person only.
+- `POST /sessions/{id}/title` `{name}` renames a session, for its owner only (`RenameSession`):
+  `renamed`, or `unchanged` for the name it has. A session made with no name takes one from its
+  first prompt, with no model pass (`api.name_from_prompt`: the first line of words outside a code
+  fence; Markdown's line marks dropped only with a blank after them, emphasis only in pairs at a
+  word's edges, backticks with what they hold kept; no control characters or marks that turn the
+  text's direction; cut at a word within 60 characters and 200 bytes). A name that would not pass
+  the route's own check is no name: a prompt never fails for its name. A name a person gave is
+  kept.
+  Either way the summary's `title` moves, and `session.renamed` `{title}` is on the record.
 - `Me.single_organization` says a page need not name the organization.
 
 How it holds:

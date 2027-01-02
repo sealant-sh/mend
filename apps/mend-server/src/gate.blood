@@ -43,6 +43,7 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .CreateSession => .Asks { action: .CreateSession, subject: .Body },
         .GetSession | .Events | .Diff | .Saves | .Checkpoints | .Landings => .Asks { action: .ReadSession, subject: .Path },
         .SendPrompt | .Interrupt => .Asks { action: .Steer, subject: .Path },
+        .RenameSession => .Asks { action: .RenameSession, subject: .Path },
         .StopSession => .Asks { action: .StopSession, subject: .Path },
         .Export => .Asks { action: .Export, subject: .Path },
         .Discard => .Asks { action: .Discard, subject: .Path },
