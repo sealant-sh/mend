@@ -848,6 +848,48 @@ test "a save worker that does nothing is ended and the save asked again, one tha
 }
 
 @tag("guest-bin")
+@timeout(ms: 600_000)
+test "a checkpoint waits for the repository's own save alone: with a build directory's save held still, it is saved in seconds" {
+    provide { linux.Sys, std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "markrepo")?
+        let stall = "${a.dir}/stall"
+        // The build directories' worker held still, and never ended for it in this test.
+        a.env = "MEND_GUEST_TEST_STALL_MS=3600000 MEND_GUEST_TEST_STALL_FILE='$stall' MEND_GUEST_TEST_STALL_CHAIN=bulk"
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        // A change in node_modules: the build directories' next save takes the hold.
+        let _ = bash("printf '1\\n' > '$stall' && printf 'more\\n' >> '${a.repo}/node_modules/pkg/i.js'")?
+        let t_held = now()
+        let held = false
+        while !held && now() - t_held < 240_000 {
+            held = (bash("cat '$stall'")?).trim() == "0"
+            if !held { let _ = Sys.sleep_ms(200) }
+        }
+        assert held
+        // The repository changed meanwhile: its checkpoint, with the build directories' save still held.
+        let before = chain_n(a, "repo")?
+        let _ = bash("printf 'checkpoint\\n' >> '${a.repo}/a.txt'")?
+        let t0 = now()
+        let got = call(a, .Save { final_save: false, stop: 0, mark: true }, 120_000)?
+        let took = now() - t0
+        let repo_n = match got {
+            .Saved { heads } => (heads.find { h => h.chain == "repo" } ?? guestproto.Head { chain: "", id: [], n: 0 }).n,
+            _ => 0,
+        }
+        let _ = dbg("the checkpoint with a build directory's save held still took $took ms: ${std.text.show(got)}")
+        assert repo_n > before
+        assert took < 10_000
+        a.done()
+    }
+}
+
+@tag("guest-bin")
 @timeout(ms: 300_000)
 test "a chain whose watches run out is walked, and its changes are saved within its longest wait" {
     provide { linux.Sys, std.sys.Host, Sys } {

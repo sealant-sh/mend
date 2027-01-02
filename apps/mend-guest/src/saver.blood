@@ -70,6 +70,11 @@ priv struct Job {
     looked: u64 = 0
     /// Ended by this guest for having read, written and computed nothing for `Saver.stall_ms`.
     stalled: bool = false
+    /// How long, counted by looks, it has waited for the disk, or been ended and not reaped:
+    /// past `HUNG_MS` the marks that wait for it are answered (`answer_hung`).
+    hung: u64 = 0
+    /// Its marks' waiters were answered so.
+    hung_said: bool = false
 }
 
 priv struct Asked {
@@ -137,6 +142,20 @@ pub const STALL_MS: u64 = 60_000
 /// How many workers of one save asked for (a checkpoint, a final save) may be ended as stuck: the
 /// ask is made again after the first, and fails in words after the last.
 pub const STALL_TRIES: u64 = 2
+
+/// How long a worker may wait for the disk, or stay unreaped once ended, before the checkpoints
+/// that wait for it are answered in words: a disk that does not answer (a dead mount, a broken
+/// disk) never lets the call come back, and no signal ends it. The worker itself is left.
+pub const HUNG_MS: u64 = 300_000
+
+/// What a checkpoint that waits for a hung worker is answered with.
+pub const HUNG_WORDS: str = "the disk is not answering: its save has waited on it for 5 min"
+
+/// Whether a save asked for waits for `j`: a checkpoint (a mark that is not a final save) waits
+/// only for a worker of the repository's chain, or one of every chain; anything else for any.
+pub fn asked_waits_for(mark: bool, final_save: bool, chain: str) -> bool {
+    if mark && !final_save { chain == "repo" || chain == "all" } else { true }
+}
 
 /// One look at a worker's progress. `prev` is its work counter at the last look and `seen` now
 /// (none when it could not be read, which is never taken for stuck); `in_disk` says one of its
@@ -246,6 +265,7 @@ priv fn helper_env() -> Vec<str> needs { std.sys.Env } {
     let env: Vec<str> = ["PATH=/usr/bin:/bin"]
     if std.sys.Env.var("MEND_GUEST_SLOW_MS") is .Some(v) { env.push("MEND_GUEST_SLOW_MS=$v") }
     if std.sys.Env.var("MEND_GUEST_TEST_STALL_FILE") is .Some(v) { env.push("MEND_GUEST_TEST_STALL_FILE=$v") }
+    if std.sys.Env.var("MEND_GUEST_TEST_STALL_CHAIN") is .Some(v) { env.push("MEND_GUEST_TEST_STALL_CHAIN=$v") }
     env
 }
 
@@ -330,14 +350,32 @@ priv fn ChainRun.due(c: ChainRun) -> u64 {
 /// Ends each worker that has read, written and computed nothing for `stall_ms`: this guest's own
 /// child, by its pid. Its end is then reaped as any other's (`reaped`), which asks a save asked
 /// for once more, and says why.
-priv fn Saver.end_stuck(mut sv: Saver, now: u64) needs { std.Log, Sys, std.sys.Fs } {
+priv fn Saver.end_stuck(mut sv: Saver, mut clients: Vec<Client>, now: u64) needs { std.Log, Sys, std.sys.Fs } {
     let look = stall_look_ms(sv.stall_ms)
+    let hung: Vec<str> = []
     for j in mut sv.jobs {
-        if j.stalled { continue }
         // The loop ticks at every event: a worker is looked at once each `look`, not at each. A
         // clock that went back looks at once, and starts counting from there.
         if now >= j.looked && now < j.looked + look { continue }
-        let (work, still, stuck) = stall_step(j.work, worker_work(j.pid), worker_in_disk(j.pid), j.still, j.looked, now, sv.stall_ms, look)
+        let gap = if now > j.looked { std.num.min(now - j.looked, 2 * look) } else { 0 }
+        let in_disk = worker_in_disk(j.pid)
+        // Waiting for the disk, or ended and not gone: the time its checkpoints have waited on it.
+        if in_disk || j.stalled { j.hung += gap } else { j.hung = 0 }
+        if j.hung >= HUNG_MS && !j.hung_said {
+            j.hung_said = true
+            hung.push(j.chain.clone())
+            std.Log.log(.Error, "guest.saver", "a save of ${j.chain} has waited on the disk for ${HUNG_MS / 60_000} min: the checkpoints that wait for it are answered, and it is left", [.Str(telemetry.ERROR_KIND, "save.hung"), .Str(telemetry.ERROR_PLACE, "guest.saver.end_stuck")])
+            // Its own waiters, when it is a checkpoint's.
+            if j.mark && !j.final_save {
+                let r: guestproto.Reply = .Failed { error: .NotSaved { why: .Failed, detail: HUNG_WORDS, paths: [], count: 0 } }
+                for w in std.mem.replace(mut j.waiters, []) { reply_to(mut clients, w, r) }
+            }
+        }
+        if j.stalled {
+            j.looked = now
+            continue
+        }
+        let (work, still, stuck) = stall_step(j.work, worker_work(j.pid), in_disk, j.still, j.looked, now, sv.stall_ms, look)
         j.work = work
         j.still = still
         j.looked = now
@@ -346,6 +384,19 @@ priv fn Saver.end_stuck(mut sv: Saver, now: u64) needs { std.Log, Sys, std.sys.F
         let _ = Sys.kill(j.pid, SIGKILL)
         std.Log.log(.Warn, "guest.saver", "a save of ${j.chain} read, wrote and computed nothing for ${sv.stall_ms / 1_000} s: its worker is ended${if j.asked { ", and the save asked again" } else { "" }}", [.Str(telemetry.OUTCOME, "save.stalled")])
     }
+    // The checkpoints asked for that wait for a hung worker are answered too: nothing will let
+    // them start.
+    if hung.is_empty() { return }
+    let kept: Vec<Asked> = []
+    for a in std.mem.replace(mut sv.asked, []) {
+        if a.mark && !a.final_save && hung.any({ c => asked_waits_for(true, false, c) }) {
+            let r: guestproto.Reply = .Failed { error: .NotSaved { why: .Failed, detail: HUNG_WORDS, paths: [], count: 0 } }
+            for w in a.waiters { reply_to(mut clients, w, r) }
+        } else {
+            kept.push(a.clone())
+        }
+    }
+    sv.asked = kept
 }
 
 /// The next moment anything here is due, for the loop's sleep.
@@ -358,7 +409,7 @@ pub fn Saver.next_due(sv: Saver, now: u64) -> u64 {
     }
     // A worker that ends wakes the loop by its SIGCHLD: what waits for one need not be looked
     // at before, or the loop would never sleep.
-    if !sv.asked.is_empty() && sv.jobs.is_empty() { return now }
+    if !sv.asked.is_empty() && !sv.jobs.any({ j => asked_waits_for(sv.asked[0].mark, sv.asked[0].final_save, j.chain) }) { return now }
     if sv.shippers_due() is .Some(t) { due = std.num.min(due, t) }
     if !sv.jobs.is_empty() { due = std.num.min(due, now + stall_look_ms(sv.stall_ms)) }
     if sv.sweep_due && sv.jobs.is_empty() { return now }
@@ -377,7 +428,7 @@ priv fn Saver.slot_busy(sv: Saver, small: bool) -> bool {
 
 /// Moves saving on: a request's save once nothing else runs, and each chain when it is due.
 pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<i32>) needs { std.Log, Sys, capture.disk.Sys, std.sys.Env, std.sys.Fs } {
-    sv.end_stuck(now)
+    sv.end_stuck(mut clients, now)
     sv.answer_shippers(mut clients, now, true)
     if sv.jobs.is_empty() {
         let n = sv.sweep()
@@ -405,9 +456,10 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         }
     }
     if !sv.asked.is_empty() {
-        if !sv.jobs.is_empty() {
+        let (first_mark, first_final) = (sv.asked[0].mark, sv.asked[0].final_save)
+        if sv.jobs.any({ j => asked_waits_for(first_mark, first_final, j.chain) }) {
             // A final save stops automatic saves now: what they read would change under them.
-            if sv.asked[0].final_save {
+            if first_final {
                 for j in sv.jobs { if !j.asked { let _ = Sys.kill(j.pid, SIGKILL) } }
             }
             return
@@ -430,7 +482,11 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
                 }
             }
         }
-        let args: Vec<str> = ["save", "--state", sv.state.clone(), "--chain", "all"]
+        // A checkpoint is the repository's alone: it waits for no other chain's save, and saves
+        // no other chain (a build directory's first save may take minutes).
+        let only_repo = a.mark && !a.final_save
+        let chain = if only_repo { "repo" } else { "all" }
+        let args: Vec<str> = ["save", "--state", sv.state.clone(), "--chain", chain.clone()]
         if a.mark { args.push("--mark") }
         if a.final_save {
             args.push("--final")
@@ -447,11 +503,12 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             return
         }
         for c in mut sv.chains {
+            if only_repo && c.def.name != "repo" { continue }
             c.running = true
             c.pending = false
             c.snapped = now
         }
-        sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true, taken: sv.ev.taken, mark: a.mark, stop: a.stop, stalls: a.stalls, looked: now })
+        sv.jobs.push(Job { pid, run, chain, final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true, taken: sv.ev.taken, mark: a.mark, stop: a.stop, stalls: a.stalls, looked: now })
         return
     }
     for i in 0..sv.chains.len() {

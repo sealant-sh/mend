@@ -457,9 +457,12 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
 
 /// For tests (`MEND_GUEST_TEST_STALL_FILE`): a worker that finds a count above 0 in that file takes
 /// one from it and then sits still, reading, writing and computing nothing, until it is ended.
-priv fn stall_for_tests() needs { std.sys.Env, std.sys.Fs, Sys } {
+/// With `MEND_GUEST_TEST_STALL_CHAIN`, only a worker of a chain whose name starts so.
+priv fn stall_for_tests(chain: str) needs { std.sys.Env, std.sys.Fs, Sys } {
     let path = std.sys.Env.var("MEND_GUEST_TEST_STALL_FILE") ?? ""
     if path.is_empty() { return }
+    let only = std.sys.Env.var("MEND_GUEST_TEST_STALL_CHAIN") ?? ""
+    if !only.is_empty() && !chain.starts_with(only) { return }
     let n: Option<u64> = try std.num.parse_u64((std.sys.Fs.read_text(path) ?? "").trim())
     let left = n ?? 0
     if left == 0 { return }
@@ -472,7 +475,7 @@ priv fn stall_for_tests() needs { std.sys.Env, std.sys.Fs, Sys } {
 pub fn run_save(state: str, chain: str, final_save: bool, stop: u64, run: str, mark: bool) -> u8 needs { std.Log, capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Env, std.sys.Fs, Sys } {
     let slow: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_SLOW_MS") ?? "0")
     let slow_ms = slow ?? 0
-    stall_for_tests()
+    stall_for_tests(chain)
     // An automatic save gives way to the workspace; a final one has the machine to itself.
     if !final_save { let _ = Sys.give_way(500) } else { let _ = Sys.give_way(300) }
     let .Some(k) = read_keep(state) else {

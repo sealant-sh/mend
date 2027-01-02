@@ -55,3 +55,16 @@ test "a worker's progress and its disk wait are read from its own /proc files" {
         assert !worker_in_disk(999_999_999)
     }
 }
+
+test "a checkpoint waits only for the repository's own worker, and every other save asked for waits for any" {
+    assert asked_waits_for(true, false, "repo")
+    assert asked_waits_for(true, false, "all")
+    assert !asked_waits_for(true, false, "bulk-linux-amd64")
+    assert !asked_waits_for(true, false, "home")
+    // A final save, and a save asked for that is no checkpoint, wait for every worker.
+    for chain in ["repo", "all", "bulk-linux-amd64", "home"] {
+        assert asked_waits_for(false, false, chain)
+        assert asked_waits_for(true, true, chain)
+        assert asked_waits_for(false, true, chain)
+    }
+}
