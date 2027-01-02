@@ -57,7 +57,9 @@ const signIn = async (page: Page, login: string, password: string) => {
   await page.waitForURL((u) => !u.pathname.startsWith("/sign-in"));
 };
 
-const TITLE = "The cart total ignores quantities. Before you fix it, ask me which colour the total should be.";
+/** A first prompt as a person writes one: its first line is what the server names the session. */
+const PROMPT = "Fix the cart total\n\nIt ignores quantities. Before you fix it, ask me which colour the total should be.";
+const TITLE = "Fix the cart total";
 
 test("the console walked as a person, on a real node", async ({ browser }) => {
   test.setTimeout(1_200_000);
@@ -121,7 +123,7 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   await bea.getByRole("link", { name: "Back to app", exact: true }).click();
   await bea.getByRole("link", { name: "New session", exact: true }).click();
   await bea.getByRole("button", { name: "Claude Code", exact: true }).click();
-  await bea.getByLabel("The first prompt").fill(TITLE);
+  await bea.getByLabel("The first prompt").fill(PROMPT);
   await bea.getByRole("button", { name: "Start session", exact: true }).click();
   await bea.waitForURL((u) => u.pathname.startsWith("/s/"));
   const session = bea.url();
@@ -129,7 +131,7 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   await look(bea, "bea-session-started");
   // The session's own header: the one that holds its title.
   const header = bea.locator("header").filter({ has: bea.getByRole("heading", { level: 1, name: TITLE }) });
-  const row = bea.locator("[data-sidebar=sidebar]").first().getByRole("link", { name: /The cart total ignores quantities/ });
+  const row = bea.locator("[data-sidebar=sidebar]").first().getByRole("link", { name: /Fix the cart total/ });
   // What the agent asks: the header and the inbox say it waits on her, within seconds.
   await expect(bea.getByText("Which colour?").first()).toBeVisible({ timeout: 300_000 });
   await expect(header.getByText("Waiting on you", { exact: true })).toBeVisible({ timeout: 10_000 });
@@ -202,9 +204,9 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   await signIn(phone, "bea", beaPassword);
   await look(phone, "phone-home");
   const toReview = phone.getByRole("list", { name: "To review" });
-  await expect(toReview.getByRole("link", { name: /The cart total ignores quantities/ })).toBeVisible({ timeout: 60_000 });
+  await expect(toReview.getByRole("link", { name: /Fix the cart total/ })).toBeVisible({ timeout: 60_000 });
   await look(phone, "phone-inbox");
-  await toReview.getByRole("link", { name: /The cart total ignores quantities/ }).click();
+  await toReview.getByRole("link", { name: /Fix the cart total/ }).click();
   await phone.waitForURL((u) => u.pathname === new URL(session).pathname);
   await expect(phone.getByRole("article", { name: "Turn 2" })).toContainText("round to whole cents");
   await expect(phone.getByText("Completed", { exact: true })).toBeVisible({ timeout: 300_000 });
