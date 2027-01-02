@@ -185,6 +185,23 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   await bea.getByLabel("Branch").fill("cart-total");
   await tap(bea, "Land");
   await expect(bea.getByText(/mend\/cart-total/).first()).toBeVisible({ timeout: 180_000 });
+  await look(bea, "bea-landing");
+  // What the landing waits on, as a person finds it: the session says "Waiting on you", so the
+  // conversation, and whatever it asks answered as offered.
+  await tap(bea, "Conversation");
+  await bea.waitForTimeout(3000); // wait: a walk, reading what comes
+  await look(bea, "bea-landing-conversation");
+  for (const name of ["Allow", "Use my login", "Yes", "Land it", "Approve", "Publish"]) {
+    const b = bea.getByRole("button", { name, exact: true });
+    if ((await b.count()) > 0 && (await b.first().isVisible())) {
+      await b.first().click();
+      await look(bea, "bea-landing-answered");
+      break;
+    }
+  }
+  await tap(bea, /^Change\b/);
+  // The landing done: a pull request can be asked for.
+  await bea.getByRole("button", { name: "Open a pull request…" }).waitFor({ timeout: 240_000 }).catch(() => {});
   await look(bea, "bea-landed");
   await tap(bea, "Open a pull request…");
   await look(bea, "bea-pull-request-form");
