@@ -26,6 +26,9 @@ pub struct RepoNote {
     /// It names MCP servers of its own (`.mcp.json`, `.codex/config.toml`), which are not started
     /// in a workspace of several yet.
     pub servers: bool = false
+    /// It has hooks or project settings of its own (`.claude/settings.json`,
+    /// `.claude/settings.local.json`), which are not loaded automatically in a workspace of several.
+    pub settings: bool = false
 }
 
 /// A name as the note shows it between backticks: a backtick in it is none.
@@ -51,6 +54,7 @@ pub fn note_text(repos: Vec<RepoNote>) -> str {
             lines.push("  Its rules are in ${std.text.join(files, " and ")}: read them before your first change in ${ticked("${r.name}/")}, and follow them there.")
         }
         if r.servers { lines.push("  ${r.name}'s MCP servers aren't started in a project with several repositories yet.") }
+        if r.settings { lines.push("  ${r.name}'s hooks and project settings (${ticked("${r.name}/.claude/")}) aren't loaded automatically in a project with several repositories.") }
     }
     lines.push("")
     lines.push("Run git commands inside a repository, never here: this directory is not one.")

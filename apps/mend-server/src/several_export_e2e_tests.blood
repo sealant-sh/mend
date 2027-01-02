@@ -62,7 +62,7 @@ test "a stale workspace of several repositories exports each repository to its f
         rk.image = image.clone()
         let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
         let egress: Vec<str> = ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"]
-        let server_env: Vec<str> = ["MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_SWEEP_MS=2000", "MEND_SERVER_TEST_EXPORT_SEND_SECS=120", "$SEVERAL_ENV=1"]
+        let server_env: Vec<str> = ["MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_SWEEP_MS=2000", "MEND_SERVER_TEST_EXPORT_SEND_SECS=120"]
         let port = match try free_port(r) {
             .Ok(p) => p,
             .Err(e) => {

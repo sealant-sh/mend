@@ -83,14 +83,20 @@ test "another person's key gets 404 on every session route, the same as a missin
             for _ in 0u64..9 { big.push(mib) }
             big.push("\"}")
             check(mut failures, refused_status(port, "/sessions/$sid/prompts", ada, big)? == 413, "a body over 8 MiB: 413")
-            // A project with no repository, or two, cannot have a session yet, each said as
-            // `session_repos_refusal` says it.
-            for (repos, n) in [("[]", 0i64), (r#"["https://example.com/a.git","https://example.com/b.git"]"#, 2i64)] {
-                let other = call(port, "POST", "/projects", ada, "{\"name\":\"x\",\"repositories\":$repos}")?
+            // A project with no repository or more than 8 cannot have a session, each said as
+            // `session_repos_refusal` says it; a project of 2 can.
+            let nine_urls: Vec<str> = []
+            for i in 1i64..10 { nine_urls.push("\"https://example.com/r$i.git\"") }
+            for (repos, n) in [("[]", 0i64), ("[${std.text.join(nine_urls, ",")}]", 9i64)] {
+                let other = call(port, "POST", "/projects", ada, "{\"name\":\"x-$n\",\"repositories\":$repos}")?
                 let oid = json_field(other.body, "id")
                 let refused = call(port, "POST", "/sessions", ada, "{\"project_id\":\"$oid\"}")?
-                check(mut failures, refused.status == 400 && refused.body.contains(session_repos_refusal(n, false)), "a project with repositories $repos: ${refused.status} ${refused.body}")
+                check(mut failures, refused.status == 400 && refused.body.contains(session_repos_refusal(n)), "a project with $n repositories: ${refused.status} ${refused.body}")
             }
+            let two_proj = call(port, "POST", "/projects", ada, r#"{"name":"x-2","repositories":["https://example.com/a.git","https://example.com/b.git"]}"#)?
+            let two_id = json_field(two_proj.body, "id")
+            let two_sess = call(port, "POST", "/sessions", ada, "{\"project_id\":\"$two_id\"}")?
+            check(mut failures, two_sess.status == 201, "a project with 2 repositories makes a session: ${two_sess.status} ${two_sess.body}")
             check(mut failures, call(port, "POST", "/sessions/$sid/prompts", ada, "{\"text\":")?.status == 400, "broken JSON: 400")
             check(mut failures, call(port, "POST", "/sessions/$sid/prompts", ada, r#"{"text":"   "}"#)?.status == 400, "an empty prompt: 400")
             check(mut failures, call_with(port, "GET", "/sessions/$sid/events", ada, "", "Last-Event-ID: -1\r\n")?.status == 400, "a bad Last-Event-ID: 400")
