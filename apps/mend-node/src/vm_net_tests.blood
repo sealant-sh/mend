@@ -463,17 +463,36 @@ test "vm: Restricted access lets only its hosts through, and curl, git, Python a
 
 // -- Killed in the middle --------------------------------------------------------------------
 
-/// The first process whose command line `pattern` matches. The pattern must not match itself
-/// (`[m]end-…`): the shell that runs pgrep, and its child on its way to becoming `head`, have it
-/// in their command lines.
+/// The first process whose command line `pattern` matches, a plain pattern. Some callers kill the
+/// pid it gives, so it never finds itself: the shell that runs pgrep, and its child on its way to
+/// becoming `head`, have the pattern in their command lines, and pgrep is given it with its first
+/// letter bracketed (`self_blind`), which matches what the pattern does and never that text.
 priv fn pid_of(pattern: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    sh("pgrep -f -- '$pattern' | head -1")?.stdout.trim()
+    sh("pgrep -f -- '${self_blind(pattern)}' | head -1")?.stdout.trim()
+}
+
+/// `pattern` with its first character bracketed (`mend-x` is `[m]end-x`): the same regular
+/// expression, which the text of the pattern itself no longer matches. One that opens with a
+/// character a bracket would change (`[`, `\`, `^`, `.`, `*`, `(`, `+`, `?`, `{`, `|`, `$`) is given
+/// as it is.
+priv fn self_blind(pattern: str) -> str {
+    if pattern.is_empty() { return "" }
+    let first = pattern[0..1].clone()
+    if "[\\^.*(+?{|$".contains(first) { return pattern.clone() }
+    "[$first]${pattern[1..pattern.len()]}"
+}
+
+test "a pgrep pattern is given with its first letter bracketed, so the shell that runs it never matches itself" {
+    assert self_blind("mend-egress serve --config /w/egress/") == "[m]end-egress serve --config /w/egress/"
+    assert self_blind("/tmp/x") == "[/]tmp/x"
+    assert self_blind("[m]end-x") == "[m]end-x"
+    assert self_blind("") == ""
 }
 
 /// The proxy's and the runner's pids for workspace `id`.
 priv fn keepers(r: Net, id: str) -> (str, str) needs { std.sys.Process } fails { std.sys.IoError } {
     let ws = "${r.state}/vm/workspaces/$id/"
-    (pid_of("[m]end-egress serve --config $ws")?, pid_of("[m]end-runner [a-z]* --plan $ws")?)
+    (pid_of("mend-egress serve --config $ws")?, pid_of("mend-runner [a-z]* --plan $ws")?)
 }
 
 /// Kills, with SIGKILL, each of `which` of workspace `id`, the node being `node`, and checks
@@ -484,8 +503,8 @@ priv fn kill_some(r: Net, id: str, which: Vec<str>, node: u64) needs { std.sys.F
     for w in which {
         let p = match w {
             "node" => "$node",
-            "proxy" => pid_of("[m]end-egress serve --config $ws") catch { e => fail io("pgrep", e) },
-            _ => pid_of("[m]end-runner [a-z]* --plan $ws") catch { e => fail io("pgrep", e) },
+            "proxy" => pid_of("mend-egress serve --config $ws") catch { e => fail io("pgrep", e) },
+            _ => pid_of("mend-runner [a-z]* --plan $ws") catch { e => fail io("pgrep", e) },
         }
         want(!p.is_empty(), "the $w of $id runs")?
         pids.push(p)

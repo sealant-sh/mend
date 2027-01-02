@@ -38,6 +38,7 @@ node.a node's own fetch the store did not give is asked for again within the sam
 node.a pack a start made is kept for its set, picked again for that set alone, and dropped when its index does not agree
 node.a pack is kept within the machine's limit and margin, and a kept one goes a day unused
 node.a pack kept once the list stopped naming it is dropped at once, and what a killed node left goes
+node.a pgrep pattern is given with its first letter bracketed, so the shell that runs it never matches itself
 node.a post the server refused says nothing was done only if no post of it was heard, and 408 and 429 are waits
 node.a project's Brokered secret joins the proxy's one set, never opening a host, and a new value leaves the agent as it is
 node.a project's variables and secrets wake no slot, go with the seat before the turn, and reach a slot that has the session at once
