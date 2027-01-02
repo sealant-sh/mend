@@ -1,0 +1,47 @@
+- list:
+  - listitem:
+    - link "Back to app":
+      - /url: /
+- text: Account
+- list:
+  - listitem:
+    - link "Account":
+      - /url: /settings/account
+  - listitem:
+    - link "Logins":
+      - /url: /settings/logins
+  - listitem:
+    - link "Access keys":
+      - /url: /settings/keys
+- text: Organization
+- list:
+  - listitem:
+    - link "Organization":
+      - /url: /settings/organization
+  - listitem:
+    - link "People":
+      - /url: /settings/people
+  - listitem:
+    - link "Activity":
+      - /url: /settings/activity
+- text: Operator
+- list:
+  - listitem:
+    - link "Server":
+      - /url: /settings/server
+- button "Ada Lovelace ada , account menu"
+- main:
+  - navigation "Breadcrumb":
+    - list:
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem: Organization
+  - heading "Organization" [level=1]
+  - paragraph: Everyone in the organization; its owners change it
+  - paragraph: Its name, as everyone in it reads it, and everyone it invites.
+  - region "Name":
+    - heading "Name" [level=2]
+    - paragraph: Name
+    - text: Ada Lovelace's team
+    - button "Rename…"

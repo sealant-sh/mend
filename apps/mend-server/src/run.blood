@@ -821,8 +821,8 @@ pub fn first_link_command(url: str, key_file: str, look: bool) -> u8 needs { std
         // `mend server status`, and leaves the link a person may be using alone.
         let waits: Result<bool, sql.Error> = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.first_run() }
         provide { tls.Disabled } { pool.close() }
-        if waits is .Ok(true) { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("waiting\n").view_of()) }
-        return if waits is .Err(_) { 1 } else { 0 }
+        let wrote = if waits is .Ok(true) { (try std.sys.Stdio.write_out(std.bytes.of_str("waiting\n").view_of())).is_ok() } else { true }
+        return if waits is .Err(_) || !wrote { 1 } else { 0 }
     }
     let made: Result<store.FirstLink, sql.Error> = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         try {

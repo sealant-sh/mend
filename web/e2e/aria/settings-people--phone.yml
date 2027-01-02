@@ -5,12 +5,12 @@
   - paragraph: Organization
   - heading "People" [level=1]
   - paragraph: Everyone in the organization; its owners change it
-  - paragraph: Who is in Ada Lovelace, and the links that bring someone in. Its owners invite, change roles and remove; everyone in it sees who is.
+  - paragraph: Who is in Ada Lovelace's team, and the links that bring someone in. Its owners invite, change roles and remove; everyone in it sees who is.
   - region "Invitations":
     - heading "Invitations" [level=2]
     - paragraph: A link that brings one person in. Each works once, until it expires or is revoked.
     - group "A link shown once":
-      - paragraph: "This link brings whoever you give it to into Ada Lovelace as a member, until DAY. It's shown once: copy it now."
+      - paragraph: "This link brings whoever you give it to into Ada Lovelace's team as a member, until DAY. It's shown once: copy it now."
       - paragraph: http://HOST/join#TOKEN
       - button "Copy link"
       - button "Done"
@@ -20,7 +20,7 @@
         - button "Revoke the invitation for For Grace": Revoke
   - region "Members":
     - heading "Members" [level=2]
-    - paragraph: 2 people in Ada Lovelace.
+    - paragraph: 2 people in Ada Lovelace's team.
     - paragraph: Ada Lovelace (ada), you
     - text: Owner · joined DAY Role of Ada Lovelace (ada)
     - combobox "Role of Ada Lovelace (ada)":
@@ -35,6 +35,6 @@
     - button "Remove Bea Example (bea)…": Remove…
   - region "Leaving":
     - heading "Leaving" [level=2]
-    - paragraph: Leave Ada Lovelace
+    - paragraph: Leave Ada Lovelace's team
     - text: You stop seeing its projects and sessions.
     - button "Leave…"

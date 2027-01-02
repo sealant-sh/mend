@@ -1,11 +1,11 @@
-- alertdialog "Remove Bea Example (bea) from Ada Lovelace?":
-  - heading "Remove Bea Example (bea) from Ada Lovelace?" [level=2]
+- alertdialog "Remove Bea Example (bea) from Ada Lovelace's team?":
+  - heading "Remove Bea Example (bea) from Ada Lovelace's team?" [level=2]
   - paragraph: "What happens:"
   - list:
     - listitem: Their sessions are saved and stopped now, never discarded, and prompts of theirs still queued are dropped. Everyone who sees a session's project can still read it.
     - listitem: Their private projects stay, unseen; an owner can take one over.
     - listitem: Their own machines take no new work, and are cut off in an hour; what those didn't save stays on them.
-    - listitem: Their logins in running workspaces end at once, and their access keys for Ada Lovelace are revoked.
+    - listitem: Their logins in running workspaces end at once, and their access keys for Ada Lovelace's team are revoked.
     - listitem: "They can be invited again: they come back with their login and password, but not their old access keys."
   - button "Keep Bea Example"
   - button "Remove Bea Example (bea)"

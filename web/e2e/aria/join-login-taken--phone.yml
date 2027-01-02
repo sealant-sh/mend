@@ -1,8 +1,8 @@
 - main:
-  - heading "Join Ada Lovelace" [level=1]
+  - heading "Join Ada Lovelace's team" [level=1]
   - paragraph: HOST
-  - paragraph: You're invited to join Ada Lovelace as a member. Make your account to accept.
-  - form "Join Ada Lovelace":
+  - paragraph: You're invited to join Ada Lovelace's team as a member. Make your account to accept.
+  - form "Join Ada Lovelace's team":
     - group:
       - text: Your name
       - textbox "Your name": Bea Example
@@ -23,6 +23,6 @@
         - textbox "Confirm password": PASSWORD
         - group:
           - button "Show password"
-    - paragraph: Have an account on this server already? Give its login and password, and you join Ada Lovelace with it.
+    - paragraph: Have an account on this server already? Give its login and password, and you join Ada Lovelace's team with it.
     - status: Fix the field above to go on.
-    - button "Join Ada Lovelace"
+    - button "Join Ada Lovelace's team"
