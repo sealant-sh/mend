@@ -416,10 +416,11 @@ priv fn models(mut s: State, result: std.json.DocNode) -> Vec<agent.ListedModel>
     let it = data.elems()
     while it.next(data) is .Some(m) {
         if s.models.len() >= MAX_MODELS { break }
-        object(m)?
-        let name = optional_text(m, "model")?
-        let id = if name.is_empty() { text(m, "id")? } else { name }
-        let effort = optional_text(m, "defaultReasoningEffort")?
+        if !m.is_object() { continue }
+        let name = soft_text(m, "model")
+        let id = if name.is_empty() { soft_text(m, "id") } else { name }
+        if id.is_empty() { continue }
+        let effort = soft_text(m, "defaultReasoningEffort")
         let default = m.get("isDefault") is .Some(d) && d.as_bool() == .Some(true)
         if default { s.default_model = id.clone() }
         s.models.push((id.clone(), effort.clone()))
@@ -428,6 +429,12 @@ priv fn models(mut s: State, result: std.json.DocNode) -> Vec<agent.ListedModel>
         listed.push(agent.ListedModel { id: id.clone(), name: shown_name(m, id), efforts: efforts_of(m), default_effort: effort, default })
     }
     listed
+}
+
+/// A string field, or "" where it is missing or not a string.
+priv fn soft_text(n: std.json.DocNode, key: str) -> str {
+    if n.get(key) is .Some(v) && v.as_str() is .Some(t) { return t }
+    ""
 }
 
 /// A model's name as Codex shows it, or its id where it gives none that reads.

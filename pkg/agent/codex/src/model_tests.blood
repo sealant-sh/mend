@@ -142,6 +142,19 @@ test "the list a person picks among: hidden models left out, an entry's unreadab
     assert sent(t, "model") == "secret-1"
 }
 
+test "an unreadable entry in model/list is skipped while valid entries stay listed" {
+    let s = fresh()
+    let _ = s.start_thread("/workspace")?
+    let head = "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.180.0 (Linux)\"}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\",\"turns\":[]}}}\n"
+    let list = "{\"id\":3,\"result\":{\"data\":[7,{},{\"model\":9,\"id\":10},{\"id\":\"gpt-5.4\",\"model\":\"gpt-5.4\",\"displayName\":\"GPT-5.4\",\"isDefault\":true,\"defaultReasoningEffort\":42,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"}]},\"oops\",{\"id\":\"gpt-5.4-mini\",\"displayName\":\"Mini\"}]}}\n"
+    let out = feed_text(mut s, "$head$list")
+    let want: agent.Event = .ModelsListed { version: "0.180.0", models: [
+        agent.ListedModel { id: "gpt-5.4", name: "GPT-5.4", efforts: ["low"], default_effort: "", default: true },
+        agent.ListedModel { id: "gpt-5.4-mini", name: "Mini", efforts: [], default_effort: "", default: false },
+    ] }
+    assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }, want]
+}
+
 test "an initialize answer with no version in its user agent says none" {
     let s = fresh()
     let _ = s.start_thread("/workspace")?

@@ -168,7 +168,7 @@ describe("a start's operation ids", () => {
     let n = 0;
     return () => `op-${++n}`;
   };
-  const input = { project: "p1", agent: "codex", text: "Fix the cart" };
+  const input = { project: "p1", agent: "codex", model: "gpt-5.4", effort: "medium", text: "Fix the cart" };
 
   it("sends a try again unchanged under the same ids", () => {
     const id = ids();
@@ -179,8 +179,8 @@ describe("a start's operation ids", () => {
     expect(nextAttempt(made, input, id)).toBe(made);
   });
 
-  it("gives a new session's ids when the text, project or agent changed before it was made", () => {
-    for (const changed of [{ text: "Fix the cart total" }, { project: "p2" }, { agent: "claude" }]) {
+  it("gives a new session's ids when the text, project, agent, model or effort changed before it was made", () => {
+    for (const changed of [{ text: "Fix the cart total" }, { project: "p2" }, { agent: "claude" }, { model: "gpt-5.4-mini" }, { effort: "high" }]) {
       const id = ids();
       const first = nextAttempt(null, input, id);
       const next = nextAttempt(first, { ...input, ...changed }, id);

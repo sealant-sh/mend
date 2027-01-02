@@ -70,7 +70,7 @@ export function HomePage({ person }: { readonly person: string }) {
     setPending(true);
     setFailure(null);
     // The same ids for every try of this start; what changed since gets new ones (attempt.ts).
-    let a = nextAttempt(attempt, { project: chosen, agent, text }, newOperation);
+    let a = nextAttempt(attempt, { project: chosen, agent, model: choice.model, effort: choice.effort, text }, newOperation);
     if (a.session === null) {
       const made = await createSession({ project_id: chosen, agent, title: titleFrom(text), model: choice.model, effort: choice.effort }, a.create);
       if (!made.ok) {

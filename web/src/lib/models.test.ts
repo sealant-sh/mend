@@ -20,13 +20,14 @@ const claude: AgentModels = {
   models: [
     { id: "default", name: "Opus", efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "", default: true },
     { id: "sonnet", name: "Sonnet", efforts: ["low", "high"], default_effort: "", default: false },
+    { id: "haiku", name: "Haiku", efforts: [], default_effort: "", default: false },
   ],
 };
 
 describe("the model pickers", () => {
   it("offer the agent's own list, with one Default that names no model, and only the efforts the chosen model takes", () => {
     expect(choices(codex).map((m) => m.id)).toEqual(["gpt-5.4", "gpt-5.4-mini"]);
-    expect(choices(claude).map((m) => m.id)).toEqual(["sonnet"]);
+    expect(choices(claude).map((m) => m.id)).toEqual(["sonnet", "haiku"]);
     expect(modelLabel(codex, "")).toBe("Default model");
     expect(defaultModel(codex)?.name).toBe("GPT-5.4");
     expect(modelLabel(claude, "")).toBe("Default model");
@@ -39,9 +40,11 @@ describe("the model pickers", () => {
     expect(effortLabel("")).toBe("Default effort");
     expect(effortLabel("xhigh")).toBe("Xhigh effort");
   });
-  it("keep an effort the new model takes, and go back to its default for one it doesn't", () => {
+  it("keep an effort the new model takes, clear it for one that takes none or not that one, and keep it off-list", () => {
     expect(effortFor(codex, "gpt-5.4-mini", "high")).toBe("");
     expect(effortFor(codex, "gpt-5.4", "high")).toBe("high");
+    expect(effortFor(claude, "haiku", "high")).toBe("");
+    expect(effortFor(codex, "gpt-9-typed", "high")).toBe("high");
     expect(effortFor(undefined, "x", "high")).toBe("high");
   });
 });

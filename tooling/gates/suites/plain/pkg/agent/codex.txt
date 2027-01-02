@@ -16,6 +16,7 @@ agent.codex.an early completion waits for the matching request reply
 agent.codex.an effort alone on a process that named no model leaves Codex's model, and goes back to the default effort
 agent.codex.an initialize answer with no version in its user agent says none
 agent.codex.an item no version knows is kept as Other with its type, never dropped
+agent.codex.an unreadable entry in model/list is skipped while valid entries stay listed
 agent.codex.another turn's notifications cannot acknowledge or settle an outgoing start
 agent.codex.approval and early completion maps refuse additional untrusted keys at the bound
 agent.codex.arbitrary and truncated bytes never trap and keep the line buffer bounded
