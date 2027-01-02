@@ -9,6 +9,8 @@ namespace guest
 // 10 s (120 s) when the chain cannot be watched. A failed save is tried again after 2 s, then
 // twice as long each time up to a minute. At most one worker for the repository and the home,
 // and one for build directories, so a long first save of node_modules never holds up an edit.
+// A worker that reads, writes and computes nothing for `STALL_MS` is stuck, and ended
+// (`end_stuck`); one still moving is never ended, however long it runs.
 
 pub struct ChainRun {
     def: ChainDef
@@ -57,6 +59,15 @@ priv struct Job {
     taken: u64 = 0
     /// A checkpoint: the repository saved as a mark.
     mark: bool = false
+    /// The person's stop a final save is for: asked again with it after a stuck worker's end.
+    stop: u64 = 0
+    /// How many workers of this ask were ended as stuck before this one.
+    stalls: u64 = 0
+    /// The worker's work so far (`worker_work`), and when it last moved.
+    work: u64 = 0
+    moved_at: u64 = 0
+    /// Ended by this guest for having read, written and computed nothing for `Saver.stall_ms`.
+    stalled: bool = false
 }
 
 priv struct Asked {
@@ -66,6 +77,8 @@ priv struct Asked {
     /// The person's stop a final save is for.
     stop: u64 = 0
     waiters: Vec<Waiter>
+    /// How many of its workers were ended as stuck.
+    stalls: u64 = 0
 }
 
 /// An object coming in with `PutObject`, a part at a time.
@@ -110,6 +123,54 @@ pub struct Saver {
     priv ev_lost: bool = false
     /// The workspace is about to be removed: nothing starts or goes on.
     priv closed: bool = false
+    /// How long a worker may read, write and compute nothing before it is taken for stuck.
+    priv stall_ms: u64 = STALL_MS
+}
+
+/// How long a save worker may read, write and compute nothing before it is taken for stuck and
+/// ended. One still moving is left alone however long it takes: a first save of a large tree on
+/// a slow disk is honest work.
+pub const STALL_MS: u64 = 60_000
+
+/// How many workers of one save asked for (a checkpoint, a final save) may be ended as stuck: the
+/// ask is made again after the first, and fails in words after the last.
+pub const STALL_TRIES: u64 = 2
+
+/// One look at a worker's progress: its work counter `prev` last time and `seen` now (none when it
+/// could not be read, which is never taken for stuck), when it last moved, and the limit. Returns
+/// the counter and the moment to keep, and whether it is stuck.
+pub fn stall_step(prev: u64, seen: Option<u64>, moved_at: u64, now: u64, limit: u64) -> (u64, u64, bool) {
+    match seen {
+        .None => (prev, now, false),
+        .Some(w) if w != prev => (w, now, false),
+        .Some(w) => (w, moved_at, now >= moved_at + limit),
+    }
+}
+
+/// What worker `pid` has done so far: the bytes it read and wrote through any call
+/// (`/proc/<pid>/io`: rchar, wchar) and the CPU time it used (`/proc/<pid>/stat`: utime, stime),
+/// summed; none when neither can be read.
+priv fn worker_work(pid: i32) -> Option<u64> needs { std.sys.Fs } {
+    let total: u64 = 0
+    let any = false
+    let io = std.sys.Fs.read_text("/proc/$pid/io") ?? ""
+    for l in io.lines() {
+        if l.starts_with("rchar: ") || l.starts_with("wchar: ") {
+            let v: Option<u64> = try std.num.parse_u64(l[7..l.len()].trim())
+            if v is .Some(n) { total += n; any = true }
+        }
+    }
+    let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
+    // The fields after the command's closing parenthesis; utime and stime are the 12th and 13th.
+    let at = stat.rfind(")") ?? stat.len()
+    if at < stat.len() {
+        let fields = stat[at + 1..stat.len()].trim().split(" ")
+        for f in [fields.get_cloned(11) ?? "", fields.get_cloned(12) ?? ""] {
+            let v: Option<u64> = try std.num.parse_u64(f)
+            if v is .Some(n) { total += n; any = true }
+        }
+    }
+    if any { .Some(total) } else { .None }
 }
 
 
@@ -124,6 +185,12 @@ pub fn open_saver(state: str) -> Saver needs { std.Log, Sys, capture.disk.Sys, s
     if wm is .Some(n) { sv.watch_max = n }
     let rm: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_RECONCILE_MS") ?? "")
     if rm is .Some(n) { sv.reconcile_ms = n }
+    let sm: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_TEST_STALL_MS") ?? "")
+    if sm is .Some(n) {
+        sv.stall_ms = n
+        std.Log.log(.Warn, "guest.saver", "MEND_GUEST_TEST_STALL_MS is set: a save worker that does nothing for $n ms is taken for stuck. Never set it on a workspace people use")
+    }
+    if !(std.sys.Env.var("MEND_GUEST_TEST_STALL_FILE") ?? "").is_empty() { std.Log.log(.Warn, "guest.saver", "MEND_GUEST_TEST_STALL_FILE is set: save workers sit still as it says. Never set it on a workspace people use") }
     let dir = capture_dir(state)
     if !make_private(dir) {
         std.Log.log(.Error, "guest.saver", "cannot make $dir: saving is off", [.Str(telemetry.ERROR_PLACE, "guest.saver.open_saver")])
@@ -157,6 +224,7 @@ pub fn open_saver(state: str) -> Saver needs { std.Log, Sys, capture.disk.Sys, s
 priv fn helper_env() -> Vec<str> needs { std.sys.Env } {
     let env: Vec<str> = ["PATH=/usr/bin:/bin"]
     if std.sys.Env.var("MEND_GUEST_SLOW_MS") is .Some(v) { env.push("MEND_GUEST_SLOW_MS=$v") }
+    if std.sys.Env.var("MEND_GUEST_TEST_STALL_FILE") is .Some(v) { env.push("MEND_GUEST_TEST_STALL_FILE=$v") }
     env
 }
 
@@ -238,6 +306,22 @@ priv fn ChainRun.due(c: ChainRun) -> u64 {
     c.snapped + every
 }
 
+/// Ends each worker that has read, written and computed nothing for `stall_ms`: this guest's own
+/// child, by its pid. Its end is then reaped as any other's (`reaped`), which asks a save asked
+/// for once more, and says why.
+priv fn Saver.end_stuck(mut sv: Saver, now: u64) needs { std.Log, Sys, std.sys.Fs } {
+    for j in mut sv.jobs {
+        if j.stalled { continue }
+        let (work, moved, stuck) = stall_step(j.work, worker_work(j.pid), j.moved_at, now, sv.stall_ms)
+        j.work = work
+        j.moved_at = moved
+        if !stuck { continue }
+        j.stalled = true
+        let _ = Sys.kill(j.pid, SIGKILL)
+        std.Log.log(.Warn, "guest.saver", "a save of ${j.chain} read, wrote and computed nothing for ${sv.stall_ms / 1_000} s: its worker is ended${if j.asked { ", and the save asked again" } else { "" }}", [.Str(telemetry.OUTCOME, "save.stalled")])
+    }
+}
+
 /// The next moment anything here is due, for the loop's sleep.
 pub fn Saver.next_due(sv: Saver, now: u64) -> u64 {
     let due = now + 60_000
@@ -250,6 +334,7 @@ pub fn Saver.next_due(sv: Saver, now: u64) -> u64 {
     // at before, or the loop would never sleep.
     if !sv.asked.is_empty() && sv.jobs.is_empty() { return now }
     if sv.shippers_due() is .Some(t) { due = std.num.min(due, t) }
+    if !sv.jobs.is_empty() { due = std.num.min(due, now + std.num.max(sv.stall_ms / 4, 250)) }
     if sv.sweep_due && sv.jobs.is_empty() { return now }
     for c in sv.chains {
         if sv.is_frozen && c.queue.q.repair == 0 { continue }
@@ -266,6 +351,7 @@ priv fn Saver.slot_busy(sv: Saver, small: bool) -> bool {
 
 /// Moves saving on: a request's save once nothing else runs, and each chain when it is due.
 pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<i32>) needs { std.Log, Sys, capture.disk.Sys, std.sys.Env, std.sys.Fs } {
+    sv.end_stuck(now)
     sv.answer_shippers(mut clients, now, true)
     if sv.jobs.is_empty() {
         let n = sv.sweep()
@@ -339,7 +425,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             c.pending = false
             c.snapped = now
         }
-        sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true, taken: sv.ev.taken, mark: a.mark })
+        sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true, taken: sv.ev.taken, mark: a.mark, stop: a.stop, stalls: a.stalls, moved_at: now })
         return
     }
     for i in 0..sv.chains.len() {
@@ -359,7 +445,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         sv.chains[i].running = true
         sv.chains[i].pending = false
         sv.chains[i].snapped = now
-        sv.jobs.push(Job { pid, run, chain: name, final_save: false, small })
+        sv.jobs.push(Job { pid, run, chain: name, final_save: false, small, moved_at: now })
     }
 }
 
@@ -560,6 +646,21 @@ pub fn Saver.reaped(mut sv: Saver, mut clients: Vec<Client>, pid: i32, out: [i32
             std.Log.log(.Error, "guest.saver", "saving ${c.def.name} failed: $detail", [.Str(telemetry.ERROR_PLACE, "guest.saver.reaped")])
             if failure.is_none() { failure = .Some(.NotSaved { why, detail, paths, count }) }
         }
+    }
+    if job.stalled {
+        let secs = sv.stall_ms / 1_000
+        for c in mut sv.chains {
+            if job.chain == "all" || job.chain == c.def.name { c.error = "its save read, wrote and computed nothing for $secs s and was ended" }
+        }
+        if job.asked && job.stalls + 1 < STALL_TRIES {
+            // Asked again, first: what waits for it waits on.
+            let rest = std.mem.replace(mut sv.asked, [])
+            sv.asked.push(Asked { final_save: job.final_save, mark: job.mark, stop: job.stop, waiters: job.waiters.clone(), stalls: job.stalls + 1 })
+            for a in rest { sv.asked.push(a.clone()) }
+            sv.sweep_due = true
+            return true
+        }
+        failure = .Some(.NotSaved { why: .Failed, detail: if job.asked { "its save read, wrote and computed nothing for $secs s, ${job.stalls + 1} times, and was ended each time" } else { "its save read, wrote and computed nothing for $secs s and was ended" }, paths: [], count: 0 })
     }
     let reply: guestproto.Reply = match failure {
         .Some(e) => .Failed { error: e },

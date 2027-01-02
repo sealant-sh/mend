@@ -1,0 +1,38 @@
+namespace guest
+
+// A save worker's stall: when a worker counts as stuck, by its progress and never by its time.
+
+test "a worker that moves is never stuck however long it runs, and one that does nothing is stuck at the limit" {
+    // It moved: the moment is now.
+    assert stall_step(10, .Some(11), 0, 5_000, 2_000) == (11, 5_000, false)
+    // It did nothing since: stuck only once the limit has passed since it last moved.
+    assert stall_step(11, .Some(11), 5_000, 6_999, 2_000) == (11, 5_000, false)
+    assert stall_step(11, .Some(11), 5_000, 7_000, 2_000) == (11, 5_000, true)
+    // A long run that keeps moving is never stuck.
+    let (w, at, stuck) = (0u64, 0u64, false)
+    for t in 1u64..1_000 {
+        let (w2, at2, s2) = stall_step(w, .Some(w + 1), at, t * 1_000, 2_000)
+        w = w2
+        at = at2
+        stuck = stuck || s2
+    }
+    assert !stuck
+    // What cannot be read is never taken for stuck.
+    assert stall_step(11, .None, 0, 1_000_000, 2_000) == (11, 1_000_000, false)
+}
+
+test "a worker's progress is read from its own /proc files, and grows as it works" {
+    provide { std.sys.Host, Sys } {
+        let me = Sys.getpid()
+        let before = worker_work(me) ?? 0
+        assert before > 0
+        // Some reading and computing of its own.
+        let n: u64 = 0
+        for _ in 0..50 { n += (std.sys.Fs.read_text("/proc/version") ?? "").len() }
+        assert n > 0
+        let after = worker_work(me) ?? 0
+        assert after > before
+        // A process that is not there has none.
+        assert worker_work(999_999_999).is_none()
+    }
+}

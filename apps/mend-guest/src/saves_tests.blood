@@ -806,6 +806,49 @@ priv fn chain_n(r: Rig, chain: str) -> u64 needs { Sys } fails { Broke } {
 
 @tag("guest-bin")
 @timeout(ms: 300_000)
+test "a save worker that does nothing is ended and the save asked again, one that does nothing twice fails in words, and saving goes on" {
+    provide { linux.Sys, std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "stall")?
+        let stall = "${a.dir}/stall"
+        a.env = "MEND_GUEST_TEST_STALL_MS=2000 MEND_GUEST_TEST_STALL_FILE='$stall'"
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        let log = "${a.dir}/guest.log"
+        assert bash_ok("grep -q 'MEND_GUEST_TEST_STALL_MS is set' '$log'")
+        // One worker that sits still: ended after 2 s of nothing, the save asked again, and saved.
+        let _ = bash("printf '1\\n' > '$stall'")?
+        let t0 = now()
+        let one = save(a, false)?
+        let took = now() - t0
+        if !(one is .Saved { .. }) { let _ = dbg("one still worker: ${std.text.show(one)}") }
+        assert one is .Saved { .. }
+        assert took >= 2_000 && took < 60_000
+        assert bash_ok("grep -q 'read, wrote and computed nothing for 2 s: its worker is ended, and the save asked again' '$log'")
+        assert (bash("cat '$stall'")? ).trim() == "0"
+        // Two in a row: the save fails, saying what happened.
+        let _ = bash("printf '2\\n' > '$stall'")?
+        let two = save(a, false)?
+        let said = match two {
+            .Failed { error: .NotSaved { detail, .. } } => detail.clone(),
+            other => std.text.show(other),
+        }
+        if !said.contains("2 times, and was ended each time") { let _ = dbg("two still workers: $said") }
+        assert said.contains("read, wrote and computed nothing for 2 s, 2 times, and was ended each time")
+        // With nothing held, saving goes on.
+        let three = save(a, false)?
+        assert three is .Saved { .. }
+        a.done()
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 300_000)
 test "a chain whose watches run out is walked, and its changes are saved within its longest wait" {
     provide { linux.Sys, std.sys.Host, Sys } {
         let .Some(bin) = guest_bin() else {

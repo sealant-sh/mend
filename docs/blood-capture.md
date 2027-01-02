@@ -348,7 +348,13 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
 2. **Snap and restore in the guest.** `mend-guest` saves the workspace's three chains into a store on
    its own disk, on the cadence above, makes the final save from a frozen workspace, and restores a
    save before anything runs, with the sealantd scenarios ported as a list first
-   (`apps/mend-guest/README.md`). Built.
+   (`apps/mend-guest/README.md`). Built. A save worker that reads, writes and computes nothing for
+   60 s is taken for stuck and ended by the guest, its parent, by its pid (`STALL_MS`: by
+   progress, from the worker's `/proc/<pid>/io` and CPU time, never by how long it has run, so a
+   long first save that keeps moving is left alone). A save asked for (a checkpoint, a final save)
+   is asked again after the first such end and fails in words after the second: the turn whose
+   checkpoint it was settles with "no checkpoint" and why, not after the node's 3 × 600 s. An
+   automatic save goes on with its usual backoff.
 3. **Ship and register.** The queue (`pkg/capture`), the node relay, the server's chain and lease in
    `pkg/store`, and objects on disk or S3. Killing the guest, the node and the server at every step
    in Docker loses nothing. A person sees `saved` after a Stop. Built: `docs/blood-capture-step3.md`.
