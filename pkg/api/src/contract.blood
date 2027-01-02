@@ -178,7 +178,7 @@ priv fn route_contract(r: Route) -> Contract {
         .Me => plain([ok(200, .Me)], .None, []),
         .SwitchOrg => plain([ok(200, .Done)], .Json(.SwitchDraft), []),
         .ChangePassword => plain([ok(200, .Done)], .Json(.PasswordDraft), [f(403, "wrong_password"), f(503, "busy")]),
-        .UseReset => by_secret([ok(200, .Done)], .ResetDraft, [f(404, "not_found")]),
+        .UseReset => by_secret([ok(200, .Done)], .ResetDraft, [f(404, "not_found"), f(410, "replaced")]),
         .LookInvitation => by_secret([ok(200, .InvitationLook)], .TokenDraft, [f(404, "not_found")]),
         .AcceptInvitation => by_secret([ok(201, .Accepted)], .AcceptDraft, [f(404, "not_found"), f(409, "login_taken"), f(410, "spent")]),
         .GetOrg => plain([ok(200, .Org)], .None, []),

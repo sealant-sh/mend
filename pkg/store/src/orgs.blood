@@ -449,6 +449,13 @@ pub fn use_reset(token_sha256: Vec<u8>, password_hash: str) -> Option<(str, Vec<
     })?
 }
 
+/// Whether a reset link that no longer works was replaced: a newer one of the same person's was
+/// made after it. A page says so, and where the newer one comes from; any other (used, expired, a
+/// password set another way) is spent.
+pub fn reset_replaced(token_sha256: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM password_resets r JOIN password_resets n ON n.person_id = r.person_id AND n.created_at > r.created_at WHERE r.token_sha256 = $token_sha256 AND r.used_at IS NULL AND r.revoked_at IS NOT NULL)".scalar<bool>()?
+}
+
 /// Whether a reset link is one that would work now, without using it.
 pub fn reset_open(token_sha256: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT EXISTS (SELECT 1 FROM password_resets r JOIN people p ON p.id = r.person_id WHERE r.token_sha256 = $token_sha256 AND ${sql.frag(RESET_STANDS)})".scalar<bool>()?

@@ -31,15 +31,23 @@ export const firstLogin = (search: string): string | null => {
   return l !== null && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(l) ? l : null;
 };
 
-function FirstSpent() {
+function FirstSpent({ replaced = false }: { readonly replaced?: boolean }) {
   return (
     <SetupFrame title="Choose your password">
-      <InlineAlert title="This sign-in link can't be used." className="max-lg:text-sm">
-        It was already used, a newer link replaced it, or it expired. A sign-in link works once, for a day.
-      </InlineAlert>
-      <p className="mt-6 text-prose text-pretty text-foreground">
-        Run <code className="font-mono text-meta">mend server status</code> on the machine Mend runs on: it prints a new link while no password is set.
-      </p>
+      {replaced ? (
+        <InlineAlert title="This link was replaced by a newer one." className="max-lg:text-sm">
+          Run <code className="font-mono text-meta">mend server status</code> for it.
+        </InlineAlert>
+      ) : (
+        <InlineAlert title="This sign-in link can't be used." className="max-lg:text-sm">
+          It was already used, or it expired. A sign-in link works once, for a day.
+        </InlineAlert>
+      )}
+      {replaced ? null : (
+        <p className="mt-6 text-prose text-pretty text-foreground">
+          Run <code className="font-mono text-meta">mend server status</code> on the machine Mend runs on: it prints a new link while no password is set.
+        </p>
+      )}
       <p className="mt-3 text-row text-pretty text-muted-foreground">If you already chose a password with this link, sign in with it.</p>
       <SignInLink />
     </SetupFrame>
@@ -71,11 +79,11 @@ function NoLink() {
   );
 }
 
-function Spent() {
+function Spent({ replaced = false }: { readonly replaced?: boolean }) {
   return (
     <SetupFrame title="Set a new password">
-      <InlineAlert title="This reset link can't be used." className="max-lg:text-sm">
-        It was already used, a newer link replaced it, or it expired. A reset link works once, for 24 hours.
+      <InlineAlert title={replaced ? "A newer reset link replaced this one." : "This reset link can't be used."} className="max-lg:text-sm">
+        {replaced ? "Only the newest link someone made for you works." : "It was already used, or it expired. A reset link works once, for 24 hours."}
       </InlineAlert>
       <p className="mt-6 text-prose text-pretty text-foreground">
         Ask an owner of your organization for a new link. The operator of this server can make one too. Mend doesn't send email, so they copy
@@ -94,6 +102,8 @@ function ResetForm({ token, first }: { readonly token: string; readonly first: s
   const [sent, setSent] = useState(false);
   const [pending, setPending] = useState(false);
   const [spent, setSpent] = useState(false);
+  // Replaced by a newer link: said apart, with where the newer one comes from.
+  const [replaced, setReplaced] = useState(false);
   const [failure, setFailure] = useState<Words | null>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
   const confirmInput = useRef<HTMLInputElement>(null);
@@ -122,14 +132,15 @@ function ResetForm({ token, first }: { readonly token: string; readonly first: s
     }
     setPending(false);
     const f = r.failure;
-    if (f.kind === "refused" && f.status === 404) {
+    if (f.kind === "refused" && (f.status === 404 || f.status === 410)) {
+      setReplaced(f.code === "replaced");
       setSpent(true);
       return;
     }
     setFailure(f.kind === "refused" && f.status === 400 && f.message !== "" ? { title: "Mend didn't set the password.", detail: sentence(f.message) } : failureWords(f, "Setting the password"));
   };
 
-  if (spent) return first === null ? <Spent /> : <FirstSpent />;
+  if (spent) return first === null ? <Spent replaced={replaced} /> : <FirstSpent replaced={replaced} />;
   const title = first === null ? "Set a new password" : "Choose your password";
   return (
     <SetupFrame title={title}>

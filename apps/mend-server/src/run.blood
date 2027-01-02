@@ -798,7 +798,7 @@ pub fn store_command(url: str) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, 
 /// password: its token and their login on one line of standard output, for `mend server start`
 /// and `mend server status` to put after the console's address. Each ends the one before it; once
 /// a password is set, nothing is printed, and nothing is made.
-pub fn first_link_command(url: str, key_file: str) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, ossl.Sys } {
+pub fn first_link_command(url: str, key_file: str, look: bool) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, ossl.Sys } {
     if url.is_empty() {
         say("no database URL: pass --database-url or set $DATABASE_ENV")
         return 2
@@ -816,6 +816,14 @@ pub fn first_link_command(url: str, key_file: str) -> u8 needs { std.Log, std.sy
         say(control_problem(e))
         return 1
     } }
+    if look {
+        // Whether anyone waits for a link, and nothing made: a start with no terminal names
+        // `mend server status`, and leaves the link a person may be using alone.
+        let waits: Result<bool, sql.Error> = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.first_run() }
+        provide { tls.Disabled } { pool.close() }
+        if waits is .Ok(true) { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("waiting\n").view_of()) }
+        return if waits is .Err(_) { 1 } else { 0 }
+    }
     let made: Result<store.FirstLink, sql.Error> = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
         try {
             let who = store.person_for_key(key_hash(k))? ?? ""
