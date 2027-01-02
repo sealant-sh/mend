@@ -1,0 +1,23 @@
+- main:
+  - link "Back to Inbox":
+    - /url: /
+  - heading "Fix the cart total" [level=1]
+  - button "Rename the session"
+  - paragraph: checkout · Claude Code
+  - status
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+    - tab "Saves"
+    - tab "Terminal"
+  - tabpanel "Conversation":
+    - paragraph: No prompts yet. Send the first below.
+    - paragraph
+  - textbox "Message to the agent":
+    - /placeholder: Reply to the agent
+    - text: Round the total to two places
+  - text: Claude Code
+  - 'button "Model: Opus (1M context)"': Opus (1M context)
+  - 'button "Effort: Medium effort"': Medium
+  - button "Send"

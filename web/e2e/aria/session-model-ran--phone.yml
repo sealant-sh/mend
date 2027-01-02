@@ -32,4 +32,6 @@
   - textbox "Message to the agent":
     - /placeholder: Reply to the agent
   - text: Codex
+  - 'button "Model: gpt-5.4"': gpt-5.4
+  - 'button "Effort: High effort"': High
   - button "Send" [disabled]

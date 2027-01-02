@@ -100,6 +100,9 @@ pub enum Up {
     /// From a slot: the start of turn `turn`'s workspace or agent begins its step `step`
     /// (`ToServer.Step`), for showing only.
     Step { session: str, turn: str, step: str, name: str = "", at: u32 = 0, of: u32 = 0 }
+    /// The list of models the session's agent gave as it opened (`ToServer.Models`), each entry
+    /// already held to `nodeproto.model_option_ok`.
+    Models { session: str, agent: str, version: str, models: Vec<nodeproto.ModelOption> }
 }
 
 /// What every slot is told.

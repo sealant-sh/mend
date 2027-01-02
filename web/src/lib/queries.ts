@@ -1,7 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 
 import type { Failure, Result } from "#/api/client.ts";
-import { getOrg, listGitLogins, listLogins, listProjects } from "#/api/routes.ts";
+import { agentModels, getOrg, listGitLogins, listLogins, listProjects } from "#/api/routes.ts";
 
 import { ApiFailure } from "./session.ts";
 
@@ -16,6 +16,9 @@ export const read = async <T>(p: Promise<Result<T>>): Promise<T> => {
 export const failureOf = (error: unknown): Failure => (error instanceof ApiFailure ? error.failure : { kind: "unreachable" });
 
 export const loginsQuery = () => queryOptions({ queryKey: ["logins"], queryFn: () => read(listLogins()), retry: false });
+
+/** The caller's newest list of an agent's models: what fills the pickers. */
+export const agentModelsQuery = (agent: string) => queryOptions({ queryKey: ["agent-models", agent], queryFn: () => read(agentModels(agent)), retry: false, staleTime: 60_000 });
 
 export const gitLoginsQuery = () => queryOptions({ queryKey: ["git-logins"], queryFn: () => read(listGitLogins()), retry: false });
 

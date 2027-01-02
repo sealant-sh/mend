@@ -1,0 +1,15 @@
+namespace store
+
+/// Each person's newest list of an agent's models, as the agent gave it for their own login
+/// (docs/blood-agents.md, "Model and effort"): what fills the pickers. One row a person and agent;
+/// a newer list replaces it. `models` is `[api.ModelChoice]` as JSON, checked before it is kept.
+pub const M0036_AGENT_MODELS: str = r#"
+CREATE TABLE agent_models (
+    person_id uuid NOT NULL REFERENCES people (id) ON DELETE CASCADE,
+    agent text NOT NULL CHECK (agent IN ('codex', 'claude')),
+    version text NOT NULL DEFAULT '' CHECK (length(version) <= 100),
+    models jsonb NOT NULL CHECK (jsonb_typeof(models) = 'array'),
+    at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (person_id, agent)
+);
+"#

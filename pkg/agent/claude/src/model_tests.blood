@@ -143,3 +143,39 @@ test "a turn stopped between the steps leaves the next turn naming both again" {
     let (w2, _) = started(mut s, mut c, "two", "u2")?
     assert w2.contains("\"model\":\"claude-opus-5-6\"") && w2.contains("\"uuid\":\"u2\"") && w2.split("get_settings").len() == 2
 }
+
+test "a turn stopped while the baseline is asked for keeps its answer: default later goes back to the process's own model by name" {
+    let s = ready()?
+    let c = stand()
+    c.model = "claude-haiku-5-5"
+    let req = s.start_turn("one", "u1", "sonnet", "")?
+    let _ = s.interrupt("u1")?
+    let out = feed_line(mut s, answer_of(mut c, std.bytes.to_str(req.bytes)?.trim()))
+    assert ended(out.events) == [("u1", agent.Outcome.Interrupted)]
+    // Nothing was set: "default" needs nothing; a choice and then default go back to haiku by name.
+    let (w2, _) = started(mut s, mut c, "two", "u2", "opus", "")?
+    assert w2.contains("\"model\":\"opus\"") && w2.split("get_settings").len() == 2
+    let _ = feed_line(mut s, echo("u2"))
+    let _ = feed_line(mut s, result_of("u2"))
+    let (w3, _) = started(mut s, mut c, "three", "u3")?
+    assert w3.contains("\"model\":\"claude-haiku-5-5\"") && !w3.contains("\"model\":\"default\"")
+}
+
+test "its own list, from the initialize answer: the default named by the model it resolves to, the efforts each takes, and an entry that cannot be read left out" {
+    let s = opened("s")?
+    let models = "[{\"value\":\"default\",\"resolvedModel\":\"claude-opus-5-6\",\"displayName\":\"Default (recommended)\",\"supportsEffort\":true,\"supportedEffortLevels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]},{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-5-6\",\"displayName\":\"Opus\",\"supportsEffort\":true,\"supportedEffortLevels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]},{\"value\":\"haiku\",\"resolvedModel\":\"claude-haiku-5-5\",\"displayName\":\"Haiku\",\"supportsEffort\":false,\"supportedEffortLevels\":[\"low\"]},{\"displayName\":\"no value\"},7,{\"value\":\"opus[1m]\",\"displayName\":\"Opus (1M context)\",\"supportedEffortLevels\":[\"high\",3]}]"
+    let out = feed_line(mut s, "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mend-1\",\"response\":{\"models\":$models,\"claude_code_version\":\"2.1.358\",\"account\":{}}}}")
+    let want: agent.Event = .ModelsListed { version: "2.1.358", models: [
+        agent.ListedModel { id: "default", name: "Opus", efforts: ["low", "medium", "high", "xhigh", "max"], default: true },
+        agent.ListedModel { id: "opus", name: "Opus", efforts: ["low", "medium", "high", "xhigh", "max"] },
+        agent.ListedModel { id: "haiku", name: "Haiku", efforts: [] },
+        agent.ListedModel { id: "opus[1m]", name: "Opus (1M context)", efforts: ["high"] },
+    ] }
+    assert out.events == [want, agent.Event.SessionReady { thread_id: "s" }]
+}
+
+test "an initialize answer with no list gives none, and the conversation opens all the same" {
+    let s = opened("s")?
+    let out = feed_line(mut s, "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mend-1\",\"response\":{\"models\":\"many\"}}}")
+    assert out.events == [agent.Event.SessionReady { thread_id: "s" }]
+}

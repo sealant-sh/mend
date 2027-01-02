@@ -49,6 +49,10 @@ pub fn words() -> Vec<str> {
         "server.auth.invitation",
         "short_of_memory",
         "server.engine",
+        // An agent's list of models (engine.blood `on_models`), and a kept one the server cannot read.
+        "server.models",
+        "models_unreadable",
+        "front.agent_models",
         "turn.queued",
         "server.engine.on_hello",
         "server.engine.run_engine",

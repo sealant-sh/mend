@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AddressAnswer, AddressCheck, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, EnvDraft, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, OperatorReports, Org, OrgDraft, OrgMade, Project, ProjectDeleted, ProjectDeletion, ProjectDraft, ProjectEnv, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ReportsDraft, ReportsView, ResetDraft, RoleDraft, Saves, Session, SessionDetail, SessionDraft, SessionMachines, SessionSummary, SignInDraft, TerminalDraft, TerminalList, TerminalTicket, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AddressAnswer, AgentModels, AddressCheck, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, EnvDraft, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, OperatorReports, Org, OrgDraft, OrgMade, Project, ProjectDeleted, ProjectDeletion, ProjectDraft, ProjectEnv, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ReportsDraft, ReportsView, ResetDraft, RoleDraft, Saves, Session, SessionDetail, SessionDraft, SessionMachines, SessionSummary, SignInDraft, TerminalDraft, TerminalList, TerminalTicket, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -26,6 +26,9 @@ export const useResetLink = (draft: ResetDraft): Promise<Result<Done>> => reques
 
 /** `GET /logins`: the person's own logins, never their secrets. */
 export const listLogins = (): Promise<Result<LoginList>> => request("ListLogins");
+
+/** `GET /agents/{agent}/models`: the newest list of the agent's models for the caller's own login. */
+export const agentModels = (agent: string): Promise<Result<AgentModels>> => request("AgentModels", { id: agent });
 
 /** `POST /logins`: connects a login of the person's own, replacing the one for that agent. */
 export const connectLogin = (draft: LoginDraft): Promise<Result<LoginView>> => request("ConnectLogin", { body: draft });
@@ -91,7 +94,7 @@ export const createSession = (draft: SessionDraft, op: string): Promise<Result<S
 export const getSession = (id: string): Promise<Result<SessionDetail>> => request("GetSession", { id });
 
 /** `POST /sessions/{id}/prompts`, under operation id `op`: sent again, the prompt is queued once. */
-export const sendPrompt = (id: string, text: string, op: string): Promise<Result<Turn>> => request("SendPrompt", { id, body: { text }, operation: op });
+export const sendPrompt = (id: string, text: string, op: string, choice: { readonly model?: string; readonly effort?: string } = {}): Promise<Result<Turn>> => request("SendPrompt", { id, body: { text, ...choice }, operation: op });
 
 /** `POST /sessions/{id}/interrupt`: stops the turn that runs, under an operation id (it never stops the next). */
 export const interruptTurn = (id: string, op: string): Promise<Result<InterruptResult>> => request("Interrupt", { id, operation: op });

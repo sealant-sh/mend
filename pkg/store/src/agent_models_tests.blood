@@ -1,0 +1,49 @@
+namespace store
+
+// An agent's list of models (docs/blood-agents.md, "Model and effort"): kept for the session's
+// owner as the node the session is on says the agent gave it, the newest replacing the last, and
+// read by that person alone.
+
+@tag("db")
+test "an agent's list of models is its session's owner's, from the node the session is on, the newest kept, and read by them alone" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("agent models") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, sid) = two_people()?
+                let agent = sql"SELECT agent FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let other = if agent == "codex" { "claude" } else { "codex" }
+                let _ = sql"UPDATE sessions SET node_id = 'n1' WHERE id = $sid::uuid".exec()?
+                let list = "[{\"id\":\"gpt-5.4\",\"name\":\"GPT-5.4\",\"efforts\":[\"low\",\"high\"],\"default_effort\":\"low\",\"default\":true}]"
+                // Before any, there is none.
+                assert agent_models(grant_as(carol, .ListLogins, "")? ?? fail sql.Error.NotFound, agent)? is .None
+                // Only from the node the session is on, and only for its own agent.
+                assert !keep_models(sid, "n2", agent, "0.180.0", list)?
+                assert !keep_models(sid, "n1", other, "0.180.0", list)?
+                assert keep_models(sid, "n1", agent, "0.180.0", list)?
+                let row = agent_models(grant_as(carol, .ListLogins, "")? ?? fail sql.Error.NotFound, agent)? ?? fail sql.Error.NotFound
+                assert row.version == "0.180.0" && row.models.contains("GPT-5.4") && !row.at.is_empty()
+                // The owner's alone: another member who may look at the session has none of it.
+                assert agent_models(grant_as(ada, .ListLogins, "")? ?? fail sql.Error.NotFound, agent)? is .None
+                assert agent_models(grant_as(carol, .ListLogins, "")? ?? fail sql.Error.NotFound, other)? is .None
+                // A grant for anything else reads nothing.
+                assert agent_models(grant_as(carol, .Steer, sid)? ?? fail sql.Error.NotFound, agent)? is .None
+                // The newest replaces the last.
+                assert keep_models(sid, "n1", agent, "0.181.0", "[]")?
+                let newer = agent_models(grant_as(carol, .ListLogins, "")? ?? fail sql.Error.NotFound, agent)? ?? fail sql.Error.NotFound
+                assert newer.version == "0.181.0" && newer.models == "[]"
+                // A session deleted says nothing more.
+                let _ = sql"UPDATE sessions SET deleted_at = now() WHERE id = $sid::uuid".exec()?
+                assert !keep_models(sid, "n1", agent, "0.182.0", list)?
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

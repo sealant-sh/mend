@@ -14,7 +14,9 @@ agent.codex.a resumed thread of a session that never chose is ready at once, and
 agent.codex.a resumed thread whose list failed is ready, and Codex's own default stands
 agent.codex.an early completion waits for the matching request reply
 agent.codex.an effort alone on a process that named no model leaves Codex's model, and goes back to the default effort
+agent.codex.an initialize answer with no version in its user agent says none
 agent.codex.an item no version knows is kept as Other with its type, never dropped
+agent.codex.an unreadable entry in model/list is skipped while valid entries stay listed
 agent.codex.another turn's notifications cannot acknowledge or settle an outgoing start
 agent.codex.approval and early completion maps refuse additional untrusted keys at the bound
 agent.codex.arbitrary and truncated bytes never trap and keep the line buffer bounded
@@ -37,6 +39,7 @@ agent.codex.resume transcript opens the requested thread without replaying histo
 agent.codex.same numeric and string approval IDs stay distinct and duplicates are rejected
 agent.codex.steer uses the exact active turn precondition and replies correlate out of order
 agent.codex.terminal status and message text cannot silently default to success or empty
+agent.codex.the list a person picks among: hidden models left out, an entry's unreadable parts left out, and Codex's version from its user agent
 agent.codex.unknown notifications are counted and unknown requests get method not found
 agent.codex.unrelated, duplicate and foreign-thread completions never end the active turn
 agent.codex.what runs is what Codex says: the thread's settings for the turn running, and a reroute

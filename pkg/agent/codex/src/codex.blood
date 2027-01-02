@@ -75,6 +75,8 @@ pub struct State {
     priv held: str
     priv running_model: str
     priv running_effort: str
+    /// Codex's version, from `initialize`'s `userAgent`: what its list is said to come from.
+    priv version: str
 }
 
 /// Supply a fresh secret SipHash key from the host. The adapter itself needs no capabilities.
@@ -85,7 +87,7 @@ pub fn State.new(key: std.crypto.SipKey, max_line: u64 = MAX_LINE) -> State {
         early_ends: std.SecureMap.with_key(key), opening: .None, thread_id: .None,
         turn: .Idle, ignored: 0, models: [], default_model: "", named: false, named_model: false, session_named: false, started_here: false,
         start_model: "", start_effort: "", listed: false, held: "", running_model: "",
-        running_effort: "",
+        running_effort: "", version: "",
     }
 }
 
@@ -356,6 +358,7 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
     object(result)?
     match pending {
         .Initialize => {
+            s.version = version_of(result)
             out.bytes.push_str("{\"method\":\"initialized\"}\n")
             let .Some(opening) = s.opening else { fail Bad { reason: "no thread requested" } }
             let req = try { match opening {
@@ -393,29 +396,77 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
         .Steer => { let _ = text(result, "turnId")? },
         .Interrupt => (),
         .Models => {
-            models(mut s, result)?
+            let list = models(mut s, result)?
+            out.events.push(.ModelsListed { version: s.version.clone(), models: list })
             listed(mut s, mut out)
         },
     }
 }
 
 /// Codex's list: the model it marks default, and each model's default effort. At most
-/// `MAX_MODELS`; a list with none marked default leaves the default unknown.
-priv fn models(mut s: State, result: std.json.DocNode) fails { Bad } {
+/// `MAX_MODELS`; a list with none marked default leaves the default unknown. What it gives a
+/// person to pick among: the models it does not hide, each by its own name, an entry that cannot
+/// be read left out rather than the whole list.
+priv fn models(mut s: State, result: std.json.DocNode) -> Vec<agent.ListedModel> fails { Bad } {
     let data = field(result, "data")?
     array(data)?
     s.models = []
     s.default_model = ""
+    let listed: Vec<agent.ListedModel> = []
     let it = data.elems()
     while it.next(data) is .Some(m) {
         if s.models.len() >= MAX_MODELS { break }
-        object(m)?
-        let name = optional_text(m, "model")?
-        let id = if name.is_empty() { text(m, "id")? } else { name }
-        let effort = optional_text(m, "defaultReasoningEffort")?
-        if m.get("isDefault") is .Some(d) && d.as_bool() == .Some(true) { s.default_model = id.clone() }
-        s.models.push((id, effort))
+        if !m.is_object() { continue }
+        let name = soft_text(m, "model")
+        let id = if name.is_empty() { soft_text(m, "id") } else { name }
+        if id.is_empty() { continue }
+        let effort = soft_text(m, "defaultReasoningEffort")
+        let default = m.get("isDefault") is .Some(d) && d.as_bool() == .Some(true)
+        if default { s.default_model = id.clone() }
+        s.models.push((id.clone(), effort.clone()))
+        let hidden = m.get("hidden") is .Some(h) && h.as_bool() == .Some(true)
+        if hidden || listed.len() >= agent.MAX_LISTED { continue }
+        listed.push(agent.ListedModel { id: id.clone(), name: shown_name(m, id), efforts: efforts_of(m), default_effort: effort, default })
     }
+    listed
+}
+
+/// A string field, or "" where it is missing or not a string.
+priv fn soft_text(n: std.json.DocNode, key: str) -> str {
+    if n.get(key) is .Some(v) && v.as_str() is .Some(t) { return t }
+    ""
+}
+
+/// A model's name as Codex shows it, or its id where it gives none that reads.
+priv fn shown_name(m: std.json.DocNode, id: str) -> str {
+    if m.get("displayName") is .Some(v) && v.as_str() is .Some(n) && !n.is_empty() { return n }
+    id.clone()
+}
+
+/// The efforts a model takes: each `reasoningEffort` of its `supportedReasoningEfforts` that reads,
+/// at most `agent.MAX_EFFORTS`.
+priv fn efforts_of(m: std.json.DocNode) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = m.get("supportedReasoningEfforts") else { return out }
+    if !list.is_array() { return out }
+    let it = list.elems()
+    while it.next(list) is .Some(e) {
+        if out.len() >= agent.MAX_EFFORTS { break }
+        if e.get("reasoningEffort") is .Some(v) && v.as_str() is .Some(name) && !name.is_empty() { out.push(name) }
+    }
+    out
+}
+
+/// Codex's version from `initialize`'s `userAgent` ("codex_cli_rs/0.180.0 (Linux …) …"): what
+/// follows the first "/", up to a space. "" where it says none.
+priv fn version_of(result: std.json.DocNode) -> str {
+    let .Some(v) = result.get("userAgent") else { return "" }
+    let .Some(agent_text) = v.as_str() else { return "" }
+    let slash: u64 = agent_text.find("/") ?? agent_text.len()
+    if slash >= agent_text.len() { return "" }
+    let rest = agent_text[slash + 1..agent_text.len()].clone()
+    let end = rest.find(" ") ?? rest.len()
+    rest[0..end].clone()
 }
 
 /// The list answered, or failed: a resumed thread held for it is ready.

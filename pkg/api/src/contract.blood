@@ -235,6 +235,7 @@ priv fn route_contract(r: Route) -> Contract {
         .SetReports => plain([ok(200, .OperatorReports)], .Json(.ReportsDraft), [f(400, "invalid"), f(409, "changed"), f(409, "no_sentry"), f(503, "not_in_effect")]),
         .AnswerRequest => with_op(on_id([ok(200, .AnswerResult)], .Json(.AnswerDraft), [f(409, "not_waiting")])),
         .ListLogins => plain([ok(200, .LoginList)], .None, []),
+        .AgentModels => on_id([ok(200, .AgentModels)], .None, [f(404, "not_found")]),
         .ConnectLogin => plain([ok(201, .LoginView)], .Json(.LoginDraft), [f(400, "cannot_refresh"), f(503, "no_logins")]),
         .RemoveLogin => on_id([ok(200, .LoginList)], .None, []),
         .ListGitLogins => plain([ok(200, .GitLoginList)], .None, []),

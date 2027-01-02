@@ -3,11 +3,11 @@ import { Lump } from "@mend/ui/components/lump";
 import { PromptInput } from "@mend/ui/components/prompt-input";
 import { Button } from "@mend/ui/components/ui/button";
 import { cn } from "@mend/ui/lib/utils";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { newOperation } from "#/api/client.ts";
-import type { SessionSummary } from "#/api/generated.ts";
+import type { SessionDetail, SessionSummary } from "#/api/generated.ts";
 import { getSession, interruptTurn, sendPrompt } from "#/api/routes.ts";
 import { ChangeView } from "#/components/change-view.tsx";
 import { TerminalView } from "#/components/terminal-view.tsx";
@@ -18,6 +18,7 @@ import { GitConsent } from "#/components/git-consent.tsx";
 import { useInbox } from "#/components/inbox-provider.tsx";
 import { PhoneBack, PhoneBackBar } from "#/components/phone-tabs.tsx";
 import { NotFoundScreen, QueryError, QueryPending } from "#/components/route-screens.tsx";
+import { type Choice, ModelPicker } from "#/components/model-picker.tsx";
 import { SessionTitle } from "#/components/session-name.tsx";
 import { lumpOf } from "#/components/sidebar-inbox.tsx";
 import { busy, type Conversation, oldestOpen, type Turn } from "#/lib/conversation.ts";
@@ -345,7 +346,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
         </div>
       </div>
       <div className="mx-auto w-full max-w-conversation px-4 pb-4 lg:px-6">
-        {mine ? <Composer s={s} person={me.id} conversation={c} /> : <p className="rounded-xl border px-4 py-3 text-row text-foreground-2">Only {s.owner_name} can send prompts to this session. You see it as it goes.</p>}
+        {mine ? <Composer key={s.id} s={s} person={me.id} conversation={c} /> : <p className="rounded-xl border px-4 py-3 text-row text-foreground-2">Only {s.owner_name} can send prompts to this session. You see it as it goes.</p>}
       </div>
       </>
       )}
@@ -354,8 +355,9 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
 }
 
 function Composer({ s, person, conversation }: { readonly s: SessionSummary; readonly person: string; readonly conversation: Conversation }) {
+  const queryClient = useQueryClient();
   const [text, setText] = useState(() => loadDraft(person, s.id));
-  const [op, setOp] = useState<{ readonly text: string; readonly id: string } | null>(null);
+  const [op, setOp] = useState<{ readonly text: string; readonly model: string; readonly effort: string; readonly id: string } | null>(null);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<Words | null>(null);
   // A stop's id is the turn's it was made for: one tried again for that turn goes under it, and a
@@ -372,20 +374,38 @@ function Composer({ s, person, conversation }: { readonly s: SessionSummary; rea
   const stopping = target?.phase === "stopping";
   const takeBack = target?.phase === "queued";
   const wide = useWide();
+  // What its next turn runs on: the session's, as its start or latest prompt chose, until the
+  // person picks another here; a prompt sends only what changed.
+  const detail = useQuery({ queryKey: ["session", s.id], queryFn: () => read(getSession(s.id)), retry: false });
+  const current: Choice = { model: detail.data?.session.model ?? "", effort: detail.data?.session.effort ?? "" };
+  const [picked, setPicked] = useState<Choice | null>(null);
+  const choice = picked ?? current;
 
   const send = async (value: string) => {
     const t = value.trim();
     if (pending || t === "") return;
-    // One id for this text, however many times it is tried; an edit is another prompt.
-    const id = op !== null && op.text === value ? op.id : newOperation();
-    setOp({ text: value, id });
+    // One id for this prompt and choice, however many times it is tried; an edit or another choice gets a new id.
+    const sameOp = op !== null && op.text === value && op.model === choice.model && op.effort === choice.effort;
+    const id = sameOp ? op.id : newOperation();
+    setOp({ text: value, model: choice.model, effort: choice.effort, id });
     setPending(true);
     setFailure(null);
-    const r = await sendPrompt(s.id, t, id);
+    const changed = { ...(choice.model === current.model ? {} : { model: choice.model }), ...(choice.effort === current.effort ? {} : { effort: choice.effort }) };
+    const r = await sendPrompt(s.id, t, id, changed);
     setPending(false);
     if (r.ok) {
       setText("");
       setOp(null);
+      // Now the session's own: update the cached detail so the picker doesn't flash back while it re-reads.
+      if (picked !== null) {
+        const sent = picked;
+        const had = queryClient.getQueryData<SessionDetail>(["session", s.id]) !== undefined;
+        queryClient.setQueryData<SessionDetail>(["session", s.id], (old) => (old === undefined ? old : { ...old, session: { ...old.session, model: sent.model, effort: sent.effort } }));
+        if (had) setPicked(null);
+        void queryClient.invalidateQueries({ queryKey: ["session", s.id] }).then(() => {
+          if (!had && queryClient.getQueryData<SessionDetail>(["session", s.id]) !== undefined) setPicked((p) => (p === sent ? null : p));
+        });
+      }
       return;
     }
     setFailure(failureWords(r.failure, "Sending the prompt"));
@@ -429,6 +449,7 @@ function Composer({ s, person, conversation }: { readonly s: SessionSummary; rea
         label="Message to the agent"
         placeholder={running ? "Queue the next prompt" : "Reply to the agent"}
         harness={AGENT_NAMES[s.agent] ?? s.agent}
+        model={<ModelPicker agent={s.agent} value={choice} onChange={setPicked} size={wide ? "default" : "touch"} compact={!wide} disabled={pending} />}
         value={text}
         onValueChange={(next) => {
           if (submitted.current && next === "") {

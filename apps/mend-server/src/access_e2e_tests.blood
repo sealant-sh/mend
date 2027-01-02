@@ -265,7 +265,9 @@ priv fn probes(w: World, asker: Who) -> Vec<Probe> {
                         out.push(Probe { route: r, method: method.clone(), path, body: body.clone(), target: .Some(access.Target.Org { org: asker.org.clone() }) })
                     },
                     .Own => {
-                        let path = if r.pattern().contains("{id}") { r.path_for("00000000-0000-4000-8000-000000000000") } else { r.pattern() }
+                        // An agent's list is named by the agent, not by an id.
+                        let id = if r == api.Route.AgentModels { "codex" } else { "00000000-0000-4000-8000-000000000000" }
+                        let path = if r.pattern().contains("{id}") { r.path_for(id) } else { r.pattern() }
                         out.push(Probe { route: r, method: method.clone(), path, body: body.clone(), target: .Some(access.Target.Own { person: asker.id.clone() }) })
                     },
                     .Server => {
@@ -340,6 +342,7 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .RevokeKey => .Some(.RevokeKey),
         .AnswerRequest => .Some(.AnswerRequest),
         .ListLogins => .Some(.ListLogins),
+        .AgentModels => .Some(.ListLogins),
         .ConnectLogin => .Some(.ConnectLogin),
         .RemoveLogin => .Some(.RemoveLogin),
         .ListGitLogins => .Some(.ListLogins),

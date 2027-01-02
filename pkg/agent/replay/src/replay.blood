@@ -145,7 +145,8 @@ while IFS= read -r l; do
       aid=$$(printf '%s' "$$l" | sed -n 's/.*"id":"appr-\\([^"]*\\)".*/\\1/p')
       dec=$$(printf '%s' "$$l" | sed -n 's/.*"decision":"\\([^"]*\\)".*/\\1/p')
       [ -n "$$aid" ] && printf '%s' "$$dec" > "/tmp/fake-codex.decision-$$aid" ;;
-    *'"method":"initialize"'*) echo '{"id":'"$$id"',"result":{}}' ;;
+    # Its version in its user agent, as Codex 0.180.0 says its own.
+    *'"method":"initialize"'*) echo '{"id":'"$$id"',"result":{"userAgent":"fake-codex/0.0.0-replay (Linux; stand-in)"}}' ;;
     # Its own list, as Codex 0.180.0 answers model/list: a default and one other.
     *'"method":"model/list"'*)
       echo '{"id":'"$$id"',"result":{"data":[{"id":"fake-codex","model":"fake-codex","displayName":"Fake Codex","description":"","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":""},{"reasoningEffort":"medium","description":""},{"reasoningEffort":"high","description":""}]},{"id":"fake-codex-mini","model":"fake-codex-mini","displayName":"Fake Codex mini","description":"","hidden":false,"isDefault":false,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low","description":""}]}],"nextCursor":null}}' ;;
@@ -315,7 +316,8 @@ while IFS= read -r l; do
         exit 1
       fi
       touch "$$hist"
-      out '{"type":"control_response","response":{"subtype":"success","request_id":"'"$$rid"'","response":{"commands":[]}}}' ;;
+      # Its own list and version, as Claude Code 2.1.358 answers initialize: a default and one other.
+      out '{"type":"control_response","response":{"subtype":"success","request_id":"'"$$rid"'","response":{"commands":[],"models":[{"value":"default","resolvedModel":"fake-claude","displayName":"Default (recommended)","supportsEffort":true,"supportedEffortLevels":["low","medium","high"]},{"value":"fake-claude","resolvedModel":"fake-claude","displayName":"Fake Claude","supportsEffort":true,"supportedEffortLevels":["low","medium","high"]}],"claude_code_version":"0.0.0-replay"}}}' ;;
     *'"subtype":"interrupt"'*)
       rid=$$(printf '%s' "$$l" | sed -n 's/.*"request_id":"\\([^"]*\\)".*/\\1/p')
       [ -n "$$pid" ] && kill "$$pid" 2>/dev/null

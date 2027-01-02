@@ -1,0 +1,24 @@
+- main:
+  - link "Inbox":
+    - /url: /
+  - heading "New session" [level=1]
+  - form "New session":
+    - group:
+      - text: Project
+      - combobox "Project":
+        - option "checkout" [selected]
+    - group "Agent":
+      - button "Codex"
+      - button "Claude Code" [pressed]
+    - 'button "Model: Opus (1M context)"': Opus (1M context)
+    - 'button "Effort: Medium effort"': Medium effort
+    - text: The first prompt
+    - textbox "The first prompt":
+      - /placeholder: What should the agent do?
+      - text: Round the total to two places
+    - alert:
+      - text: No Claude Code login. The session starts, and its first turn waits until you
+      - link "connect a login":
+        - /url: /settings/logins
+      - text: .
+    - button "Start session"

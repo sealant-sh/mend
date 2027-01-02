@@ -165,6 +165,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
             .ConnectReady { agent, kind, endpoint } => connect_send(mut io, at, agent, kind, secret, endpoint)?,
             .Logins { json } => logins(mut io, at, json)?,
             .LoginsRemove { agent, host } => logins_remove(mut io, at, agent, host)?,
+            .Models { agent, json } => models(mut io, at, agent, json)?,
             .Send { session, json, model, effort, .. } => send(mut io, at, session, prompt, json, model, effort)?,
             .Attach { session, json } => attach(mut io, at, session, json)?,
             .Rename { session, title } => rename(mut io, at, session, title)?,
@@ -1917,6 +1918,30 @@ priv fn logins(mut io: Io, at: Endpoint, json: bool) -> u8 needs { std.sys.Stdio
     for l in list.logins {
         let state = if l.state == "refused" { "refused by the provider: ${clean_text(l.why)}; connect it again" } else if !l.refresh_error.is_empty() { "ok; its last refresh failed (${clean_text(l.refresh_error)}) and is tried again" } else if !l.expires_at.is_empty() { "ok; refreshed by the server before ${when(l.expires_at)}" } else { "ok" }
         rows.push([agent_words(l.agent), kind_words(l.kind, l.hint, l.endpoint_host), state, when(l.connected_at)])
+    }
+    print_table(rows)
+    0
+}
+
+/// `mend models codex|claude`: the agent's own list for the caller's login, newest, by its names.
+priv fn models(mut io: Io, at: Endpoint, agent: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let list = call_json<api.AgentModels>(mut io, at, .Get, api.Route.AgentModels.path_for(agent), "", 200)?
+    if json {
+        for m in list.models { out_text("${std.json.encode(m)}\n") }
+        return 0
+    }
+    let name = agent_words(agent)
+    if list.models.is_empty() {
+        say("there is no list of $name's models yet: it comes after your first session with $name.")
+        return 0
+    }
+    let version = if list.version.is_empty() { "" } else { " ${clean_text(list.version)}" }
+    out_text("$name$version, as its newest session with you started (${when(list.at)} UTC):\n\n")
+    let rows: Vec<Vec<str>> = [["MODEL", "NAME", "EFFORTS", ""]]
+    for m in list.models {
+        let efforts: Vec<str> = []
+        for e in m.efforts { efforts.push(if e == m.default_effort { "${clean_text(e)} (its own)" } else { clean_text(e) }) }
+        rows.push([clean_text(m.id), clean_text(m.name), if efforts.is_empty() { "-" } else { std.text.join(efforts, ", ") }, if m.default { "default" } else { "" }])
     }
     print_table(rows)
     0

@@ -127,6 +127,7 @@ pub enum Route {
     AnswerRequest
     /// The caller's logins, never their secrets.
     ListLogins
+    AgentModels
     /// Connects a login of the caller's own, replacing the one for that agent.
     ConnectLogin
     /// Removes the caller's login for an agent, named where the id goes (`codex`, `claude`).
@@ -191,7 +192,7 @@ pub enum Route {
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
-     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .RenameOrg, .FirstRun, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .RenameProject, .ProjectDeletion, .DeleteProject, .ChangeAddress, .CheckAddress, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .OperatorEnable, .ServerReports, .OperatorReports, .SetReports, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
+     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .RenameOrg, .FirstRun, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .RenameProject, .ProjectDeletion, .DeleteProject, .ChangeAddress, .CheckAddress, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .OperatorEnable, .ServerReports, .OperatorReports, .SetReports, .AnswerRequest, .ListLogins, .AgentModels, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
      .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest, .NetworkPolicy, .SetNetwork, .ProjectEnv, .SetEnv, .OpenTerminal, .ListTerminals, .CloseTerminal, .RenameSession]
 }
 
@@ -269,6 +270,7 @@ pub fn Route.pattern(r: Route) -> str {
         .OperatorReports | .SetReports => "/operator/error-reporting",
         .AnswerRequest => "/sessions/{id}/answer",
         .ListLogins | .ConnectLogin => "/logins",
+        .AgentModels => "/agents/{id}/models",
         .RemoveLogin => "/logins/{id}/remove",
         .ListGitLogins | .ConnectGitLogin => "/git-logins",
         .RemoveGitLogin => "/git-logins/{id}/remove",
@@ -363,6 +365,7 @@ pub fn Route.id(r: Route) -> u32 {
         .FirstRun => 75,
         .AnswerRequest => 55,
         .ListLogins => 56,
+        .AgentModels => 77,
         .ConnectLogin => 57,
         .RemoveLogin => 58,
         // Machines' from 80, clear of access's and of 4.1c's.

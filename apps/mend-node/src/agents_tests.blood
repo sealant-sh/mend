@@ -66,7 +66,8 @@ priv fn opened(sp: Speaker) -> Adapter needs { std.r#test.Asserts } fails { Refu
     let a = Adapter.new(sp.which, key())
     let _ = a.open(sp.thread, "/workspace/repo")?
     let said = a.feed(std.bytes.of_str(sp.ready).view_of())
-    assert said.events.get_view(said.events.len().saturating_sub(1)) is .Some(.SessionReady { .. })
+    // Ready, and Codex's list after it when its answer comes in the same bytes.
+    assert said.events.any { e => e is .SessionReady { .. } }
     a
 }
 
@@ -82,6 +83,7 @@ priv fn kinds(events: Vec<agent.Event>) -> Vec<str> {
             .RequestOpened { .. } => "request",
             .UsageUpdated { .. } => "usage",
             .ModelRan { .. } => "ran",
+            .ModelsListed { .. } => "listed",
             .TurnEnded { .. } => "ended",
             .TurnRefused { .. } => "refused",
             .ProtocolError { .. } => "unknown",

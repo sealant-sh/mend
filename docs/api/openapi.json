@@ -8351,6 +8351,114 @@
         ]
       }
     },
+    "/agents/{id}/models": {
+      "get": {
+        "operationId": "AgentModels",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModels"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/logins/{id}/remove": {
       "post": {
         "operationId": "RemoveLogin",
@@ -14828,6 +14936,59 @@
         "required": [
           "logins"
         ]
+      },
+      "AgentModels": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "default": ""
+          },
+          "at": {
+            "type": "string",
+            "default": ""
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "efforts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "default_effort": {
+                  "type": "string",
+                  "default": ""
+                },
+                "default": {
+                  "type": "boolean",
+                  "default": false
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
+              "description": "One model an agent listed, as it names it (docs/blood-agents.md, \"Model and effort\"): what to\nsend (`id`), what to show (`name`), the efforts it takes and its own, and whether it is the\nagent's default."
+            }
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "description": "`GET /agents/{agent}/models`: the newest list of models the agent gave for the caller's own\nlogin, with the agent's version and when; empty before the caller's first session with it.\nThe list fills a picker; the agent alone decides what it takes."
       },
       "LoginDraft": {
         "type": "object",
