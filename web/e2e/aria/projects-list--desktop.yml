@@ -17,6 +17,7 @@
 - group "Which sessions":
   - button "All projects" [pressed]
   - button "Mine"
+- status
 - paragraph: No sessions yet. Start one with New session.
 - list:
   - listitem:

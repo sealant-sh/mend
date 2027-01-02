@@ -2,7 +2,9 @@
   - link "Back to Inbox":
     - /url: /
   - heading "Fix the login redirect" [level=1]
+  - button "Rename the session"
   - paragraph: checkout · Codex · Landing
+  - status
   - text: Waiting on you
   - tablist "What to show":
     - tab "Conversation" [selected]

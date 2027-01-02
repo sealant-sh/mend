@@ -11,10 +11,11 @@ import { useEffect, useState } from "react";
 
 import type { SessionSummary } from "#/api/generated.ts";
 import { markSession } from "#/api/routes.ts";
-import { GROUPS, grouped, nextSnoozeEnd, type Reader, rowLine, saveOf, stateWord, titleOf, waitsOn } from "#/lib/inbox.ts";
+import { GROUPS, grouped, groupOf, nextSnoozeEnd, type Reader, rowLine, saveOf, stateWord, titleOf, waitsOn } from "#/lib/inbox.ts";
 import { failureWords, type Words } from "#/lib/words.ts";
 
 import { useInbox, useLiveInbox } from "./inbox-provider.tsx";
+import { RenameDialog } from "./session-name.tsx";
 
 /**
  * The sidebar's inbox (DESIGN.md §3): search and New session, a filter line, then the groups
@@ -47,7 +48,7 @@ export const lumpOf = (s: SessionSummary, me: Reader): LumpStatus => {
 /** Tomorrow at 9:00 in the browser's own time: when "Snooze until tomorrow" brings a session back. */
 export const tomorrowMorning = (now: Date): string => new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0).toISOString();
 
-function Row({ s, me, active, onFailure }: { readonly s: SessionSummary; readonly me: Reader; readonly active: boolean; readonly onFailure: (w: Words) => void }) {
+function Row({ s, me, active, onFailure, onRename }: { readonly s: SessionSummary; readonly me: Reader; readonly active: boolean; readonly onFailure: (w: Words) => void; readonly onRename: (id: string) => void }) {
   const inbox = useLiveInbox();
   const mark = async (body: { done?: boolean; snoozed_until?: string }) => {
     const r = await markSession(s.id, body);
@@ -70,7 +71,7 @@ function Row({ s, me, active, onFailure }: { readonly s: SessionSummary; readonl
       <DropdownMenu>
         {/* The kit's 20px action widens its touch area with an overlay axe does not count: on a
             phone the button itself is a touch target's 44px (DESIGN.md §3). */}
-        <DropdownMenuTrigger render={<SidebarMenuAction showOnHover className="max-lg:top-1/2! max-lg:size-11 max-lg:-translate-y-1/2" aria-label={`${titleOf(s)}: more`} />}>
+        <DropdownMenuTrigger render={<SidebarMenuAction showOnHover className="max-lg:top-1/2! max-lg:size-11 max-lg:-translate-y-1/2" aria-label={`${titleOf(s)}: more`} data-more-for={s.id} />}>
           <EllipsisIcon aria-hidden />
         </DropdownMenuTrigger>
         <DropdownMenuContent side="right" align="start" className="w-56">
@@ -80,11 +81,29 @@ function Row({ s, me, active, onFailure }: { readonly s: SessionSummary; readonl
           ) : (
             <DropdownMenuItem onClick={() => void mark({ done: s.done_at !== "", snoozed_until: tomorrowMorning(new Date()) })}>Snooze until tomorrow</DropdownMenuItem>
           )}
+          {/* Its owner's alone, as the server decides. */}
+          {s.owner_id === me.id ? (
+            <DropdownMenuItem
+              onClick={() => onRename(s.id)}
+            >
+              Rename…
+            </DropdownMenuItem>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
     </SidebarMenuItem>
   );
 }
+
+/**
+ * Where focus goes when a rename's dialog closes: the row's menu button, if the row is drawn; else
+ * the trigger of the group it is in now (it may have moved to a folded one while the dialog was
+ * open); else the inbox's search.
+ */
+const focusAfterRename = (s: SessionSummary, me: Reader): HTMLElement | null =>
+  document.querySelector<HTMLElement>(`[data-more-for="${s.id}"]`) ??
+  document.querySelector<HTMLElement>(`[data-group="${groupOf(s, me, Date.now())}"]`) ??
+  document.querySelector<HTMLElement>('input[aria-label="Search sessions"]');
 
 /** The inbox: on a desk in the sidebar, on a phone as Inbox's page (`newSession` off: its heading has it). */
 export function SidebarInbox({ me, newSession = true }: { readonly me: Reader; readonly newSession?: boolean }) {
@@ -93,6 +112,15 @@ export function SidebarInbox({ me, newSession = true }: { readonly me: Reader; r
   const [mine, setMine] = useState(false);
   const [search, setSearch] = useState("");
   const [failure, setFailure] = useState<Words | null>(null);
+  // What a rename from a row says, once, for the whole inbox; and the session being renamed,
+  // held here so its dialog outlives its row moving group.
+  const [said, setSaid] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const renamed = renaming === null ? undefined : state.sessions.get(renaming);
+  const startRename = (id: string) => {
+    setSaid("");
+    setRenaming(id);
+  };
   // A snooze ends by itself: the list is drawn again then, as nothing else may redraw it.
   const [, setTick] = useState(0);
   const now = Date.now();
@@ -136,6 +164,10 @@ export function SidebarInbox({ me, newSession = true }: { readonly me: Reader; r
       ) : null}
       {(state.status === "broken" || state.status === "failed") && state.words !== null ? <InlineAlert title={state.words.title}>{state.words.detail}</InlineAlert> : null}
       {failure === null ? null : <InlineAlert title={failure.title}>{failure.detail}</InlineAlert>}
+      <span role="status" className="sr-only">
+        {said}
+      </span>
+      {renamed === undefined ? null : <RenameDialog key={renamed.id} s={renamed} onClose={() => setRenaming(null)} onRenamed={setSaid} focusAfter={() => focusAfterRename(renamed, me)} />}
       {state.status === "loading" ? (
         <p role="status" className="px-2 text-row text-foreground-2">
           Loading sessions
@@ -150,7 +182,7 @@ export function SidebarInbox({ me, newSession = true }: { readonly me: Reader; r
           if (rows.length === 0) return null;
           return (
             <Collapsible key={g.id} defaultOpen={g.open}>
-              <CollapsibleTrigger className="group/g flex h-7.5 w-full items-center gap-1 rounded-md px-2 text-meta font-semibold text-foreground-2 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring">
+              <CollapsibleTrigger data-group={g.id} className="group/g flex h-7.5 w-full items-center gap-1 rounded-md px-2 text-meta font-semibold text-foreground-2 outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring">
                 <ChevronRight aria-hidden className="size-3.5 transition-transform group-data-[panel-open]/g:rotate-90" />
                 <span>{g.label}</span>
                 <span className="ml-auto font-normal tabular-nums">{rows.length}</span>
@@ -158,7 +190,7 @@ export function SidebarInbox({ me, newSession = true }: { readonly me: Reader; r
               <CollapsibleContent>
                 <SidebarMenu aria-label={g.label}>
                   {rows.map((s) => (
-                    <Row key={s.id} s={s} me={me} active={s.id === openId} onFailure={setFailure} />
+                    <Row key={s.id} s={s} me={me} active={s.id === openId} onFailure={setFailure} onRename={startRename} />
                   ))}
                 </SidebarMenu>
               </CollapsibleContent>

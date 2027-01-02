@@ -96,6 +96,9 @@ export const answerGit = (projectId: string, draft: GitAnswerDraft): Promise<Res
 /** `POST /sessions/{id}/mark`: done, or snoozed until a time, for this person alone. */
 export const markSession = (id: string, mark: MarkDraft): Promise<Result<SessionSummary>> => request("MarkSession", { id, body: mark });
 
+/** `POST /sessions/{id}/title`: the session renamed, by its owner alone. */
+export const renameSession = (id: string, name: string): Promise<Result<Done>> => request("RenameSession", { id, body: { name } });
+
 /** `POST /sessions/{id}/land`, under operation id `op`: sent again, it is the one landing. */
 export const land = (id: string, draft: LandDraft, op: string): Promise<Result<Landing>> => request("Land", { id, body: draft, operation: op });
 

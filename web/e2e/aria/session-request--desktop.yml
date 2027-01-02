@@ -17,6 +17,7 @@
 - group "Which sessions":
   - button "All projects" [pressed]
   - button "Mine"
+- status
 - button "Waiting on you 1" [expanded]
 - list "Waiting on you":
   - listitem:
@@ -30,7 +31,9 @@
 - button "Ada Lovelace ada , account menu"
 - main:
   - heading "Clean the build" [level=1]
+  - button "Rename the session"
   - paragraph: checkout · Codex
+  - status
   - text: Waiting on you
   - tablist "What to show":
     - tab "Conversation" [selected]
