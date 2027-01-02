@@ -9,7 +9,7 @@ import type { Failure } from "#/api/client.ts";
 import { renameOrg } from "#/api/routes.ts";
 import { useFocusBack } from "#/components/focus-back.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
-import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
+import { SettingRow, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { failureOf, orgQuery } from "#/lib/queries.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
 
@@ -35,9 +35,7 @@ export function OrganizationSettings() {
       ) : org.data === undefined ? (
         <QueryError failure={failureOf(org.error)} what="the organization" retry={() => void org.refetch()} retrying={org.isFetching} />
       ) : (
-        <SettingSection title="Name">
-          <OrgNameRow name={org.data.name} owner={org.data.role === "owner"} />
-        </SettingSection>
+        <OrgNameRow name={org.data.name} owner={org.data.role === "owner"} />
       )}
     </SettingsPage>
   );

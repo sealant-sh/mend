@@ -14,7 +14,11 @@ import { failureWords, waitWords, type Words } from "#/lib/words.ts";
 const FORGOT = "Forgot your password? Ask an owner of your organization for a reset link.";
 const NO_ACCOUNT = "No account? Ask an owner of your organization for an invitation.";
 /** On a server nobody has a password on yet: where its first sign-in link comes from. */
-const FIRST_TIME = "First time here? Run mend server start on the machine Mend runs on: it prints your sign-in link.";
+const FIRST_TIME = (
+  <>
+    First time here? Run <code className="font-mono text-meta">mend server status</code> on the machine Mend runs on: it prints your sign-in link.
+  </>
+);
 
 /** How many times a sign-in the server was too busy to check is sent again, a second apart. */
 const BUSY_TRIES = 4;

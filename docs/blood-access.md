@@ -91,7 +91,8 @@ machine table exists no machine is found, so none is shown.
   rest on access to the server's database, and say so. So does `mend-server first-link`: while
   nobody has a password, it makes this machine's person a reset link of their own (one use, a day,
   each ending the one before, only its SHA-256 kept), with a login from their name if they have
-  none, which `mend server start` and `mend server status` print to a terminal as
+  none, which `mend server start` and `mend server status` print to a terminal, and only to one (with
+  none, a log, a cron job, they name `mend server status` and make nothing), as
   `URL/reset?first=LOGIN#TOKEN`: "Choose your password", then signed in. Once a password is set it
   makes nothing. `GET /auth/first-run` is open and says only `waiting` or `ready`, for the sign-in
   page's "First time here?" line.
