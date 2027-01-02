@@ -36,7 +36,7 @@ test "budgets over HTTP enforce roles, return 429 budget_exceeded on ceilings, a
             let bob = w.people[2].clone()
             let dan = w.people[3].clone()
             let org_b = w.orgs[1].clone()
-            let shared_b = w.projects[2].clone()
+            let shared_b = w.projects[3].clone()
             // 1. Plain member (Dan) sees org + own budget via GET /org/budget with empty members list;
             //    owner (Bob) sees both members in Bee.
             let dg = send(w.port, "GET", "/org/budget", dan.key, "", "", "")?
