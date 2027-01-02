@@ -49,6 +49,7 @@ if [ "$mode" = tls ]; then
 fi
 # A volume, not tmpfs: the gateway keeps each object's metadata in extended attributes. A
 # directory in it is a bucket of the root account's.
+"$(dirname "$0")/docker-pull.sh" "$image"
 docker run -d --name "$name" -p "127.0.0.1:$port:7070" -v /data "${mounts[@]}" \
   -e "ROOT_ACCESS_KEY=$user" -e "ROOT_SECRET_KEY=$pass" --entrypoint /bin/sh "$image" \
   -c "mkdir -p /data/$bucket && exec versitygw --port :7070 --region us-east-1 ${tls_args[*]} posix /data" >/dev/null

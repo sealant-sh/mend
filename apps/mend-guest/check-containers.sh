@@ -9,6 +9,8 @@ images="alpine:3.22 debian:bookworm-slim"
 tag=mend-guest-check-$$
 cleanup() { docker rm -f $(docker ps -aq --filter "name=$tag") >/dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
+# Pulled first, with retries: a registry's passing 502 is not the guest's fault.
+"$(dirname "$0")/../../tooling/docker-pull.sh" $images
 
 for image in $images; do
   echo "== $image, guest as a child"

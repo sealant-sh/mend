@@ -18,6 +18,9 @@ pub struct ChainRun {
     pending: bool = false
     first: u64 = 0
     last: u64 = 0
+    /// Asked to save as soon as its slot is free, whatever its quiet time (`ask_soon`), until its
+    /// next save starts: the agent's home at a turn's end.
+    soon: bool = false
     /// When the last save of it ended, or started for one running.
     snapped: u64 = 0
     retry_at: u64 = 0
@@ -353,14 +356,27 @@ pub fn ChainRun.dirty(mut c: ChainRun, now: u64) {
     c.last = now
 }
 
+/// Chain `c` asked to save as soon as its slot is free, whatever its quiet time, until its next
+/// save starts: writes that come meanwhile (an agent still writing its session) never push it back.
+pub fn ChainRun.ask_soon(mut c: ChainRun, now: u64) {
+    if !c.pending { c.first = now }
+    c.pending = true
+    c.soon = true
+}
+
+/// When a chain is next due: at once when asked so (`soon`, after a failed start's `retry_at`);
+/// with a change pending, a quiet time after its last change or its longest wait after its first;
+/// else its next walk, `every` after its last save. Pure.
+pub fn due_at(soon: bool, pending: bool, first: u64, last: u64, quiet_ms: u64, max_ms: u64, retry_at: u64, snapped: u64, every: u64) -> u64 {
+    if soon { return retry_at }
+    if pending { return std.num.max(std.num.min(last + quiet_ms, first + max_ms), retry_at) }
+    snapped + every
+}
+
 /// When chain `c` is next due, by the rules above.
 priv fn ChainRun.due(c: ChainRun) -> u64 {
-    if c.pending {
-        let at = std.num.min(c.last + c.def.quiet_ms, c.first + c.def.max_ms)
-        return std.num.max(at, c.retry_at)
-    }
     let every = if c.watch.ok { c.def.reconcile_ms } else { c.def.max_ms }
-    c.snapped + every
+    due_at(c.soon, c.pending, c.first, c.last, c.def.quiet_ms, c.def.max_ms, c.retry_at, c.snapped, every)
 }
 
 /// Ends each worker that has read, written and computed nothing for `stall_ms`: this guest's own
@@ -524,6 +540,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             if only_repo && c.def.name != "repo" { continue }
             c.running = true
             c.pending = false
+            c.soon = false
             c.snapped = now
         }
         sv.jobs.push(Job { pid, run, chain, final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true, taken: sv.ev.taken, mark: a.mark, stop: a.stop, stalls: a.stalls, looked: now })
@@ -545,6 +562,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         }
         sv.chains[i].running = true
         sv.chains[i].pending = false
+        sv.chains[i].soon = false
         sv.chains[i].snapped = now
         sv.jobs.push(Job { pid, run, chain: name, final_save: false, small, looked: now })
     }
@@ -909,6 +927,12 @@ pub fn Saver.handle(mut sv: Saver, mut clients: Vec<Client>, client: u64, id: u6
                 }
             }
             sv.asked.push(Asked { final_save, stop, mark, waiters: [Waiter { client, id }] })
+            // A turn's checkpoint is the repository's alone, and waits for nothing else; the
+            // agent's home, which holds the turn's conversation, is asked at once beside it, on its
+            // own save after the checkpoint's. The build directories keep their own time.
+            if mark && !final_save {
+                for c in mut sv.chains { if c.def.name == "home" { c.ask_soon(now) } }
+            }
             .None
         },
         .Take { ask, work, .. } => {
