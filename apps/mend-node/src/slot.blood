@@ -211,6 +211,9 @@ priv struct Slot {
     agent_ms: u64 = 0
     /// When a prompt was given to the agent, until its first word (`turn.first_word`): 0 otherwise.
     given_ms: u64 = 0
+    /// The turn whose start said "Starting the agent": once the agent has it, the slot says its
+    /// last step, `working` (`say_working`). '' for none.
+    working: str = ""
     /// The owner's login for the session's agent, as the server last sent it. Held in memory
     /// only: a node that starts again is sent it again.
     login: Option<LoginNow> = .None
@@ -357,6 +360,8 @@ priv fn say_restored(mut s: Slot, up: std.sync.Channel<Up>, rec: WorkspaceRecord
 
 /// Appends an entry and hands it to the link.
 priv fn log_entry(mut s: Slot, up: std.sync.Channel<Up>, turn: str, move body: nodeproto.Body, src: Src) needs { std.sys.Fs } fails { Broke } {
+    // The start's last step goes before anything of the turn it is for, never after it.
+    if !s.working.is_empty() && s.working == turn { say_working(mut s, up) }
     let e = s.log.append(turn, move body, src) catch { e => fail io("append to the session log", e) }
     let _ = up.send(.Logged { session: s.st.session.clone(), entries: [e] })
 }

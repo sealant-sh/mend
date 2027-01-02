@@ -260,6 +260,7 @@ test "a network policy names a serial from 1, a mode it knows, and hosts within 
 
 test "a start's step names a session, a turn and a step the server knows, with a place among no more than 64" {
     assert ToServer.Step { session: S, turn: T, step: "agent" }.problem() is .None
+    assert ToServer.Step { session: S, turn: T, step: "working" }.problem() is .None
     assert ToServer.Step { session: S, turn: T, step: "code", name: "web", at: 3, of: 3 }.problem() is .None
     assert ToServer.Step { session: "s", turn: T, step: "agent" }.problem() == .Some("step")
     assert ToServer.Step { session: S, turn: "t", step: "agent" }.problem() == .Some("step")

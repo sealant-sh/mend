@@ -86,6 +86,7 @@ node.after a restart the proxy is left as it is until both the login and the Git
 node.an acknowledgement of a session's forgotten log counts nothing of its new one as delivered
 node.an acknowledgement of the log a node has drops what it covers, and says where to go on from
 node.an agent started in a session's earlier workspace keeps no later one: only the workspace's own record says so
+node.an agent that never became ready ends its turn naming the step, once, in the words that step was said with
 node.an agent the guest will not stop is kept, and one it stopped or no longer has is not
 node.an agent, and the node's own commands, page nothing: the image's less would wait for a key
 node.an attach takes the record a generation on, whoever held it, and the worker it replaced writes nothing more

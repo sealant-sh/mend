@@ -1015,6 +1015,12 @@ priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>,
 
 /// The process is lost: the turn the agent had ends as interrupted, and the process is stopped so
 /// a new one, resuming the conversation, can take the next turn.
+/// What a turn ends with when its agent's process never became ready: the start's step it failed
+/// in, in the words that step was said with, as a workspace that could not be opened says its own.
+pub fn agent_not_started_words(who: str, why: str) -> str {
+    "$who did not start, in its step \"${api.step_words("agent", "", 0, 0)}\": $why"
+}
+
 priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, why: str, ready: bool) needs { std.Log, std.sys.Clock, std.sys.Fs } fails { Broke } {
     std.Log.log(.Info, "node.drive", "session ${s.st.session}: $why", [.Str(telemetry.SESSION_ID, s.st.session)])
     let who = agent_name(agent_of(s.st))
@@ -1033,7 +1039,7 @@ priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sy
         for i in 0..s.st.turns.len() {
             let t = s.st.turns[i].state()
             if t.held == session.Held.Taken {
-                turn_to(mut s, up, i, t.refuse() ?? t, "$who did not start: $why")?
+                turn_to(mut s, up, i, t.refuse() ?? t, agent_not_started_words(who, why))?
                 break
             }
         }
@@ -1101,7 +1107,10 @@ priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, in
             }
             // The start's last step (`say_step`), for showing only: a closed link hears no more.
             let first = open_turn_of(s)
-            if !first.is_empty() { let _ = up.send(.Step { session: s.st.session.clone(), turn: first, step: "agent" }) }
+            if !first.is_empty() {
+                let _ = up.send(.Step { session: s.st.session.clone(), turn: first.clone(), step: "agent" })
+                s.working = first
+            }
             let lost = try {
                 start_run(mut s, mut c)?
                 ""
@@ -1110,7 +1119,7 @@ priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, in
                 _ => ?,
             }
             if !lost.is_empty() {
-                lose_run(mut s, mut c, up, "${api.step_words("agent", "", 0, 0)} failed: $lost", false)?
+                lose_run(mut s, mut c, up, lost, false)?
                 continue
             }
         }
@@ -1156,6 +1165,22 @@ pub fn ends_idle_wait(release: bool, stop_pending: bool, login_due: bool, idle_u
     release || (stop_pending && !login_due) || idle_up
 }
 
+/// The start's last step, said once the agent has the turn it started for (`Slot.working`): until
+/// its first output, a person reads that it works, not that it starts. For showing only.
+priv fn say_working(mut s: Slot, up: std.sync.Channel<Up>) {
+    let .Some(i) = find(s.st, s.working) else {
+        s.working = ""
+        return
+    }
+    let t = s.st.turns[i].state()
+    if t.held == session.Held.Delivered {
+        let _ = up.send(.Step { session: s.st.session.clone(), turn: s.working.clone(), step: "working" })
+        s.working = ""
+    } else if t.ended() {
+        s.working = ""
+    }
+}
+
 /// Reads the agent's output and gives it inputs until the session is idle long enough.
 priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Broke, Lost } {
     let idle_since = now_ms()
@@ -1163,6 +1188,7 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
     loop {
         if !take_msgs(mut s, inbox, up)? { return false }
         say_overtaken(mut s)
+        if !s.working.is_empty() { say_working(mut s, up) }
         // A landing's mark, while the agent is up between turns: on the connection the slot has.
         // A turn that runs is not one: the server lands only between turns.
         if !s.marks.is_empty() && !has_work(s) {

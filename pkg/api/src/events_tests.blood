@@ -99,5 +99,6 @@ test "a start's steps in a person's words: which repository of how many only whe
     assert step_words("code", "web", 1, 1) == "Getting the code"
     assert step_words("code", "web", 2, 3) == "Getting the code: web, 2 of 3"
     assert step_words("agent", "", 0, 0) == "Starting the agent"
+    assert step_words("working", "", 0, 0) == "The agent is working"
     assert step_words("warming", "", 0, 0) == "Starting"
 }

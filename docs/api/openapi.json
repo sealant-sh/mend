@@ -16648,7 +16648,7 @@
           "step",
           "words"
         ],
-        "description": "`turn.step`: a step of the start a turn waits for, said as it begins, for showing only:\nnothing decides anything by it, and a client that does not know `step` says `words` or nothing.\n`step` is `workspace` (preparing the workspace), `code` (getting the code: `name` and `at` of\n`of` when a project has several repositories) or `agent` (starting the agent)."
+        "description": "`turn.step`: a step of the start a turn waits for, said as it begins, for showing only:\nnothing decides anything by it, and a client that does not know `step` says `words` or nothing.\n`step` is `workspace` (preparing the workspace), `code` (getting the code: `name` and `at` of\n`of` when a project has several repositories), `agent` (starting the agent) or `working` (the\nagent has the prompt, and has said nothing yet)."
       },
       "TurnSettled": {
         "type": "object",
