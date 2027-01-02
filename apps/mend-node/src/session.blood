@@ -127,6 +127,58 @@ pub fn exec_wait(mut c: guesthost.Conn<runtime.Channel>, name: str, what: str) -
     ran
 }
 
+/// Runs `argv` in the workspace as `user`, enforcing a hard stdout byte cap (`max_out`), stderr
+/// byte cap (`max_err`), and overall wall-clock deadline (`timeout_ms`). Stops the guest process
+/// immediately if output exceeds `max_out` or the deadline elapses, preventing a malicious
+/// workspace (e.g. a symlink to `/dev/zero` or a FIFO) from OOM-killing `mend-node` or hanging a slot.
+pub fn exec_bounded(mut c: guesthost.Conn<runtime.Channel>, user: str, argv: Vec<str>, cwd: str, extra_env: Vec<str>, max_out: u64, max_err: u64, timeout_ms: u64) -> Ran needs { std.sys.Clock, std.sys.Random } fails { Broke } {
+    let name = exec_start(mut c, user, argv, cwd, extra_env)?
+    exec_wait_bounded(mut c, name, argv[0], max_out, max_err, timeout_ms)?
+}
+
+/// Waits for `name` with hard output-size and deadline bounds. Generic over `guesthost.Stream` so
+/// unit tests can feed synthetic unbounded output directly.
+pub fn exec_wait_bounded<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, name: str, what: str, max_out: u64, max_err: u64, timeout_ms: u64) -> Ran needs { std.sys.Clock } fails { Broke } {
+    let f = guesthost.Follow.new(name, 0)
+    let ran = Ran { exit: .Code { code: 255 }, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+    let deadline = now_ms() + timeout_ms
+    while !f.done() {
+        let now = now_ms()
+        if now >= deadline {
+            let _ = try c.done(.Stop { name: name.clone(), grace_ms: 1_000 }) // discard: best-effort kill after timeout
+            let _ = try c.done(.Remove { name: name.clone() }) // discard: process may still be stopping
+            fail broke("$what: timed out after ${timeout_ms / 1_000} s")
+        }
+        let step = std.num.min(1_000, deadline - now)
+        let got = c.next_for(name, step) catch { e => fail guest_failed(what, e) }
+        let .Some(e) = got else { continue }
+        match f.take(e) {
+            .Output { stream, data, .. } => {
+                if stream == guestproto.Stream.Stderr {
+                    if ran.err.len() < max_err {
+                        let take = std.num.min(data.len(), max_err - ran.err.len())
+                        ran.err.push_bytes(data.view_of()[0..take])
+                    }
+                } else {
+                    if ran.out.len() + data.len() > max_out {
+                        let _ = try c.done(.Stop { name: name.clone(), grace_ms: 1_000 }) // discard: best-effort kill after byte limit exceeded
+                        let _ = try c.done(.Remove { name: name.clone() }) // discard: process may still be stopping
+                        fail broke("$what: output exceeded $max_out bytes")
+                    }
+                    ran.out.push_bytes(data.view_of())
+                }
+            },
+            .Gap { .. } => fail broke("$what: some of its output was lost"),
+            .Exited { exit } => ran.exit = exit,
+            .Broken { why } => fail broke(why),
+            .Repeat | .Other => {},
+        }
+    }
+    let removed = try c.done(.Remove { name: name.clone() })
+    if removed is .Err(e) { ran.err.push_str("\nmend-node: the guest kept the record of $name, which takes one of its places: ${std.text.show(e)}\n") }
+    ran
+}
+
 /// What `pump` got.
 pub enum Pumped {
     /// A step the log did not have; it is in the log now.

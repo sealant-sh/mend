@@ -82,20 +82,72 @@ pub fn parse_proxy_env(stdout: str) -> Vec<str> {
     out
 }
 
+/// Parses `MEND_SSH_UID`, `MEND_SSH_GID`, and proxy/CA `NAME=VALUE` lines printed by the
+/// pre-SSH setup command. Returns `(uid, gid, proxy_env)`.
+pub fn parse_ssh_prep(stdout: str) -> Result<(u32, u32, Vec<str>), str> {
+    let uid: Option<u32> = .None
+    let gid: Option<u32> = .None
+    let env: Vec<str> = []
+    for line in parse_proxy_env(stdout) {
+        if line.starts_with("MEND_SSH_UID=") {
+            uid = (try std.num.parse_u32(line[13..])).ok()
+        } else if line.starts_with("MEND_SSH_GID=") {
+            gid = (try std.num.parse_u32(line[13..])).ok()
+        } else {
+            env.push(line.clone())
+        }
+    }
+    let .Some(u) = uid else { return .Err("ssh setup did not report the target user's uid") }
+    let .Some(g) = gid else { return .Err("ssh setup did not report the target user's gid") }
+    .Ok((u, g, env))
+}
+
+/// Builds the hardened `/usr/sbin/sshd` argv. All security-critical options are passed via `-o`
+/// flags BEFORE `-f`, so OpenSSH's first-match-wins rules guarantee they cannot be overridden by
+/// any config file change.
+pub fn sshd_argv(host_key: str, auth_path: str, cfg_path: str, user: str) -> Vec<str> {
+    let u = if user.is_empty() { "agent" } else { user.clone() }
+    let a: Vec<str> = [
+        "/usr/sbin/sshd", "-i", "-e",
+        "-o", "HostKey=$host_key",
+        "-o", "AuthorizedKeysFile=$auth_path",
+        "-o", "PasswordAuthentication=no",
+        "-o", "KbdInteractiveAuthentication=no",
+        "-o", "PubkeyAuthentication=yes",
+        "-o", "PermitUserEnvironment=no",
+        "-o", "AllowAgentForwarding=no",
+        "-o", "X11Forwarding=no",
+        "-o", "GatewayPorts=no",
+        "-o", "PermitTunnel=no",
+        "-o", "UsePAM=no",
+    ]
+    if u != "root" {
+        a.push("-o")
+        a.push("PermitRootLogin=no")
+    }
+    a.push("-o")
+    a.push("AllowUsers=$u")
+    a.push("-f")
+    a.push(cfg_path.clone())
+    a
+}
+
 priv const SSH_DIR: str = "/run/mend-ssh"
 priv const SSH_HOST_KEY: str = "/run/mend-ssh/host_ed25519"
 
 priv fn ssh_auth_path(id: str) -> str { "$SSH_DIR/auth-$id" }
 priv fn ssh_config_path(id: str) -> str { "$SSH_DIR/config-$id" }
 
+priv const ROOT_SSH_PATH: str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 /// Runs a short helper command in the guest and returns `(exit_code, stdout)`.
-priv fn run_ssh_helper(mut c: guesthost.Conn<runtime.Channel>, name: str, user: str, script: str, timeout_ms: u64) -> Result<(i32, str), str> needs { std.sys.Clock } {
+priv fn run_ssh_cmd(mut c: guesthost.Conn<runtime.Channel>, name: str, user: guestproto.User, argv: Vec<str>, env: Vec<str>, timeout_ms: u64) -> Result<(i32, str), str> needs { std.sys.Clock } {
     let start = guestproto.Start {
         name: name.clone(),
-        argv: ["/bin/sh", "-c", script.clone()],
-        env: workspace_env(user),
-        cwd: REPO,
-        user: .Name { name: user.clone() },
+        argv: argv.clone(),
+        env: env.clone(),
+        cwd: "/",
+        user: user.clone(),
         io: .Pipes,
     }
     let began = try c.start(start)
@@ -138,33 +190,46 @@ priv fn run_ssh_helper(mut c: guesthost.Conn<runtime.Channel>, name: str, user: 
     .Ok((code ?? 1, std.text.from_utf8_lossy(out.view_of())))
 }
 
-/// Ensures `/usr/sbin/sshd` is installed, generates `/run/mend-ssh/host_ed25519` atomically once
-/// per workspace incarnation, and reads the workspace's runtime-injected proxy & CA env vars.
-priv fn prepare_ssh_host(mut c: guesthost.Conn<runtime.Channel>, id: str, user: str) -> Result<Vec<str>, str> needs { std.sys.Clock } {
+/// Runs as root (`.Current`) inside the guest: verifies `/usr/sbin/sshd` exists, secures
+/// `/run/mend-ssh` as `0750 root:<gid>` (or `0700 0:0` for root) so `agent` cannot tamper with
+/// per-connection files, generates `/run/mend-ssh/host_ed25519` atomically (`0640 root:<gid>` or
+/// `0600 0:0`), and returns `(uid, gid, proxy_env)`.
+priv fn prepare_ssh_host(mut c: guesthost.Conn<runtime.Channel>, id: str, user: str) -> Result<(u32, u32, Vec<str>), str> needs { std.sys.Clock } {
+    let target = if user.is_empty() { "agent" } else { user.clone() }
     let script = r#"[ -x /usr/sbin/sshd ] || exit 42
-mkdir -p /run/mend-ssh && chmod 700 /run/mend-ssh || exit 43
+uid=$(id -u "$MEND_SSH_USER" 2>/dev/null) || exit 43
+gid=$(id -g "$MEND_SSH_USER" 2>/dev/null) || exit 43
+mkdir -p /run/mend-ssh || exit 43
+if [ "$uid" -eq 0 ]; then
+  chown 0:0 /run/mend-ssh && chmod 700 /run/mend-ssh || exit 43
+  kmode=600
+else
+  chown "0:$gid" /run/mend-ssh && chmod 750 /run/mend-ssh || exit 43
+  kmode=640
+fi
 if [ ! -f /run/mend-ssh/host_ed25519 ]; then
   tmp="/run/mend-ssh/.host.$$"
   ssh-keygen -q -t ed25519 -N '' -f "$tmp" >/dev/null 2>&1 || exit 43
-  chmod 600 "$tmp"
+  chown "0:$gid" "$tmp" && chmod "$kmode" "$tmp" || { rm -f "$tmp" "$tmp.pub"; exit 43; }
   ln "$tmp" /run/mend-ssh/host_ed25519 2>/dev/null || true
   rm -f "$tmp" "$tmp.pub"
 fi
-for v in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS GIT_SSL_CAINFO; do
+printf 'MEND_SSH_UID=%s\nMEND_SSH_GID=%s\n' "$uid" "$gid"
+for v in HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS GIT_SSL_CAINFO NODE_USE_ENV_PROXY PIP_CERT; do
   eval 'val=${'"$v"'-}'
   [ -n "$val" ] && printf '%s=%s\n' "$v" "$val"
 done
 exit 0"#
-    let (code, stdout) = run_ssh_helper(mut c, "ssh-prep-$id", user, script, 10_000)?
+    let (code, stdout) = run_ssh_cmd(mut c, "ssh-prep-$id", .Current, ["/bin/sh", "-c", script], [ROOT_SSH_PATH, "MEND_SSH_USER=$target"], 10_000)?
     if code == 42 { return .Err("openssh-server (/usr/sbin/sshd) is not installed in this workspace image") }
     if code != 0 { return .Err("could not prepare /run/mend-ssh inside the workspace (exit $code)") }
-    .Ok(parse_proxy_env(stdout))
+    parse_ssh_prep(stdout)
 }
 
-/// Best-effort removal of per-connection `/run/mend-ssh/{auth,config}-<id>` files.
-pub fn cleanup_ssh_files(mut c: guesthost.Conn<runtime.Channel>, user: str, id: str) needs { std.sys.Clock } {
-    let u = if user.is_empty() { "agent" } else { user.clone() }
-    let _ = run_ssh_helper(mut c, "ssh-clean-$id", u, "rm -f ${ssh_auth_path(id)} ${ssh_config_path(id)}", 3_000)
+/// Best-effort removal of per-connection root-owned `/run/mend-ssh/{auth,config}-<id>` files
+/// without invoking a shell.
+pub fn cleanup_ssh_files(mut c: guesthost.Conn<runtime.Channel>, _user: str, id: str) needs { std.sys.Clock } {
+    let _ = run_ssh_cmd(mut c, "ssh-clean-$id", .Current, ["rm", "-f", "--", ssh_auth_path(id), ssh_config_path(id)], [ROOT_SSH_PATH], 3_000)
 }
 
 /// One workspace SSH tunnel, from dialing the server to tearing down `sshd -i` and its files.
@@ -201,8 +266,8 @@ pub fn run_ssh(srv: Server, token_file: str, root: str, job: TermJob, up: std.sy
             return
         },
     }
-    let proxy_env = match prepare_ssh_host(mut c, job.id, job.user) {
-        .Ok(env) => env,
+    let (target_uid, target_gid, proxy_env) = match prepare_ssh_host(mut c, job.id, job.user) {
+        .Ok(res) => res,
         .Err(why) => {
             hang_up(move c)
             term_fail(move tun, why)
@@ -223,13 +288,18 @@ pub fn run_ssh(srv: Server, token_file: str, root: str, job: TermJob, up: std.sy
             return
         },
     }
-    let w_auth = try c.done(.WriteFile { path: auth_path.clone(), data: std.bytes.of_str("${job.pubkey}\n").view_of().to_vec(), mode: 384, user: .Name { name: job.user.clone() }, append: false })
+    // Owned by root:<target_gid> mode 0640 (or 0600 root:root if target_uid == 0) so unprivileged
+    // `sshd` can read them, while `agent` cannot modify or replace them. Chunked `write_file`
+    // handles large escaped `SetEnv` configs cleanly past `guestproto.MAX_FILE`.
+    let file_mode: u32 = if target_uid == 0 { 0o600 } else { 0o640 }
+    let file_owner: guestproto.User = if target_uid == 0 { .Current } else { .Id { uid: 0, gid: target_gid } }
+    let w_auth = try c.write_file(auth_path.clone(), std.bytes.of_str("${job.pubkey}\n").view_of(), file_mode, file_owner.clone())
     if w_auth is .Err(e) {
         hang_up(move c)
         term_fail(move tun, "could not write ssh authorized_keys: ${std.text.show(e)}")
         return
     }
-    let w_cfg = try c.done(.WriteFile { path: cfg_path.clone(), data: std.bytes.of_str(cfg_text).view_of().to_vec(), mode: 384, user: .Name { name: job.user.clone() }, append: false })
+    let w_cfg = try c.write_file(cfg_path.clone(), std.bytes.of_str(cfg_text).view_of(), file_mode, file_owner)
     if w_cfg is .Err(e) {
         cleanup_ssh_files(mut c, job.user, job.id)
         hang_up(move c)
@@ -247,7 +317,7 @@ pub fn run_ssh(srv: Server, token_file: str, root: str, job: TermJob, up: std.sy
     let name = ssh_process(job.id)
     let start = guestproto.Start {
         name: name.clone(),
-        argv: ["/usr/sbin/sshd", "-i", "-e", "-f", cfg_path.clone()],
+        argv: sshd_argv(SSH_HOST_KEY, auth_path, cfg_path, job.user),
         env: workspace_env(job.user),
         cwd: REPO,
         user: .Name { name: job.user.clone() },

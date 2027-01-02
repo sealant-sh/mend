@@ -28,3 +28,33 @@ test "unattached ssh records are swept immediately as lost instead of waiting te
     let (_, why2) = sweep_step(attached, 2_000)
     assert why2.is_empty()
 }
+
+test "sshd_argv pins all security-critical -o options before -f and parse_ssh_prep isolates uid/gid" {
+    let a = sshd_argv("/run/mend-ssh/host_ed25519", "/run/mend-ssh/auth-1", "/run/mend-ssh/config-1", "agent")
+    let f_idx = a.find_index { x => x == "-f" } ?? 0
+    assert f_idx > 4 && a[f_idx + 1] == "/run/mend-ssh/config-1"
+    for want in [
+        "HostKey=/run/mend-ssh/host_ed25519",
+        "AuthorizedKeysFile=/run/mend-ssh/auth-1",
+        "PasswordAuthentication=no",
+        "KbdInteractiveAuthentication=no",
+        "PubkeyAuthentication=yes",
+        "PermitUserEnvironment=no",
+        "AllowAgentForwarding=no",
+        "X11Forwarding=no",
+        "GatewayPorts=no",
+        "PermitTunnel=no",
+        "UsePAM=no",
+        "PermitRootLogin=no",
+        "AllowUsers=agent",
+    ] {
+        let idx = a.find_index { x => x == want } ?? 9999
+        assert idx < f_idx && a[idx - 1] == "-o"
+    }
+    let root_a = sshd_argv("/run/mend-ssh/host_ed25519", "/run/mend-ssh/auth-1", "/run/mend-ssh/config-1", "root")
+    assert !root_a.contains("PermitRootLogin=no") && root_a.contains("AllowUsers=root")
+
+    let parsed = parse_ssh_prep("MEND_SSH_UID=1000\nMEND_SSH_GID=1000\nHTTPS_PROXY=http://127.0.0.1:3128\nALL_PROXY=http://127.0.0.1:3128\nPIP_CERT=/etc/ssl/mend.pem\n")
+    assert parsed is .Ok((1000, 1000, env)) && env.len() == 3 && !env.any({ x => x.starts_with("MEND_SSH_") })
+    assert parse_ssh_prep("HTTPS_PROXY=http://127.0.0.1:3128\n") is .Err(_)
+}

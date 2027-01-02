@@ -302,6 +302,10 @@ pub fn vm(options: Options) -> u8 needs { std.Log, Sys, std.sys.Fs, std.sys.Env,
         let r = Sys.write_existing(cpath(knob).view_of(), std.bytes.of_str("1").view_of())
         if r < 0 { std.Log.log(.Error, "guest.vm", "cannot set $knob: ${errno_text(r)}", [.Str(telemetry.ERROR_PLACE, "guest.vm.vm")]) }
     }
+    // Restrict ptrace to direct descendants when Yama is compiled in, preventing an untrusted
+    // `agent` process from tracing sibling `sshd -i` processes.
+    let yama = Sys.write_existing(cpath("/proc/sys/kernel/yama/ptrace_scope").view_of(), std.bytes.of_str("1").view_of())
+    if yama < 0 && yama.to_i64() != -ENOENT { std.Log.log(.Warn, "guest.vm", "cannot set /proc/sys/kernel/yama/ptrace_scope: ${errno_text(yama)}", [.Str(telemetry.ERROR_PLACE, "guest.vm.vm")]) }
     // A watch on every directory of the workspace: next.js with its node_modules has 54,000. The
     // kernel's default for a machine of 2 GB is fewer, and a chain without watches is walked
     // instead. Each watch costs the kernel about 100 bytes once made, nothing before.

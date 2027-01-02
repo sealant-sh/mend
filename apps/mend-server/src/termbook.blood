@@ -241,10 +241,10 @@ pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<
     if ticket.is_empty() { return .None }
     for i in 0u64..b.entries.len() {
         let e = b.entries[i].clone()
-        let mine: Option<TermPend> = match e.pend { .Some(q) if q.ticket == ticket => .Some(q.clone()), _ => .None }
+        let mine: Option<TermPend> = match e.pend { .Some(q) => if !q.ticket.is_empty() && std.crypto.ct_eq(q.ticket.view_of(), ticket.view_of()) { .Some(q.clone()) } else { .None }, .None => .None }
         if mine is .Some(p) {
             e.pend = .None
-            let fits = e.ssh == want_ssh && e.session == session && p.cred == cred && (origin_ok || !p.browser) && now_ms < p.until_ms && e.end is .None
+            let fits = e.ssh == want_ssh && e.session == session && std.crypto.ct_eq(p.cred.view_of(), cred.view_of()) && (origin_ok || !p.browser) && now_ms < p.until_ms && e.end is .None
             if !fits {
                 b.entries[i] = e
                 return .None
@@ -270,9 +270,9 @@ pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<
             b.entries[i] = e.clone()
             return .Some((e.id.clone(), e.att))
         }
-        if e.ticket != ticket { continue }
+        if e.ticket.is_empty() || !std.crypto.ct_eq(e.ticket.view_of(), ticket.view_of()) { continue }
         e.ticket = []
-        let fits = e.ssh == want_ssh && e.session == session && e.cred == cred && (origin_ok || !e.browser) && now_ms < e.ticket_until_ms && e.end is .None
+        let fits = e.ssh == want_ssh && e.session == session && std.crypto.ct_eq(e.cred.view_of(), cred.view_of()) && (origin_ok || !e.browser) && now_ms < e.ticket_until_ms && e.end is .None
         if !fits {
             // A connected terminal goes on without it.
             if e.connected || e.detached {
@@ -740,6 +740,10 @@ pub fn TermBook.unnamed(mut b: TermBook, node: str, named: Vec<str>, now_ms: u64
     let attached: Vec<(str, u64)> = []
     for e in b.entries {
         if e.node != node || e.node.is_empty() || !(e.dialed || e.detached) || e.end is .Some(_) || named.contains(e.id) { continue }
+        // Live SSH tunnels are intentionally omitted from `Hello.terminals` (they are never
+        // adopted across a server restart) and keep their own `/node/terminal` TCP stream; do not
+        // tear them down on a transient node control-channel reconnect while connected.
+        if e.ssh && e.node_connected { continue }
         ids.push(e.id.clone())
         if e.connected && !e.detached { attached.push((e.id.clone(), e.att)) }
     }

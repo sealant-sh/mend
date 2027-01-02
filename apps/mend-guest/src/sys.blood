@@ -10,6 +10,8 @@ pub extern service Sys {
     fn resize(fd: i32, rows: u16, cols: u16) -> i32 = "mg_resize"
     fn foreground(fd: i32) -> i32 = "mg_foreground"
     fn kill_session(sid: i32, sig: i32) -> i32 = "mg_kill_session"
+    fn tree_sids(root: i32, mut out: [i32]) -> i32 = "mg_tree_sids"
+    fn kill_tree(root: i32, sig: i32) -> i32 = "mg_kill_tree"
     fn read(fd: i32, mut buf: [u8]) -> i64 = "mg_read"
     fn write(fd: i32, buf: [u8]) -> i64 = "mg_write"
     fn pread(fd: i32, mut buf: [u8], off: i64) -> i64 = "mg_pread"

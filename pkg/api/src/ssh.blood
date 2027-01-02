@@ -187,6 +187,7 @@ pub fn format_sshd_config(host_key: str, authorized_keys: str, env: Vec<str>) ->
         "AllowAgentForwarding no",
         "X11Forwarding no",
         "GatewayPorts no",
+        "PermitTunnel no",
         "UsePAM no",
         "PidFile none",
         "StrictModes no",

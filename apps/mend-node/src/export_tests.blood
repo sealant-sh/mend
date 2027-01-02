@@ -53,4 +53,58 @@ test "an export's bundle goes to the server in parts that cover it once, the las
     let big = export_parts(1_073_741_824, nodeproto.EXPORT_PART_MAX)
     assert big.len() == 64 && big[63] == (1_056_964_608, 1_073_741_824)
     assert export_part_path("2fa4796a-15ce-4562-9053-bc750bc507cd", 3, 16) == "/node/export/2fa4796a-15ce-4562-9053-bc750bc507cd/3?offset=16"
+    assert valid_export_tmpd("/tmp/mend-export-Ab12_z")
+    assert !valid_export_tmpd("/tmp/mend-export.bundle")
+    assert !valid_export_tmpd("/tmp/mend-export-a/../etc")
+    assert !valid_export_tmpd("/dev/zero")
+    assert !valid_export_tmpd("/tmp/mend-export-")
+}
+
+/// Synthetic guest stream that emits endless 16 KiB stdout chunks (like a `/dev/zero` symlink
+/// during export) and records `.Stop` requests sent back by `exec_wait_bounded`.
+priv struct EndlessStdoutStream {
+    seq: u64 = 0
+    stopped: bool = false
+    pending_replies: Vec<Vec<u8>> = []
+}
+
+impl guesthost.Stream for EndlessStdoutStream {
+    fn send(mut s: Self, bytes: [u8]) fails { guesthost.Closed } {
+        let dec = wire.Decoder.new(guesthost.FRAME_MAX)
+        dec.push(bytes)
+        while (try dec.next()) is .Ok(.Some(frame)) {
+            if (try guestproto.decode_call(frame.view_of())) is .Ok(call) {
+                if call.request is .Stop { .. } { s.stopped = true }
+                let rep = guestproto.encode_event(.Reply { id: call.id, reply: .Done })
+                if (try wire.frame(rep.view_of(), guesthost.FRAME_MAX)) is .Ok(framed) { s.pending_replies.push(framed) }
+            }
+        }
+    }
+
+    fn recv(mut s: Self, mut into: std.bytes.Bytes, _ms: u64) -> u64 fails { guesthost.Closed } {
+        if !s.pending_replies.is_empty() {
+            let r = (try s.pending_replies.remove(0)).ok() ?? []
+            into.push_bytes(r.view_of())
+            return r.len()
+        }
+        let chunk: Vec<u8> = []
+        for _ in 0u64..16_384 { chunk.push(0u8) }
+        let ev = guestproto.encode_event(.Output { name: "x-flood", stream: .Stdout, seq: s.seq, data: chunk })
+        s.seq += 1
+        let framed = wire.frame(ev.view_of(), guesthost.FRAME_MAX) catch { _ => fail guesthost.Closed { why: "too large" } }
+        into.push_bytes(framed.view_of())
+        framed.len()
+    }
+}
+
+test "exec_wait_bounded aborts and stops the guest process immediately on unbounded stdout" {
+    provide { std.sys.Clock.Live } {
+        let c = guesthost.Conn.open(EndlessStdoutStream {})
+        let res = try exec_wait_bounded(mut c, "x-flood", "cat", 32_768, 4_096, 10_000)
+        let st = c.into_stream()
+        assert res is .Err(b) && b.why.contains("output exceeded 32768 bytes")
+        assert st.stopped
+        // Never buffered more than one chunk past the 32 KiB cap (at most 3 chunks of 16 KiB).
+        assert st.seq <= 3
+    }
 }
