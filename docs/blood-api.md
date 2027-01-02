@@ -118,8 +118,8 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
   of standard error, replaced by the next and taken away when the agent says anything, and the
   console under the turn; a step that comes after the agent said something shows nothing. A start
   that fails names its step in the same words in the turn's reason: "the workspace could not be
-  opened, in its step "Getting the code: docs, 2 of 3": …", and an agent that never became ready
-  "Codex did not start, in its step "Starting the agent": …".
+  opened, in its step "Getting the code: docs, 2 of 3": …". An agent that never became ready says
+  only that: "Codex did not start: …".
 - `session.renamed` `{title}`: the session's name, written when its owner renames it or its
   first prompt names it.
 - `session.waiting` is written when the words a session waits with change, and only then,
