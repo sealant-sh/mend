@@ -1,11 +1,14 @@
-import { cpSync, readdirSync, rmSync, truncateSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, readdirSync, readFileSync, rmSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 
-import { API_REVISION } from "../src/api/generated.ts";
 import { BUILD_A, BUILD_B } from "./builds.ts";
 import { expect, expectAccessible, test } from "./fixtures.ts";
 
 /** The console as the server serves it, and what happens when the server moves under a page. */
+
+/** The API's revision, as the build works it out (scripts/revision.mjs): the document's SHA-256. */
+const API_REVISION = createHash("sha256").update(readFileSync(new URL("../../docs/api/openapi.json", import.meta.url))).digest("hex");
 
 test("pages carry the content policy, and files are cached for good and compressed", async ({ page, server }) => {
   const r = await page.request.get(`${server.url}/sign-in`);

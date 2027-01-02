@@ -51,7 +51,7 @@ priv fn tiny_console() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } 
     let raw: Vec<u8> = []
     for x in digest { raw.push(x) }
     std.sys.Fs.write(std.path.join(dir, "index.html"), bytes)?
-    let manifest = "{\"format\":1,\"build\":\"site-test\",\"api\":\"${api.API_REVISION}\",\"files\":[{\"path\":\"index.html\",\"sha256\":\"${std.enc.hex_str(raw.view_of())}\",\"bytes\":${page.len()}}]}"
+    let manifest = "{\"format\":1,\"build\":\"site-test\",\"api\":\"${api.api_revision()}\",\"files\":[{\"path\":\"index.html\",\"sha256\":\"${std.enc.hex_str(raw.view_of())}\",\"bytes\":${page.len()}}]}"
     std.sys.Fs.write(std.path.join(dir, "manifest.json"), std.bytes.of_str(manifest))?
     dir
 }

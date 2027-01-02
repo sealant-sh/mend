@@ -42,7 +42,7 @@ pub struct ConsoleEntry {
 }
 
 /// `manifest.json` of a console's build: `build` names the build, `api` the revision of the API
-/// it was built for (`api.API_REVISION`).
+/// it was built for (`api.api_revision`, worked out as the server starts).
 @derive(std.Json, Eq, Show)
 pub struct ConsoleManifest {
     pub format: u64
@@ -133,7 +133,7 @@ priv fn read_bounded(dir: str, name: str, max: u64) -> Result<Vec<u8>, (str, str
 }
 
 /// Reads the console's build in `dir` into memory, checking it whole against its manifest.
-pub fn load_console(dir: str) -> Console needs { std.sys.Fs } {
+pub fn load_console(dir: str, revision: str) -> Console needs { std.sys.Fs } {
     if dir.is_empty() { return .Off }
     let text = match read_bounded(dir, "manifest.json", CONSOLE_MAX_MANIFEST) {
         .Ok(b) => b,
@@ -142,9 +142,9 @@ pub fn load_console(dir: str) -> Console needs { std.sys.Fs } {
     let decoded = try std.json.decode<ConsoleManifest>(std.text.from_utf8_slice(text.view_of()) ?? "")
     let .Ok(m) = decoded else { return broken(dir, "manifest.json is not a console's manifest", "The console's manifest.json is not a console's manifest") }
     if m.format != CONSOLE_FORMAT { return broken(dir, "manifest.json is of format ${m.format}, and this server reads format $CONSOLE_FORMAT", "The console's manifest is of format ${m.format}, and this server reads format $CONSOLE_FORMAT") }
-    if m.api != api.API_REVISION {
-        let words = "the console was built for API revision ${m.api}, and this server speaks ${api.API_REVISION}"
-        return broken(dir, words, "The console was built for another version of Mend's API (${m.api}), and this server speaks ${api.API_REVISION}")
+    if m.api != revision {
+        let words = "the console was built for API revision ${m.api}, and this server speaks $revision"
+        return broken(dir, words, "The console was built for another version of Mend's API (${m.api}), and this server speaks $revision")
     }
     if m.files.len() > CONSOLE_MAX_FILES { return broken(dir, "manifest.json names ${m.files.len()} files, more than $CONSOLE_MAX_FILES", "The console's manifest names more than $CONSOLE_MAX_FILES files") }
     let files: Map<str, ConsoleFile> = Map.new()

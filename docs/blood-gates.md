@@ -128,9 +128,12 @@ fix. The node's `export` fetches into the person's repository by its own `git` c
 `pkg/api` that it does not carry fails: `gates.py api --server out/mend-server` runs the server
 built in the `checks` job and fails, naming the first line where they part, when the bytes differ.
 Its bytes are the same on every machine. Build the server and run it with `--update`, then commit
-the file with the change. `pkg/api/src/revision.blood`, the document's SHA-256, is written with it.
-Two PRs that change `pkg/api` both change these files: after a rebase or a merge, regenerate both
-with `--update`, never merge them by hand. The access walk holds the server to the same document: every answer it
+the file with the change. The gate also asks the server for its revision (`mend-server
+api-revision`, what it answers in `Mend-Api` and checks a console's build against) and fails unless
+it is the file's SHA-256. No file holds that hash: the server works it out as it starts, and a
+console's build from the same file, so two PRs that change `pkg/api` conflict only where they
+change it. After a rebase or a merge, regenerate the document and `web/src/api/generated.ts`, never
+merge them by hand. The access walk holds the server to the same document: every answer it
 reads or is refused with, `api.check_reply`.
 
 ## Pure packages are pure
