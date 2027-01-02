@@ -638,9 +638,13 @@ const STATES: ReadonlyArray<State> = [
       appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "workspace", words: "Preparing the workspace" });
       appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "code", words: "Getting the code: api, 1 of 3", name: "api", at: 1, of: 3 });
       appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "code", words: "Getting the code: web, 2 of 3", name: "web", at: 2, of: 3 });
+      // The rig has no machine, so the server says no machine can take it; a start in its steps is
+      // on a machine that took it, and never says both.
+      pg.sql(server.db, `UPDATE sessions SET waiting = false, waiting_code = '' WHERE id = '${sid}'`);
       await signIn(page, server, ada);
       await page.goto(`${server.url}/s/${sid}`);
       await expect(page.getByRole("status").filter({ hasText: "Getting the code: web, 2 of 3…" })).toBeVisible();
+      await expect(page.getByText("No machine can run it yet.")).toHaveCount(0);
     },
   },
   {

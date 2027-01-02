@@ -1015,12 +1015,6 @@ priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>,
 
 /// The process is lost: the turn the agent had ends as interrupted, and the process is stopped so
 /// a new one, resuming the conversation, can take the next turn.
-/// What a turn ends with when its agent's process never became ready: the start's step it failed
-/// in, in the words that step was said with, as a workspace that could not be opened says its own.
-pub fn agent_not_started_words(who: str, why: str) -> str {
-    "$who did not start, in its step \"${api.step_words("agent", "", 0, 0)}\": $why"
-}
-
 priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, why: str, ready: bool) needs { std.Log, std.sys.Clock, std.sys.Fs } fails { Broke } {
     std.Log.log(.Info, "node.drive", "session ${s.st.session}: $why", [.Str(telemetry.SESSION_ID, s.st.session)])
     let who = agent_name(agent_of(s.st))
@@ -1039,7 +1033,7 @@ priv fn lose_run(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sy
         for i in 0..s.st.turns.len() {
             let t = s.st.turns[i].state()
             if t.held == session.Held.Taken {
-                turn_to(mut s, up, i, t.refuse() ?? t, agent_not_started_words(who, why))?
+                turn_to(mut s, up, i, t.refuse() ?? t, "$who did not start: $why")?
                 break
             }
         }

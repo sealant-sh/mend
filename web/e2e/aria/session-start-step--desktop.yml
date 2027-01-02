@@ -17,6 +17,7 @@
 - group "Which sessions":
   - button "All projects" [pressed]
   - button "Mine"
+- status
 - button "Running 1"
 - list:
   - listitem:
@@ -25,19 +26,16 @@
 - button "Ada Lovelace ada , account menu"
 - main:
   - heading "Fix the cart total" [level=1]
+  - button "Rename the session"
   - paragraph: checkout · Codex
-  - text: No machine can take it
+  - status
+  - text: Starting
   - tablist "What to show":
     - tab "Conversation" [selected]
     - tab "Change"
     - tab "Saves"
     - tab "Terminal"
   - tabpanel "Conversation":
-    - region "Where it could run":
-      - status:
-        - text: No machine can run it yet.
-        - link "Add a machine":
-          - /url: /m
     - article "Turn 1":
       - paragraph: Fix the cart total when a discount applies.
     - status: "Getting the code: web, 2 of 3…"
