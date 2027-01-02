@@ -18,6 +18,7 @@ api.a terminal's id is 16 lowercase hex characters
 api.a ticket is 64 lowercase hex characters, and is found only beside the terminal's protocol
 api.a uuid is checked by shape
 api.an SSH address of a repository is refused with the https address to use, and a local path or an https address never is
+api.an address copied without its scheme is refused with the https address meant, and a relative path is refused with the rule
 api.an agent key's endpoint keeps its port: the one it names, else the scheme's, and a bad one is refused
 api.an event of every kind, as each writer writes it today, reads
 api.an operation id is 8 to 64 bytes of letters, digits, '-' and '_'

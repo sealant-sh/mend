@@ -132,6 +132,82 @@ test.describe("Git logins, checked with a stand-in forge", () => {
     await page.getByRole("button", { name: "Connect login" }).click();
   };
 
+  const addProject = async (page: Page, name: string, repository: string) => {
+    await page.getByRole("link", { name: "Projects", exact: true }).click();
+    await page.getByRole("button", { name: "Add project…" }).click();
+    await page.getByLabel("Name").fill(name);
+    await page.getByLabel("Repository").fill(repository);
+    await page.getByRole("button", { name: "Add project", exact: true }).click();
+  };
+
+  test("an address copied without its scheme is offered as the address meant, and a private one with no login is added, saying a Git login is needed", async ({ page, server, ada, forge }) => {
+    if (forge === null) throw new Error("the stand-in forge did not start");
+    const looked: string[] = [];
+    page.on("request", (q) => {
+      if (q.url().endsWith("/projects/check-address")) looked.push(q.postData() ?? "");
+    });
+    await signIn(page, server, ada);
+    // A relative path is never right, and nothing is asked of the server for it.
+    await addProject(page, "checkout", "checkout");
+    await expect(page.getByText("A repository is an https:// address, or an absolute path on the machine that runs sessions (one that starts with /).")).toBeVisible();
+    await expect(page.getByLabel("Repository")).toBeFocused();
+    // As copied from a browser's bar: the address meant, a press away. (The stand-in's own
+    // address has a port, and host:port/path reads as git's SSH form, which the server answers.)
+    await page.getByLabel("Repository").fill("github.com/acme/checkout.git");
+    await page.getByRole("button", { name: "Add project", exact: true }).click();
+    await expect(page.getByText("Give the address with its scheme.")).toBeVisible();
+    await expectAccessible(page);
+    await page.getByRole("button", { name: "Did you mean https://github.com/acme/checkout.git?" }).click();
+    await expect(page.getByLabel("Repository")).toHaveValue("https://github.com/acme/checkout.git");
+    await expect(page.getByLabel("Repository")).toBeFocused();
+    expect(looked).toEqual([]);
+    await page.getByLabel("Repository").fill(`https://${forge.github}/acme/checkout.git`);
+    await page.getByRole("button", { name: "Add project", exact: true }).click();
+    // The forge answers 404 to no login: private or not there. The project is added, and says so.
+    await expect(page.getByRole("heading", { name: "checkout" })).toBeVisible();
+    await expect(page.getByText("Mend needs a Git login to read its repository.")).toBeVisible();
+    await expect(page.getByText(`${forge.github} needs a login to read it: it is private, or no repository is there, which it answers alike.`, { exact: false })).toBeVisible();
+    await expectAccessible(page);
+    await page.getByRole("link", { name: "Connect a Git login" }).click();
+    await expect(page).toHaveURL(/\/settings\/logins$/);
+    expect(looked).toHaveLength(1);
+    // The server refuses the bare address itself, for every client.
+    const op = await signInAs(server, ada);
+    const bare = await op.post<{ message: string }>("/projects", { name: "bare", repositories: ["github.com/acme/checkout.git"] });
+    expect(bare.status).toBe(400);
+    expect(bare.body.message).toBe("a repository's address starts with its scheme: give https://github.com/acme/checkout.git");
+  });
+
+  test("an address Mend can't reach, or where a Git login reads nothing, asks before adding, and Add anyway adds it", async ({ page, server, ada, forge }) => {
+    if (forge === null) throw new Error("the stand-in forge did not start");
+    await signIn(page, server, ada);
+    // No name server knows it.
+    await addProject(page, "offline", "https://offline.invalid/acme/shop.git");
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("Mend couldn't reach that address.")).toBeVisible();
+    await expect(dialog.getByText(/Mend couldn't reach offline\.invalid/)).toBeVisible();
+    await expectAccessible(page);
+    await dialog.getByRole("button", { name: "Add anyway" }).click();
+    await expect(page.getByRole("heading", { name: "offline" })).toBeVisible();
+    // With a Git login for the forge, its 404 is nothing there to read.
+    await page.goto(`${server.url}/settings/logins`);
+    await connect(page, "GitHub", forge.github, FORGE_TOKENS.good);
+    await expect(page.getByText(/^octo-cat on /)).toBeVisible();
+    await page.goto(`${server.url}/p`);
+    await addProject(page, "missing", `https://${forge.github}/acme/missing.git`);
+    await expect(dialog.getByText("Nothing Mend can read is at that address.")).toBeVisible();
+    await expect(dialog.getByText(`Your Git login for ${forge.github} reads no repository at /acme/missing.git: check the address, and that the login may read it.`, { exact: false })).toBeVisible();
+    // Changed, it is looked at again, as it now stands.
+    await page.getByLabel("Repository").fill(`https://${forge.github}/acme/missing-too.git`);
+    await expect(page.getByRole("button", { name: "Add project", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Add project", exact: true }).click();
+    await expect(dialog.getByRole("button", { name: "Add anyway" })).toBeVisible();
+    await dialog.getByRole("button", { name: "Add anyway" }).click();
+    await expect(page.getByRole("heading", { name: "missing" })).toBeVisible();
+    // The look went to the forge, with the login.
+    expect(forge.seen()).toMatch(/GET \/acme\/missing\.git\/info\/refs\S* host=forge\.localhost:\d+ auth=Basic /);
+  });
+
   test("a GitHub and a GitLab login are checked, shown as whose they are, and one is removed by its host", async ({ page, server, ada, forge }) => {
     if (forge === null) throw new Error("the stand-in forge did not start");
     await signIn(page, server, ada);

@@ -60,7 +60,9 @@ that shares none is refused: make a new project.
 ### Checked first, as a new project's address is
 
 `ProjectDraft`'s checks: not empty, at most `MAX_URL_BYTES`, no login in it (`holds_login`), not
-SSH (`ssh_problem`). It must be the https form `forge.repo_url` reads. An address whose normal form
+SSH (`ssh_problem`), and with its scheme or an absolute path (`scheme_problem`: a bare
+`host.tld/path` is refused with the https address meant, `meant_url`, and a relative path with the
+rule). It must be the https form `forge.repo_url` reads. An address whose normal form
 is the one it already has is `unchanged`, and nothing is written.
 
 ### Shared history, known by a shared commit
@@ -143,6 +145,30 @@ go to one address or the other, depending on timing.
 The interim Restricted command, a path rule, goes. Under Standard there is then something to do
 too, so the same words and command apply there. Events from before keep their old command, which
 still works but opens more than the change would.
+
+## A new project's address, looked at first
+
+`POST /projects/check-address` `{url}` looks at an address before a project is added with it, and
+changes nothing. After `scheme_problem` and the rest of `url_problem`, one look at the address's
+advertisement, through the address guard as every call to a forge goes, with the asker's own Git
+login for its host when they have one, in one of their forge slots (`FORGE_SLOTS`), within
+`CHECK_MS` (4 s). What it found (`api.AddressCheck.reach`, `forge.check_reach`):
+
+- `readable`: git answered.
+- `private`: 401, 403 or 404 with no login. A forge answers a private repository and a missing one
+  alike, so it says only that a Git login for the host is needed.
+- `not_found`: the same with the person's own login, which reads nothing there.
+- `unreachable`: no answer at all (no address for the name, no connection, a certificate, the
+  guard), with which.
+- `unclear`: no answer within `CHECK_MS`, or one that is not git's. Never taken as anything else.
+- `local` (a path) and `unchecked` (not an https address of a named host, or a server that keeps no
+  logins): nothing to look at.
+
+Adding (`POST /projects`) does not look, for every client as before. The console looks first and
+asks before adding when the look says `not_found` or `unreachable` ("Add anyway": a repository may
+not be made yet, or its server offline); a `private` or `unclear` project is added, and its page
+says so once, with the link to Git logins. `mend project add` looks, adds all the same, and says
+what it found, with `mend connect github|gitlab --host HOST` for a private one.
 
 ## Delete
 
