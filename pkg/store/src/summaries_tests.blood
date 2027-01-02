@@ -867,3 +867,99 @@ test "a landed session that works on reads as changed since its landing, and not
         checked?
     }
 }
+
+@tag("db")
+test "list_summaries after refuses foreign-org and private session UUIDs as existence oracles" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries after oracle") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, foreign_sid) = two_people()?
+                // Bob in a separate organization with two sessions (older, newer).
+                let bob = create_person("Bob", key_of(95), "")?.id
+                let bp = p_create_project(bob, "bob-proj", ["/tmp/b"])?.id
+                let s_old = (p_create_session(bob, bp, "old")? ?? fail sql.Error.NotFound).id
+                let s_new = (p_create_session(bob, bp, "new")? ?? fail sql.Error.NotFound).id
+                let _ = sql"UPDATE sessions SET created_at = now() - interval '2 hours' WHERE id = $s_old::uuid".exec()?
+                let _ = sql"UPDATE sessions SET created_at = now() - interval '1 hour' WHERE id = $s_new::uuid".exec()?
+                // Put foreign_sid (Org 1) strictly AFTER s_old and s_new so an unfiltered subquery would return them.
+                let _ = sql"UPDATE sessions SET created_at = now() + interval '1 hour' WHERE id = $foreign_sid::uuid".exec()?
+                // Also invite Dan into Bob's org with a private session strictly AFTER s_old.
+                let inv_g = grant_signed(bob, .Invite, "")? ?? fail sql.Error.NotFound
+                let dinv = key_of(96)
+                assert create_invitation(inv_g, .Member, 7, "dan", dinv.clone())? is .Some(_)
+                let .Joined { person: dan, .. } = accept_invitation_new(dinv, "Dan", "dan-oracle", "hash-d", .Some(key_of(97)), "k")? else { assert false; return }
+                let dp = p_create_project(dan, "dan-priv", ["/tmp/d"])?.id
+                let priv_sid = (p_create_session(dan, dp, "secret")? ?? fail sql.Error.NotFound).id
+                let _ = sql"UPDATE sessions SET created_at = now() + interval '1 hour' WHERE id = $priv_sid::uuid".exec()?
+                // Normal pagination after Bob's own s_new returns s_old.
+                let page_ok = listed(bob, s_new, 10)?
+                assert row_ids(page_ok.rows) == [s_old.clone()]
+                // Foreign-org UUID and peer's private UUID answer identically to a missing UUID: empty.
+                let missing = "00000000-0000-4000-8000-000000000099"
+                assert listed(bob, missing, 10)?.rows.is_empty()
+                assert listed(bob, foreign_sid, 10)?.rows.is_empty()
+                assert listed(bob, priv_sid, 10)?.rows.is_empty()
+                let _ = (ada, carol)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "deleting a private project or account emits no session.gone to organization peers, while deleting a shared project does" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("summaries feed private deletion") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, _, _) = two_people()?
+                // Carol creates two private projects and one shared project, each with a session.
+                let p_priv1 = p_create_project(carol, "c-priv-1", ["/tmp/p1"])?.id
+                let s_priv1 = (p_create_session(carol, p_priv1, "secret 1")? ?? fail sql.Error.NotFound).id
+                let p_priv2 = p_create_project(carol, "c-priv-2", ["/tmp/p2"])?.id
+                let s_priv2 = (p_create_session(carol, p_priv2, "secret 2")? ?? fail sql.Error.NotFound).id
+                let p_sh = (create_project(grant_as(carol, .CreateProject, "")? ?? fail sql.Error.NotFound, "c-shared", ["/tmp/ps"], true)? ?? fail sql.Error.NotFound).id
+                let s_sh = (p_create_session(carol, p_sh, "shared 1")? ?? fail sql.Error.NotFound).id
+                // Ada and Carol both take fresh cursors.
+                let ada_c0 = listed(ada, "", 100)?.cursor
+                let carol_c0 = listed(carol, "", 100)?.cursor
+                // 1. Carol deletes her private project p_priv1: Ada hears NOTHING; Carol sees s_priv1 gone.
+                let dg1 = grant_signed(carol, .DeleteProject, p_priv1)? ?? fail sql.Error.NotFound
+                let dp1 = project_deletion(dg1)? ?? fail sql.Error.NotFound
+                assert delete_project(dg1, dp1.code, true, "deleted")? is .Done { .. }
+                let ada_l1 = look(ada, ada_c0)?
+                assert !ada_l1.gone.contains(s_priv1) && !row_ids(ada_l1.rows).contains(s_priv1)
+                let carol_l1 = look(carol, carol_c0)?
+                assert carol_l1.gone.contains(s_priv1)
+                // 2. Carol deletes her shared project p_sh: Ada DOES see s_sh in gone.
+                let dg2 = grant_signed(carol, .DeleteProject, p_sh)? ?? fail sql.Error.NotFound
+                let dp2 = project_deletion(dg2)? ?? fail sql.Error.NotFound
+                assert delete_project(dg2, dp2.code, true, "deleted")? is .Done { .. }
+                let ada_l2 = look(ada, ada_l1.cursor)?
+                assert ada_l2.gone.contains(s_sh) && !ada_l2.gone.contains(s_priv1)
+                // 3. Carol deletes her own account (which deletes p_priv2 / s_priv2): Ada hears NOTHING about s_priv2.
+                let cg = grant_signed(carol, .DeleteAccount, "")? ?? fail sql.Error.NotFound
+                let cp = own_account_deletion(cg)? ?? fail sql.Error.NotFound
+                assert delete_own_account(cg, cp.code, true, "deleted")? is .Done { .. }
+                let ada_l3 = look(ada, ada_l2.cursor)?
+                assert !ada_l3.gone.contains(s_priv2) && !row_ids(ada_l3.rows).contains(s_priv2)
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

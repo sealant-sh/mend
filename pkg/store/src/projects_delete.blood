@@ -116,6 +116,12 @@ pub fn project_deletion(g: access.Grant) -> Option<ProjectDeletion> needs { sql.
     .Some(ProjectDeletion { sessions: parts.len().to_i64(), others: out, busy, unsaved, lost, code: deletion_code(codes), each, name })
 }
 
+/// An opaque label for session `sid` when its title must not be disclosed (e.g. to the operator).
+priv fn opaque_session_label(sid: str) -> str {
+    let short = sid[0..std.num.min(8, sid.len())].clone()
+    "a session ($short)"
+}
+
 /// How a session reads in the words of a project's deletion: its title, quoted, then the start of
 /// its id; the start of its id alone when it has no title yet.
 priv fn session_label(sid: str) -> str needs { sql.Db } fails { sql.Error } {
@@ -192,8 +198,10 @@ pub fn delete_project(g: access.Grant, code: str, discard_unsaved: bool, words: 
             let lost = session_lost(shown.each, sid)
             delete_session_in(tx, by, sid, ws, lost, words)?
         }
-        // Hidden at once; a private project's name goes with it, a shared one's stays.
-        let _ = tx.exec(sql"UPDATE projects SET deleted_at = now(), deleted_by = $by::uuid, name = CASE WHEN shared THEN name ELSE '' END, hidden_xid = pg_current_xact_id() WHERE id = $id::uuid")?
+        // Hidden at once; a private project's name goes with it, a shared one's stays. Only a
+        // shared project marks `hidden_xid`, so deleting a private project never emits its
+        // session ids to other members on `/summaries/feed`.
+        let _ = tx.exec(sql"UPDATE projects SET deleted_at = now(), deleted_by = $by::uuid, name = CASE WHEN shared THEN name ELSE '' END, hidden_xid = CASE WHEN shared THEN pg_current_xact_id() ELSE hidden_xid END WHERE id = $id::uuid")?
         // Its key goes now: what the store still holds of it is unreadable from here on. Its
         // variables and secrets go with it: no workspace is given them again.
         let _ = tx.exec(sql"DELETE FROM project_keys WHERE project_id = $id::uuid")?

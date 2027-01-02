@@ -753,6 +753,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             }
             match store.delete_session(g, id, draft.confirm)? {
                 .Done => {
+                    Hub.stop_session_terminals(id, "stopped", now_ms())
                     Hub.changed(id)
                     Hub.kick()
                     let d = store.deleting_of(g, id)? ?? store.Deleting { deleted_secs: 0, purged: false, workspaces: 0, captures: 0, lost: p.lost.clone() }

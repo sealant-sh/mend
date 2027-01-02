@@ -284,6 +284,8 @@ test "the server boot unit runs foreground as Type=simple, quotes values, passes
         write_private_text(boot_unit_record(root), "mend-custom\n")?
         assert resolve_boot_unit("", root) == "mend-custom"
         assert resolve_boot_unit("mend-override", root) == "mend-override"
+        // Invalid explicit --unit is returned verbatim so callers reject it instead of falling back.
+        assert resolve_boot_unit("../bad", root) == "../bad" && !server_unit_name_ok(resolve_boot_unit("../bad", root))
         // Verify with systemd-analyze when installed on this host.
         let probe = std.sys.command("systemd-analyze")
         probe.args = ["--version"]

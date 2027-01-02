@@ -142,7 +142,19 @@ pub fn parse_pg_url(raw: str) -> PgConn fails { Stuck } {
         if p == 0 || p > 65_535 { fail stuck("database URL has an invalid port: $port_text.") }
         p
     }
-    PgConn { host, port, user: if user.is_empty() { "postgres" } else { user }, database, password: std.Redacted.new(pass) }
+    let final_user = if user.is_empty() { "postgres" } else { user }
+    if has_pgpass_break(host) || has_pgpass_break(final_user) || has_pgpass_break(database) || has_pgpass_break(pass) {
+        fail stuck("database URL contains a line break or control character.")
+    }
+    PgConn { host, port, user: final_user, database, password: std.Redacted.new(pass) }
+}
+
+priv fn has_pgpass_break(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 0 || b == '\n' || b == '\r' { return true }
+    }
+    false
 }
 
 priv fn escape_pgpass(s: str) -> str { s.replace("\\", "\\\\").replace(":", "\\:") }

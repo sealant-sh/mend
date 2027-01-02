@@ -1,5 +1,6 @@
 # The tests of apps/mend-server that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+mend.server.Hub.end_access closes all streams of an organization when person is empty, and matches nothing when both are empty
 mend.server.a Brokered secret keeps its placeholder, reaches only hosts the policy does, and keeps its value only while its rule narrows
 mend.server.a Git login opens only as its own row, person, forge and host, and under its own key
 mend.server.a browser's ticket needs an Origin the server is reached at, and a key's does not

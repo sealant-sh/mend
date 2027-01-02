@@ -664,11 +664,15 @@ priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs
             let key = if d.key_name.trim().is_empty() { "" } else { new_access_key() catch { std.os.Errno { .. } => return error_reply(503, "unavailable", "no randomness") } }
             let key_hash_of: Option<Vec<u8>> = if key.is_empty() { .None } else { .Some(key_hash(key)) }
             let got = if d.login.is_empty() {
-                // As whoever is signed in: no second account.
+                // As whoever is signed in: no second account. An access key must never join an
+                // organization or mint a new key that outlives it (ADR 0023).
                 let a = match caller_of(req, "POST")? {
                     .Person(a) => a,
                     .Nobody => return error_reply(400, "invalid", "sign in to accept as yourself, or give a name, a login and a password for a new account"),
                     .CrossSite => return forbidden("a request from another site is refused"),
+                }
+                if a.via != access.Via.Browser {
+                    return forbidden("an access key cannot accept an invitation: sign in with your password")
                 }
                 store.accept_invitation_as(token_hash(d.token), a.person, key_hash_of, d.key_name.trim())?
             } else {

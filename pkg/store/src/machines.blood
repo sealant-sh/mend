@@ -76,6 +76,7 @@ pub fn decide_machine_approval(g: access.Grant, code: str, approve: bool, name: 
     let org = g.org()
     let shared = g.subject() == "organization"
     sql.tx({ mut tx =>
+        if !org_share_lock(tx, org)? { return .None }
         let .Some(a) = tx.query_opt<MachineApproval>(sql"SELECT id::text AS id, key_sha256 AS key, machine, platform, version FROM approvals WHERE code = $code AND kind = 'machine' AND state = 'waiting' AND expires_at > now() FOR UPDATE")? else { return .None }
         if !hold(tx, g)? { return .None }
         let aid = a.id.clone()

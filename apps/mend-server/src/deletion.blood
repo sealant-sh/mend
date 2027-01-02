@@ -6,7 +6,7 @@ namespace mend.server
 // signed in (`DeleteProject`). Each session's stream says who deleted the project, and ends.
 
 /// `GET` and `POST /projects/{id}/deletion`.
-pub fn answer_deletion(route: api.Route, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys } fails { sql.Error } {
+pub fn answer_deletion(route: api.Route, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock } fails { sql.Error } {
     let actor = match move person_of(req, route.method())? { .Ok(a) => a, .Err(r) => return r }
     let id = req.param(0) ?? ""
     if !api.is_uuid(id) { return not_found() }
@@ -29,7 +29,10 @@ pub fn answer_deletion(route: api.Route, req: http.Request) -> http.Outcome need
     match store.delete_project(g, draft.code, draft.discard_unsaved, words)? {
         .Done { sessions } => {
             std.Log.log(.Info, "server.deletion", "a project was deleted, with $sessions session(s)", [.Str(telemetry.OUTCOME, "deleted"), .Uint(telemetry.COUNT, sessions)])
-            for sid in sids { Hub.changed(sid) }
+            for sid in sids {
+                Hub.stop_session_terminals(sid, "stopped", now_ms())
+                Hub.changed(sid)
+            }
             json_reply(200, api.ProjectDeleted { sessions })
         },
         .Changed => error_reply(409, "changed", "the project changed since it was shown: look at what its deletion does again, and confirm that code"),

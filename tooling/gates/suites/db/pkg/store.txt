@@ -106,13 +106,17 @@ store.asks waiting on their people never fill the lander's look: 65 of them, and
 store.checked packs, walked directories and project keys are kept by project
 store.concurrent limit-1 races never exceed member open-session or daily-turn caps
 store.daily turns, monthly tokens, exact idempotent usage deltas, and duplicate op ids account accurately
+store.deleted organization blocks stale-grant project, key, and approval creation and purges cleanly
+store.deleting a private project or account emits no session.gone to organization peers, while deleting a shared project does
 store.deleting a session: its owner alone, on the code of what they were shown, its workspaces discarded on the ledger, and nothing of it left once they are removed
 store.each repository there is gets a name from its address when migration 31 runs, the first keeping the plain one, and each one made after is named the same way, by no change of address
 store.eight prompts sent at once under one operation id make one turn, and every one is answered with it
 store.error reporting is off until the operator turns it on, from the revision they read
 store.events appended at once from many tasks get every sequence number once
 store.every column a summary reads moves its session's key in the feed when written, however the write is built
+store.hold_operator refuses ended web sessions, and disabled owners do not allow demoting or removing the last enabled owner
 store.landings of several repositories track parts, partial state, since_landing, session_unlanded, declined_in_turn_parts and per-repository pull requests
+store.list_summaries after refuses foreign-org and private session UUIDs as existence oracles
 store.machines: a node's word on its workspace image is kept, said only when it changed, and weighed for new sessions
 store.machines: a token is replaced without losing the machine, and one whose owner left is drained and cut off after the hour
 store.machines: who sees which, and who manages which: the organization's, one's own, another member's as an owner sees it, and as a member does not
@@ -120,10 +124,12 @@ store.migration 33 gives each session of several its project's repositories, and
 store.never removed: unsaved, an ask open, a refused removal, and a workspace that lost its worktree goes at once once saved
 store.one landing of a session at a time, its mark heard only from the session's node, and each step taken once
 store.one server holds the engine lease and a closed connection frees it
+store.operator account deletion redacts private session titles and personal machine names, and disabled owners do not clear sole_owner
 store.operator deletes a non-operator account and is refused on sole owners
 store.operator deletes an organization and is refused on the last remaining organization
 store.organization and member open-session and storage budgets enforce cleanly and free space when cleared
 store.organization deletion enforces last_organization, busy, unsaved, changed, wipes org data, and purges cleanly in step 6c
+store.organization deletion redacts private session titles and personal machine names for owners and all content for operators
 store.pairing: a code approved once makes one machine with the machine's own token, and nothing of it works again
 store.pairing: a person's guesses at full speed stop at the limit, and everyone's together
 store.pairing: two approvals of one code at once make one machine, the approver's

@@ -919,6 +919,7 @@ pub fn server_stop(unit_arg: str = "") -> u8 needs { std.sys.Env, std.sys.Fs, st
     let ran = try {
         let root = state_dir()?
         let unit = resolve_boot_unit(unit_arg, root)
+        if !server_unit_name_ok(unit) { fail stuck("--unit takes a-z, 0-9 and -, starting with a letter or digit, not $unit.") }
         let stopped_unit = false
         // When invoked interactively (not from inside systemd itself), stop the active user
         // service first so systemd's unit state stays in sync with the running processes.
@@ -977,6 +978,7 @@ pub fn server_status(unit_arg: str = "") -> u8 needs { std.sys.Env, std.sys.Fs, 
     let ran = try {
         let root = state_dir()?
         let unit = resolve_boot_unit(unit_arg, root)
+        if !server_unit_name_ok(unit) { fail stuck("--unit takes a-z, 0-9 and -, starting with a letter or digit, not $unit.") }
         let .Some(inst) = load_install(root)? else {
             note("Mend is not set up in $root yet. Start it with mend server start.")
             if unit_file_exists(unit) {
@@ -1243,10 +1245,11 @@ pub fn systemd_user_dir() -> str needs { std.sys.Env } fails { Stuck } {
 /// Path to the file remembering which systemd unit name was installed for this state dir.
 pub fn boot_unit_record(root: str) -> str { state_path(root, "boot-unit") }
 
-/// Resolves the systemd unit name: explicit `--unit`, else the unit recorded in `<root>/boot-unit`,
-/// else `MEND_SERVER_UNIT`, else `"mend-server"`.
+/// Resolves the systemd unit name: explicit `--unit` (returned verbatim so invalid explicit names
+/// are rejected rather than falling back), else the unit recorded in `<root>/boot-unit`, else
+/// `MEND_SERVER_UNIT`, else `"mend-server"`.
 pub fn resolve_boot_unit(given: str, root: str) -> str needs { std.sys.Env, std.sys.Fs } {
-    if !given.is_empty() && server_unit_name_ok(given) { return given.clone() }
+    if !given.is_empty() { return given.clone() }
     if !root.is_empty() {
         let saved = (std.sys.Fs.read_text(boot_unit_record(root)) ?? "").trim()
         if server_unit_name_ok(saved) { return saved }
