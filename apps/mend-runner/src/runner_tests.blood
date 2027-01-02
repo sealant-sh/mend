@@ -140,8 +140,9 @@ test "a runner killed after the monitor's starter is ready and before its record
         let unrecorded = !(std.sys.Fs.exists("${d.path()}/monitor.json") ?? true)
         let _ = testkill.signal_child(mut child, 9)
         let _ = try child.close()
-        // Whatever the runner started ends within 10 s, or is left.
-        let _ = try sh("for i in $$(seq 1 200); do pgrep -f -- '$marker' | grep -qvx $$$$ || exit 0; sleep 0.05; done; exit 1")
+        // Whatever the runner started ends within 10 s, or is left. `[-]`: a pattern that can't
+        // match this loop's own command line.
+        let _ = try sh("for i in $$(seq 1 200); do pgrep -f -- '${marker.replace("-", "[-]")}' >/dev/null || exit 0; sleep 0.05; done; exit 1")
         let left = running(marker)?
         assert ready is .Ok(o) && o.status == (std.sys.Exit.Code { code: 0 })
         assert unrecorded
