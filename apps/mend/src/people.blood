@@ -495,7 +495,7 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                 say("give the invitation's link: run mend join --as-me, and paste it when asked.")
                 return 2
             }
-            let r = call(mut io, at, .Post, api.Route.AcceptInvitation.pattern(), wire_accept_as(token))?
+            let r = act(mut io, at, a, mut secrets, .Post, api.Route.AcceptInvitation.pattern(), wire_accept_as(token))?
             if r.status == 410 || r.status == 404 {
                 say(if r.status == 410 { "that invitation was used, revoked or has expired: ask for a new one." } else { "that is not an invitation of this server." })
                 return 1
