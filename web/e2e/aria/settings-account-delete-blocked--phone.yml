@@ -1,0 +1,10 @@
+- alertdialog "Delete your account?":
+  - heading "Delete your account?" [level=2]
+  - paragraph: Your account, personal data, and private projects go permanently. This can't be undone.
+  - alert: You are this server's only operator. Make another account an operator first so someone can still run the server.
+  - alert: You are the only owner of Ada Lovelace's team. Add another owner to Ada Lovelace's team, or delete it first.
+  - list "What happens":
+    - listitem: No private projects or private sessions to delete.
+    - listitem: Your memberships, access keys, browser sign-ins, and agent and Git logins end immediately. Your login becomes free for future accounts.
+  - button "Close"
+  - button "Check again"

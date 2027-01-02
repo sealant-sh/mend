@@ -9,10 +9,12 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import type { OrgMade } from "#/api/generated.ts";
 import { operatorCreateOrg, operatorDisable, operatorEnable, operatorInviteOwner, operatorLimit, operatorOrgs, operatorPeople, operatorReports, operatorReset, setReports } from "#/api/routes.ts";
 import { Coded } from "#/components/coded.tsx";
+import { AccountDeleteDialog, OrgDeleteDialog } from "#/components/deletion-dialogs.tsx";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { useFocusBack } from "#/components/focus-back.ts";
 import { ShownOnce } from "#/components/shown-once.tsx";
+import { accountDeletedWords, orgDeletedWords } from "#/lib/deletion.ts";
 import { type Account, accountLine, accountName, accountsMatching, FIND_FROM, invitationDays, limitOf, type OperatorOrg, operatorRefusal, orgLine } from "#/lib/operator.ts";
 import { failureOf, read } from "#/lib/queries.ts";
 import { countsLine, dialogWords, keptOffSaid, machinesLine, OFF_SAID, reportsRefusal, reportsState, SECTION_DESCRIPTION } from "#/lib/reports.ts";
@@ -38,7 +40,7 @@ export function ServerSettings() {
     <SettingsPage page="server" intro="This server's organizations, its accounts, and whether it sends its error reports. You make an organization with its first owner's invitation, and can give any account a reset link; what an organization holds stays its own.">
       {me.operator ? (
         <>
-          <Organizations />
+          <Organizations currentOrgId={me.organization} />
           <Accounts self={me.person} />
           <ErrorReports />
         </>
@@ -57,11 +59,21 @@ function Failed({ failure }: { readonly failure: Words | null }) {
   );
 }
 
-function Organizations() {
+function Organizations({ currentOrgId }: { readonly currentOrgId: string }) {
   const orgs = useQuery(orgsQuery());
+  const [said, setSaid] = useState("");
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (said !== "") statusRef.current?.focus();
+  }, [said]);
   return (
     <SettingSection title="Organizations" description="Each has its own people, projects and machines.">
       <MakeOrganization />
+      {said === "" ? null : (
+        <p ref={statusRef} role="status" tabIndex={-1} className="border-b py-3 text-row text-foreground outline-none max-lg:px-4">
+          {said}
+        </p>
+      )}
       {orgs.isPending ? (
         <QueryPending what="the organizations" />
       ) : orgs.data === undefined ? (
@@ -70,7 +82,7 @@ function Organizations() {
         <>
           {orgs.isError ? <QueryStale failure={failureOf(orgs.error)} what="the organizations" retry={() => void orgs.refetch()} retrying={orgs.isFetching} /> : null}
           {orgs.data.organizations.map((o) => (
-            <OrgRow key={o.id} o={o} />
+            <OrgRow key={o.id} o={o} currentOrgId={currentOrgId} onDeleted={setSaid} />
           ))}
         </>
       )}
@@ -163,10 +175,11 @@ function MakeOrganization() {
   );
 }
 
-function OrgRow({ o }: { readonly o: OperatorOrg }) {
+function OrgRow({ o, currentOrgId, onDeleted }: { readonly o: OperatorOrg; readonly currentOrgId: string; readonly onDeleted: (words: string) => void }) {
   const queryClient = useQueryClient();
   const [link, setLink] = useState<string | null>(null);
   const [limiting, setLimiting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [limit, setLimit] = useState(o.max_open_sessions < 0 ? "" : String(o.max_open_sessions));
   const [failure, setFailure] = useState<Words | null>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -229,6 +242,27 @@ function OrgRow({ o }: { readonly o: OperatorOrg }) {
           <Button variant="outline" size="sm" className="max-lg:h-11" onClick={() => setLimiting(true)} aria-label={`Limit of ${o.name}…`}>
             Limit…
           </Button>
+          <Button variant="outline" size="sm" className="text-destructive max-lg:h-11" onClick={() => setDeleting(true)} aria-label={`Delete ${o.name}…`}>
+            Delete…
+          </Button>
+          {deleting ? (
+            <OrgDeleteDialog
+              asOperator
+              orgId={o.id}
+              orgName={o.name}
+              onClose={() => setDeleting(false)}
+              onDeleted={(r) => {
+                setDeleting(false);
+                if (o.id === currentOrgId) {
+                  window.location.assign("/sign-in?reason=deleted_org");
+                  return;
+                }
+                void queryClient.invalidateQueries({ queryKey: ["operator"] });
+                void queryClient.invalidateQueries({ queryKey: ["me"] });
+                onDeleted(orgDeletedWords(o.name, r));
+              }}
+            />
+          ) : null}
         </>
       }
     />
@@ -238,11 +272,21 @@ function OrgRow({ o }: { readonly o: OperatorOrg }) {
 function Accounts({ self }: { readonly self: string }) {
   const people = useQuery(peopleQuery());
   const [find, setFind] = useState("");
+  const [said, setSaid] = useState("");
+  const statusRef = useRef<HTMLParagraphElement>(null);
   const id = useId();
+  useEffect(() => {
+    if (said !== "") statusRef.current?.focus();
+  }, [said]);
   const all = people.data?.people ?? [];
   const shown = accountsMatching(all, find);
   return (
     <SettingSection title="Accounts" description="Everyone with an account on this server, in any organization or none.">
+      {said === "" ? null : (
+        <p ref={statusRef} role="status" tabIndex={-1} className="border-b py-3 text-row text-foreground outline-none max-lg:px-4">
+          {said}
+        </p>
+      )}
       {people.isPending ? (
         <QueryPending what="the accounts" />
       ) : people.data === undefined ? (
@@ -262,7 +306,7 @@ function Accounts({ self }: { readonly self: string }) {
             </div>
           ) : null}
           {shown.map((a) => (
-            <AccountRow key={a.id} a={a} self={a.id === self} />
+            <AccountRow key={a.id} a={a} self={a.id === self} onDeleted={setSaid} />
           ))}
         </>
       )}
@@ -270,10 +314,11 @@ function Accounts({ self }: { readonly self: string }) {
   );
 }
 
-function AccountRow({ a, self }: { readonly a: Account; readonly self: boolean }) {
+function AccountRow({ a, self, onDeleted }: { readonly a: Account; readonly self: boolean; readonly onDeleted: (words: string) => void }) {
   const queryClient = useQueryClient();
   const [link, setLink] = useState<string | null>(null);
   const [asking, setAsking] = useState<"disable" | "enable" | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [failure, setFailure] = useState<Words | null>(null);
   // Disabling puts "Enable…" in the button's place, and enabling "Disable…": focus goes to it once drawn.
   const disabler = useFocusBack<HTMLButtonElement>();
@@ -320,58 +365,82 @@ function AccountRow({ a, self }: { readonly a: Account; readonly self: boolean }
         </>
       }
       control={
-        self ? undefined : a.disabled ? (
+        self ? undefined : (
           <>
-            <Button ref={enabler.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => open("enable")} aria-label={`Enable ${named}…`}>
-              Enable…
-            </Button>
-            <AlertDialog open={asking === "enable"} onOpenChange={close}>
-              <AlertDialogContent finalFocus={() => !changed.current}>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>Enable {named} again?</AlertDialogTitle>
-                  <AlertDialogDescription>What happens:</AlertDialogDescription>
-                </AlertDialogHeader>
-                <ul className="grid list-disc gap-1 pl-5 text-row text-foreground-2">
-                  <li>Their login and password open the account again, in their organizations, with the roles they had.</li>
-                  <li>Their sessions are theirs again, stopped: each goes on at its next prompt. Their agent and Git logins are lent again.</li>
-                  <li>Their old access keys and reset links stay revoked: they make new keys, and you can give a reset link.</li>
-                </ul>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>Keep it disabled</AlertDialogCancel>
-                  <Button className="max-lg:h-11" onClick={() => void change("enable")}>
-                    Enable {named}
-                  </Button>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-          </>
-        ) : (
-          <>
-            <Button variant="outline" size="sm" className="max-lg:h-11" onClick={() => void reset()} aria-label={`Reset link for ${named}`}>
-              Reset link
-            </Button>
-            <Button ref={disabler.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => open("disable")} aria-label={`Disable ${named}…`}>
-              Disable…
-            </Button>
-            <AlertDialog open={asking === "disable"} onOpenChange={close}>
-              <AlertDialogContent finalFocus={() => !changed.current}>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>Disable {named}?</AlertDialogTitle>
-                  <AlertDialogDescription>What happens:</AlertDialogDescription>
-                </AlertDialogHeader>
-                <ul className="grid list-disc gap-1 pl-5 text-row text-foreground-2">
-                  <li>They can't sign in; their access keys and reset links are revoked, and what they have open ends within a second.</li>
-                  <li>Their sessions are saved and stopped, never discarded, and stay for whoever sees their projects. Their logins are lent to nothing.</li>
-                  <li>Each of their organizations' logs records it. You can enable the account again; their old keys and reset links stay revoked.</li>
-                </ul>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>Keep the account</AlertDialogCancel>
-                  <Button variant="destructive" className="max-lg:h-11" onClick={() => void change("disable")}>
-                    Disable {named}
-                  </Button>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
+            {a.disabled ? (
+              <>
+                <Button ref={enabler.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => open("enable")} aria-label={`Enable ${named}…`}>
+                  Enable…
+                </Button>
+                <AlertDialog open={asking === "enable"} onOpenChange={close}>
+                  <AlertDialogContent finalFocus={() => !changed.current}>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Enable {named} again?</AlertDialogTitle>
+                      <AlertDialogDescription>What happens:</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <ul className="grid list-disc gap-1 pl-5 text-row text-foreground-2">
+                      <li>Their login and password open the account again, in their organizations, with the roles they had.</li>
+                      <li>Their sessions are theirs again, stopped: each goes on at its next prompt. Their agent and Git logins are lent again.</li>
+                      <li>Their old access keys and reset links stay revoked: they make new keys, and you can give a reset link.</li>
+                    </ul>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>Keep it disabled</AlertDialogCancel>
+                      <Button className="max-lg:h-11" onClick={() => void change("enable")}>
+                        Enable {named}
+                      </Button>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </>
+            ) : (
+              <>
+                <Button variant="outline" size="sm" className="max-lg:h-11" onClick={() => void reset()} aria-label={`Reset link for ${named}`}>
+                  Reset link
+                </Button>
+                <Button ref={disabler.ref} variant="outline" size="sm" className="max-lg:h-11" onClick={() => open("disable")} aria-label={`Disable ${named}…`}>
+                  Disable…
+                </Button>
+                <AlertDialog open={asking === "disable"} onOpenChange={close}>
+                  <AlertDialogContent finalFocus={() => !changed.current}>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Disable {named}?</AlertDialogTitle>
+                      <AlertDialogDescription>What happens:</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <ul className="grid list-disc gap-1 pl-5 text-row text-foreground-2">
+                      <li>They can't sign in; their access keys and reset links are revoked, and what they have open ends within a second.</li>
+                      <li>Their sessions are saved and stopped, never discarded, and stay for whoever sees their projects. Their logins are lent to nothing.</li>
+                      <li>Each of their organizations' logs records it. You can enable the account again; their old keys and reset links stay revoked.</li>
+                    </ul>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>Keep the account</AlertDialogCancel>
+                      <Button variant="destructive" className="max-lg:h-11" onClick={() => void change("disable")}>
+                        Disable {named}
+                      </Button>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </>
+            )}
+            {a.operator ? null : (
+              <>
+                <Button variant="outline" size="sm" className="text-destructive max-lg:h-11" onClick={() => setDeleting(true)} aria-label={`Delete ${named}…`}>
+                  Delete…
+                </Button>
+                {deleting ? (
+                  <AccountDeleteDialog
+                    self={false}
+                    personId={a.id}
+                    label={named}
+                    onClose={() => setDeleting(false)}
+                    onDeleted={(r) => {
+                      setDeleting(false);
+                      void queryClient.invalidateQueries({ queryKey: ["operator"] });
+                      onDeleted(accountDeletedWords(named, r));
+                    }}
+                  />
+                ) : null}
+              </>
+            )}
           </>
         )
       }

@@ -1,0 +1,21 @@
+- alertdialog "Delete “Northwind”?":
+  - heading "Delete “Northwind”?" [level=2]
+  - paragraph: Every project, session, machine, invitation, and key in this organization goes permanently. This can't be undone.
+  - list "What happens":
+    - listitem: 3 projects and 5 sessions are deleted permanently, with their variables, secrets, changes, and saves.
+    - listitem: 1 machine is drained and removed.
+    - listitem: 4 members lose access to it, and its invitations, access keys, and browser sign-ins end immediately.
+    - listitem: "Repositories on Git hosts aren't touched: branches and pull requests already pushed stay."
+  - paragraph: "Not saved yet, and lost unless its session is stopped first:"
+  - list:
+    - listitem: “Fix cart” on laptop has unsaved work after its last save.
+  - switch "Delete that work too"
+  - text: Delete that work too
+  - group:
+    - text: Type Northwind to delete it
+    - textbox "Type Northwind to delete it"
+  - group:
+    - text: Current password
+    - textbox "Current password"
+  - button "Keep it"
+  - button "Delete Northwind" [disabled]

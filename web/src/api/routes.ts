@@ -1,5 +1,5 @@
 import { request, type Result } from "./client.ts";
-import type { AcceptDraft, Accepted, AddressAnswer, AgentModels, AddressCheck, AnswerDraft, AnswerResult, AuditPage, DiscardAnswer, DiscardDraft, Done, EnvDraft, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, OperatorReports, Org, OrgDraft, OrgMade, Project, ProjectDeleted, ProjectDeletion, ProjectDraft, ProjectEnv, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ReportsDraft, ReportsView, ResetDraft, RoleDraft, Saves, Session, SessionDetail, SessionDraft, SessionMachines, SessionSummary, SignInDraft, TerminalDraft, TerminalList, TerminalTicket, Turn } from "./generated.ts";
+import type { AcceptDraft, Accepted, AccountDeleted, AccountDeletion, AccountDeletionDraft, AddressAnswer, AgentModels, AddressCheck, AnswerDraft, AnswerResult, AuditPage, DeletionDraft, DiscardAnswer, DiscardDraft, Done, EnvDraft, ExportDraft, ExportStarted, GitAnswerDraft, GitAnswered, GitLoginDraft, GitLoginList, GitLoginView, InterruptResult, Invitation, InvitationDraft, InvitationList, InvitationLook, Key, KeyDraft, KeyList, LandDraft, Landing, LandingList, LimitDraft, Link, LoginDraft, LoginList, LoginView, MachineChange, MachineChanged, MachineList, MarkDraft, Me, MergeDraft, NetworkDraft, NetworkPolicy, OperatorOrgList, OperatorPeople, OperatorReports, Org, OrgDeleted, OrgDeletion, OrgDeletionDraft, OrgDraft, OrgMade, Project, ProjectDeleted, ProjectDeletion, ProjectDraft, ProjectEnv, ProjectList, PullRequest, PullRequestDraft, PullRequestList, RecoverAnswer, RecoverDraft, ReportsDraft, ReportsView, ResetDraft, RoleDraft, Saves, Session, SessionDetail, SessionDraft, SessionMachines, SessionSummary, SignInDraft, TerminalDraft, TerminalList, TerminalTicket, Turn } from "./generated.ts";
 
 /** The routes this console calls, by their operation ids in the API's document. */
 
@@ -14,6 +14,12 @@ export const signOut = (): Promise<Result<Done>> => request("SignOut");
 
 /** `POST /auth/switch`: this browser's sign-in moves to another of the person's organizations. */
 export const switchOrganization = (organization: string): Promise<Result<Done>> => request("SwitchOrg", { body: { organization } });
+
+/** `GET /auth/me/deletion`: what deleting the signed-in person's own account would do, and the confirmation code. */
+export const getAccountDeletion = (): Promise<Result<AccountDeletion>> => request("AccountDeletion");
+
+/** `POST /auth/me/deletion`: permanently deletes the signed-in person's own account. */
+export const deleteAccount = (draft: AccountDeletionDraft): Promise<Result<AccountDeleted>> => request("DeleteAccount", { body: draft });
 
 /** `POST /invitations/look`: what an invitation's link is for. */
 export const lookInvitation = (token: string): Promise<Result<InvitationLook>> => request("LookInvitation", { body: { token } });
@@ -59,6 +65,12 @@ export const firstRun = (): Promise<Result<Done>> => request("FirstRun");
 
 /** `POST /org/name`: the organization renamed, by an owner. */
 export const renameOrg = (name: string): Promise<Result<Done>> => request("RenameOrg", { body: { name } });
+
+/** `GET /org/deletion`: what deleting the current organization would do, and the confirmation code. */
+export const getOrgDeletion = (): Promise<Result<OrgDeletion>> => request("OrgDeletion");
+
+/** `POST /org/deletion`: permanently deletes the current organization, by an owner. */
+export const deleteOrg = (draft: OrgDeletionDraft): Promise<Result<OrgDeleted>> => request("DeleteOrg", { body: draft });
 
 /** `POST /projects/{id}/name`: the project's new name, by its creator or an owner who sees it. */
 export const renameProject = (id: string, name: string): Promise<Result<Done>> => request("RenameProject", { id, body: { name } });
@@ -198,6 +210,12 @@ export const operatorLimit = (id: string, draft: LimitDraft): Promise<Result<Don
 /** `POST /operator/organizations/{id}/invite`: an invitation to join it as an owner, shown once. */
 export const operatorInviteOwner = (id: string): Promise<Result<Link>> => request("OperatorInviteOwner", { id });
 
+/** `GET /operator/organizations/{id}/deletion`: what deleting an organization would do, for the operator. */
+export const operatorOrgDeletion = (id: string): Promise<Result<OrgDeletion>> => request("OperatorOrgDeletion", { id });
+
+/** `POST /operator/organizations/{id}/deletion`: permanently deletes an organization, for the operator. */
+export const operatorDeleteOrg = (id: string, draft: DeletionDraft): Promise<Result<OrgDeleted>> => request("OperatorDeleteOrg", { id, body: draft });
+
 /** `GET /operator/people`: every account on the server. */
 export const operatorPeople = (): Promise<Result<OperatorPeople>> => request("OperatorPeople");
 
@@ -209,6 +227,12 @@ export const operatorDisable = (id: string): Promise<Result<Done>> => request("O
 
 /** `POST /operator/people/{id}/enable`: a disabled account opens again, with its memberships and sessions; its old keys and reset links stay revoked. */
 export const operatorEnable = (id: string): Promise<Result<Done>> => request("OperatorEnable", { id });
+
+/** `GET /operator/people/{id}/deletion`: what deleting an account would do, for the operator. */
+export const operatorPersonDeletion = (id: string): Promise<Result<AccountDeletion>> => request("OperatorPersonDeletion", { id });
+
+/** `POST /operator/people/{id}/deletion`: permanently deletes a non-operator account, for the operator. */
+export const operatorDeletePerson = (id: string, draft: DeletionDraft): Promise<Result<AccountDeleted>> => request("OperatorDeletePerson", { id, body: draft });
 
 /** `GET /server/error-reporting`: whether this server sends its error reports, and to whom, for anyone signed in. */
 export const serverReports = (): Promise<Result<ReportsView>> => request("ServerReports");
