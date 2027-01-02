@@ -45,6 +45,8 @@ pub enum AuditAction {
     /// An owner took over a departed member's project.
     ProjectRenamed
     ProjectTakenOver
+    /// An owner renamed the organization.
+    OrganizationRenamed
     ProjectRepositoryChanged
     ProjectDeleted
     /// An owner changed a project's network policy.
@@ -85,7 +87,7 @@ pub enum AuditAction {
 }
 
 pub fn AuditAction.all() -> Vec<AuditAction> {
-    [.OrganizationCreated, .OrganizationLimitSet, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccountEnabled, .ServerErrorReportingChanged, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectRenamed, .ProjectTakenOver, .ProjectRepositoryChanged, .ProjectDeleted, .ProjectNetworkChanged, .ProjectEnvChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff, .TerminalOpened, .TerminalClosed, .AgentToolCalled]
+    [.OrganizationCreated, .OrganizationLimitSet, .OrganizationRenamed, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccountEnabled, .ServerErrorReportingChanged, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectRenamed, .ProjectTakenOver, .ProjectRepositoryChanged, .ProjectDeleted, .ProjectNetworkChanged, .ProjectEnvChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff, .TerminalOpened, .TerminalClosed, .AgentToolCalled]
 }
 
 /// The code an audit row holds, and `AuditEvent.action` says.
@@ -110,6 +112,7 @@ pub fn AuditAction.code(a: AuditAction) -> str {
         .AccessKeyRevoked => "access_key.revoked",
         .ProjectVisibilityChanged => "project.visibility_changed",
         .ProjectRenamed => "project.renamed",
+        .OrganizationRenamed => "organization.renamed",
         .ProjectTakenOver => "project.taken_over",
         .ProjectRepositoryChanged => "project.repository_changed",
         .ProjectDeleted => "project.deleted",
@@ -149,7 +152,7 @@ pub enum AuditSubject {
 
 pub fn AuditAction.subject(a: AuditAction) -> AuditSubject {
     match a {
-        .OrganizationCreated | .OrganizationLimitSet => .Organization,
+        .OrganizationCreated | .OrganizationLimitSet | .OrganizationRenamed => .Organization,
         .InvitationCreated | .InvitationRevoked | .InvitationAccepted => .Invitation,
         .MemberAdded | .MemberRoleChanged | .MemberRemoved | .MemberLeft | .MemberPasswordResetIssued | .RecoveryPasswordResetIssued | .AccountPasswordChanged | .AccountDisabled | .AccountEnabled => .Person,
         .AccessKeyCreated | .AccessKeyRevoked => .Key,

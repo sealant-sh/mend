@@ -8,7 +8,7 @@ namespace mend.server
 pub fn is_people_route(r: api.Route) -> bool {
     match r {
         .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation
-        | .GetOrg | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
+        | .GetOrg | .RenameOrg | .FirstRun | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .RenameProject | .TakeOver | .NetworkPolicy | .SetNetwork | .ListKeys | .CreateKey | .RevokeKey
         | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
         | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable => true,
@@ -44,7 +44,9 @@ pub fn people_access(r: api.Route) -> RouteAccess {
     match r {
         .SignIn | .UseReset | .LookInvitation | .AcceptInvitation | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm => RouteAccess.Secret,
         .SignOut => .Asks { action: .SignOut, subject: .Caller },
+        .FirstRun => RouteAccess.Open,
         .Me | .GetOrg => .Asks { action: .ReadOrg, subject: .Caller },
+        .RenameOrg => .Asks { action: .RenameOrg, subject: .Caller },
         .SwitchOrg => .Asks { action: .SwitchOrg, subject: .Caller },
         .ChangePassword => .Asks { action: .ChangePassword, subject: .Caller },
         .CreateInvitation => .Asks { action: .Invite, subject: .Caller },
@@ -74,6 +76,8 @@ pub fn people_access(r: api.Route) -> RouteAccess {
 pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     if route == api.Route.ApprovePage || route == api.Route.ApproveForm { return answer_approve_page(route, req)? }
     if people_access(route) == RouteAccess.Secret { return answer_secret(route, req)? }
+    // Open: `waiting` while nobody has a password yet, `ready` after. Nothing else is told.
+    if route == api.Route.FirstRun { return json_reply(200, api.Done { result: if store.first_run()? { "waiting" } else { "ready" } }) }
     let a = match caller_of(req, route.method())? {
         .Person(a) => a,
         .Nobody => return unauthorized(),
@@ -210,6 +214,16 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
                 .Done => if d.shared && store.project_has_secrets(g.subject())? { json_reply(200, api.Done { result: "shared", detail: SHARED_SECRETS_WORDS }) } else { done(if d.shared { "shared" } else { "private" }) },
                 .Unchanged => done("unchanged"),
                 .OthersSessions => conflict("others_sessions", "others have sessions in this project, and making it private would hide them from their own work"),
+                .NotFound => not_found(),
+            }
+        },
+        .RenameOrg => {
+            let d = match move read_body<api.RenameDraft>(req) { .Ok(d) => d, .Err(r) => return r }
+            let problem = d.problem()
+            if !problem.is_empty() { return error_reply(400, "invalid", problem) }
+            match store.rename_org(g, d.name.trim())? {
+                .Done => done("renamed"),
+                .Unchanged => done("unchanged"),
                 .NotFound => not_found(),
             }
         },

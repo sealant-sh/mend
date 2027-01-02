@@ -227,3 +227,15 @@ test "a registry's answer to the start's ask is read plainly, and what it cannot
     assert registry_said(false, "x509: certificate signed by unknown authority") is .CannotTell
     assert registry_said(false, "Get \"https://localhost:5000/v2/\": http: server gave HTTP response to HTTPS client") is .PlainHttp
 }
+
+test "a first sign-in link is said with whom it signs in as, and a line that isn't one is said as nothing" {
+    let t = "ab".repeat(32)
+    let said = first_link_words("$t ada\n", "http://127.0.0.1:8470")
+    assert said.starts_with("Sign in for the first time as ada, choosing your password: http://127.0.0.1:8470/reset?first=ada#$t\n")
+    assert said.contains("It works once, for a day")
+    assert first_link_words("", "http://x") == ""
+    assert first_link_words("$t", "http://x") == ""
+    assert first_link_words("short ada", "http://x") == ""
+    assert first_link_words("${"zz".repeat(32)} ada", "http://x") == ""
+    assert first_link_words("$t ada extra", "http://x") == ""
+}

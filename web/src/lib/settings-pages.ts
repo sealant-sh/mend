@@ -9,8 +9,8 @@ export type SettingsGroup = "account" | "organization" | "server";
 export type SettingsAudience = "you" | "organization" | "owners" | "operator";
 
 export interface SettingsPageInfo {
-  readonly id: "account" | "logins" | "keys" | "people" | "activity" | "server";
-  readonly path: "/settings/account" | "/settings/logins" | "/settings/keys" | "/settings/people" | "/settings/activity" | "/settings/server";
+  readonly id: "account" | "logins" | "keys" | "organization" | "people" | "activity" | "server";
+  readonly path: "/settings/account" | "/settings/logins" | "/settings/keys" | "/settings/organization" | "/settings/people" | "/settings/activity" | "/settings/server";
   readonly label: string;
   readonly group: SettingsGroup;
   readonly audience: SettingsAudience;
@@ -20,6 +20,7 @@ export const SETTINGS_PAGES: ReadonlyArray<SettingsPageInfo> = [
   { id: "account", path: "/settings/account", label: "Account", group: "account", audience: "you" },
   { id: "logins", path: "/settings/logins", label: "Logins", group: "account", audience: "you" },
   { id: "keys", path: "/settings/keys", label: "Access keys", group: "account", audience: "you" },
+  { id: "organization", path: "/settings/organization", label: "Organization", group: "organization", audience: "organization" },
   { id: "people", path: "/settings/people", label: "People", group: "organization", audience: "organization" },
   { id: "activity", path: "/settings/activity", label: "Activity", group: "organization", audience: "owners" },
   { id: "server", path: "/settings/server", label: "Server", group: "server", audience: "operator" },

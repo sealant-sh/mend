@@ -5,7 +5,7 @@ import { cn } from "@mend/ui/lib/utils";
 import { Link } from "@tanstack/react-router";
 import { type FormEvent, useRef, useState } from "react";
 
-import { useResetLink } from "#/api/routes.ts";
+import { signIn, useResetLink } from "#/api/routes.ts";
 import { PasswordField } from "#/components/auth-fields.tsx";
 import { SetupActions, SetupFrame, TOUCH } from "#/components/setup-frame.tsx";
 import { fixFieldsNote, newPasswordProblems } from "#/lib/accounts.ts";
@@ -15,11 +15,35 @@ import { failureWords, sentence, type Words } from "#/lib/words.ts";
 /**
  * `/reset#<token>`: a new password from a reset link an owner or the operator made and handed over.
  * Mend sends no email. The server checks the link only when the password is sent, so a spent or
- * expired link shows as such then.
+ * expired link shows as such then. `/reset?first=<login>#<token>` is the link `mend server start`
+ * prints for an install's first sign-in: "Choose your password", as whom, and signed in after.
  */
 export function ResetPage() {
   const secret = useFragmentSecret();
-  return secret === null || secret === "" ? <NoLink /> : <ResetForm token={secret} />;
+  const first = firstLogin(window.location.search);
+  if (secret === null || secret === "") return first === null ? <NoLink /> : <FirstSpent />;
+  return <ResetForm token={secret} first={first} />;
+}
+
+/** The login a first sign-in link names (`?first=`), when it is one a login can be. */
+export const firstLogin = (search: string): string | null => {
+  const l = new URLSearchParams(search).get("first");
+  return l !== null && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(l) ? l : null;
+};
+
+function FirstSpent() {
+  return (
+    <SetupFrame title="Choose your password">
+      <InlineAlert title="This sign-in link can't be used." className="max-lg:text-sm">
+        It was already used, a newer link replaced it, or it expired. A sign-in link works once, for a day.
+      </InlineAlert>
+      <p className="mt-6 text-prose text-pretty text-foreground">
+        Run <code className="font-mono text-meta">mend server status</code> on the machine Mend runs on: it prints a new link while no password is set.
+      </p>
+      <p className="mt-3 text-row text-pretty text-muted-foreground">If you already chose a password with this link, sign in with it.</p>
+      <SignInLink />
+    </SetupFrame>
+  );
 }
 
 function SignInLink() {
@@ -63,7 +87,7 @@ function Spent() {
   );
 }
 
-function ResetForm({ token }: { readonly token: string }) {
+function ResetForm({ token, first }: { readonly token: string; readonly first: string | null }) {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [shown, setShown] = useState(false);
@@ -88,6 +112,11 @@ function ResetForm({ token }: { readonly token: string }) {
     setFailure(null);
     const r = await useResetLink({ token, password });
     if (r.ok) {
+      // A first sign-in goes on in: the login the link named, with the password just chosen.
+      if (first !== null && (await signIn({ login: first, password })).ok) {
+        window.location.assign("/");
+        return;
+      }
       window.location.assign("/sign-in?reason=reset");
       return;
     }
@@ -100,15 +129,24 @@ function ResetForm({ token }: { readonly token: string }) {
     setFailure(f.kind === "refused" && f.status === 400 && f.message !== "" ? { title: "Mend didn't set the password.", detail: sentence(f.message) } : failureWords(f, "Setting the password"));
   };
 
-  if (spent) return <Spent />;
+  if (spent) return first === null ? <Spent /> : <FirstSpent />;
+  const title = first === null ? "Set a new password" : "Choose your password";
   return (
-    <SetupFrame title="Set a new password">
-      <p className="text-prose text-pretty text-muted-foreground">Choose a new password for your account. This reset link works once.</p>
-      <form aria-label="Set a new password" noValidate className="mt-6" onSubmit={(event) => void submit(event)}>
+    <SetupFrame title={title}>
+      <p className="text-prose text-pretty text-muted-foreground">
+        {first === null ? (
+          "Choose a new password for your account. This reset link works once."
+        ) : (
+          <>
+            You sign in to Mend as <span className="font-medium text-foreground">{first}</span>. Choose a password for it; this link works once.
+          </>
+        )}
+      </p>
+      <form aria-label={title} noValidate className="mt-6" onSubmit={(event) => void submit(event)}>
         <FieldGroup>
           <PasswordField
             id="reset-password"
-            label="New password"
+            label={first === null ? "New password" : "Password"}
             value={password}
             onChange={setPassword}
             autoComplete="new-password"
@@ -120,7 +158,7 @@ function ResetForm({ token }: { readonly token: string }) {
           />
           <PasswordField
             id="reset-confirm"
-            label="Confirm new password"
+            label={first === null ? "Confirm new password" : "Confirm password"}
             value={confirm}
             onChange={setConfirm}
             autoComplete="new-password"
@@ -130,9 +168,11 @@ function ResetForm({ token }: { readonly token: string }) {
             onToggle={() => setShown(!shown)}
           />
         </FieldGroup>
-        <p className="mt-6 text-row text-pretty text-muted-foreground max-lg:text-sm">
-          Setting a password signs you out of Mend in every browser. Access keys, the mend command among them, keep working.
-        </p>
+        {first === null ? (
+          <p className="mt-6 text-row text-pretty text-muted-foreground max-lg:text-sm">
+            Setting a password signs you out of Mend in every browser. Access keys, the mend command among them, keep working.
+          </p>
+        ) : null}
         {failure === null ? null : (
           <div className="mt-6">
             <InlineAlert title={failure.title} className="max-lg:text-sm">

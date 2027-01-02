@@ -412,8 +412,9 @@ pub fn turn_of(move r: store.TurnRow) -> api.Turn {
 /// one, and nothing from the request is indexed or added without a check.
 priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
-    if route_access(route) == RouteAccess.Open { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }) }
+    // The people's routes first: `FirstRun` is open too, and answers for itself.
     if is_people_route(route) { return answer_people(route, meta, req)? }
+    if route_access(route) == RouteAccess.Open { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }) }
     let actor = match move person_of(req, route.method())? { .Ok(a) => a, .Err(r) => return r }
     // A route's id: anything that is not a UUID cannot name a thing.
     let id = req.param(0) ?? ""
