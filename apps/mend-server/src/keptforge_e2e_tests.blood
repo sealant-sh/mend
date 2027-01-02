@@ -152,6 +152,147 @@ priv fn kept_first_turn(port: u16, key: str, sid: str, mut failures: Vec<str>) -
 /// Whether the node's log says `marker` more than `before` times within `ms`.
 priv fn kept_said_more(log: str, marker: str, before: u64, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } { wait_said(log, marker, before + 1, ms) }
 
+// PROBE, NEVER MERGED: what runs beside the 80 and 300 MiB first starts and their fetches, each
+// second, and where the bytes stop. A sampler writes one line a second; a digest reads it at the end.
+
+/// Each second until `stop` is there (or an hour): the host's load, pressure, memory and disk, and
+/// the read and written bytes of each process of the hops (git, the proxies, the node, its bridges).
+priv const PROBE_SAMPLER: str = r#"import os, sys, time
+out, stop, rig = sys.argv[1], sys.argv[2], sys.argv[3]
+WATCH = ('git', 'git-remote-http', 'git-remote-https', 'mend-egress', 'mend-node', 'mend-guest', 'index-pack', 'git-upload-pack', 'python3', 'git-http-backend')
+seen = set()
+def rd(p):
+    try:
+        with open(p) as f: return f.read()
+    except Exception: return ''
+def avg10(p):
+    for l in rd(p).splitlines():
+        if l.startswith('some'):
+            for w in l.split():
+                if w.startswith('avg10='): return w[6:]
+    return '-'
+def mem():
+    m = {}
+    for l in rd('/proc/meminfo').splitlines():
+        k, _, v = l.partition(':')
+        if k in ('MemAvailable', 'Dirty', 'Writeback'): m[k] = int(v.split()[0]) // 1024
+    return m
+def free(path):
+    try:
+        st = os.statvfs(path); return st.f_bavail * st.f_frsize // 1048576
+    except Exception: return -1
+with open(out, 'a', buffering=1) as o:
+    t_end = time.time() + 3600
+    while time.time() < t_end and not os.path.exists(stop):
+        t = int(time.time() * 1000)
+        m = mem()
+        shims = servers = 0
+        lines = []
+        for pid in os.listdir('/proc'):
+            if not pid.isdigit(): continue
+            comm = rd('/proc/%s/comm' % pid).strip()
+            if comm.startswith('containerd-shim'): shims += 1
+            if comm == 'mend-server': servers += 1
+            if comm not in WATCH: continue
+            io = rd('/proc/%s/io' % pid)
+            if not io: continue
+            f = dict(l.split(': ') for l in io.splitlines() if ': ' in l)
+            if pid not in seen:
+                seen.add(pid)
+                cmd = rd('/proc/%s/cmdline' % pid).replace('\0', ' ')[:160]
+                lines.append('N %d %s %s %s' % (t, pid, comm, cmd))
+            lines.append('P %d %s %s %s %s' % (t, pid, comm, f.get('rchar', '0'), f.get('wchar', '0')))
+        load = rd('/proc/loadavg').split()[:1] or ['-']
+        lines.append('S %d load=%s io=%s cpu=%s avail=%s dirty=%s wb=%s root=%s rig=%s shims=%d servers=%d' % (t, load[0], avg10('/proc/pressure/io'), avg10('/proc/pressure/cpu'), m.get('MemAvailable', -1), m.get('Dirty', -1), m.get('Writeback', -1), free('/'), free(rig), shims, servers))
+        o.write('\n'.join(lines) + '\n')
+        time.sleep(max(0.0, 1.0 - (time.time() * 1000 - t) / 1000.0))
+"#
+
+/// What the samples say of each window `label:from:to` (epoch ms): the host at its worst, the
+/// bytes each process of the hops moved, and every stretch of 5 s or more when a process that was
+/// moving bytes moved none, with the host then.
+priv const PROBE_DIGEST: str = r#"import sys
+path = sys.argv[1]
+wins = [w.split(':') for w in sys.argv[2:]]
+S, P, N = [], {}, {}
+for l in open(path, errors='replace'):
+    f = l.rstrip('\n').split(' ', 3)
+    if f[0] == 'S': S.append((int(f[1]), f[2] + ' ' + f[3] if len(f) > 3 else f[2]))
+    elif f[0] == 'N': N[f[2]] = f[3] if len(f) > 3 else ''
+    elif f[0] == 'P':
+        g = l.split()
+        P.setdefault(g[2], []).append((int(g[1]), g[3], int(g[4]), int(g[5])))
+def kv(s):
+    return dict(x.split('=') for x in s.split() if '=' in x)
+def at(t):
+    best = None
+    for (ts, s) in S:
+        if ts <= t: best = s
+        else: break
+    return best or '-'
+for (label, a, b) in wins:
+    a, b = int(a), int(b)
+    ss = [kv(s) for (t, s) in S if a <= t <= b]
+    def mx(k):
+        v = [float(x[k]) for x in ss if x.get(k, '-') not in ('-', '')]
+        return max(v) if v else -1
+    def mn(k):
+        v = [float(x[k]) for x in ss if x.get(k, '-') not in ('-', '')]
+        return min(v) if v else -1
+    print('probe: %s: %.1f s; host at its worst: load %.1f, io pressure %.1f, cpu pressure %.1f, available %d MiB, dirty %d MiB, writeback %d MiB, free on / %d MiB, on the rig %d MiB, containers %d, servers %d' % (label, (b - a) / 1000.0, mx('load'), mx('io'), mx('cpu'), mn('avail'), mx('dirty'), mx('wb'), mn('root'), mn('rig'), mx('shims'), mx('servers')))
+    rows = []
+    for pid, xs in P.items():
+        w = [x for x in xs if a <= x[0] <= b]
+        if len(w) < 2: continue
+        moved = (w[-1][2] - w[0][2]) + (w[-1][3] - w[0][3])
+        if moved < 1048576: continue
+        gaps, last_t, last_v = [], w[0][0], w[0][2] + w[0][3]
+        for (t, comm, r, wr) in w[1:]:
+            v = r + wr
+            if v != last_v:
+                if t - last_t >= 5000: gaps.append((last_t, t))
+                last_t, last_v = t, v
+        if b - last_t >= 5000 and w[-1][0] >= b - 2000: gaps.append((last_t, b))
+        rows.append((moved, pid, w[0][1], gaps))
+    rows.sort(reverse=True)
+    for (moved, pid, comm, gaps) in rows[:8]:
+        print('probe:   %s %s moved %d MiB; %s' % (comm, pid, moved // 1048576, N.get(pid, '')[:110]))
+        for (g0, g1) in gaps[:6]:
+            print('probe:     still %.1f s from +%.1f s, the host then: %s' % ((g1 - g0) / 1000.0, (g0 - a) / 1000.0, at(g0)))
+"#
+
+/// GIT_TRACE2_PERF regions summed, the longest first (as keptforge_measure_e2e_tests).
+priv const PROBE_TRACE_SUMS: str = "import sys\nsums = {}\ntotal = 0.0\nfor line in open(sys.argv[1], errors='replace'):\n    f = [x.strip() for x in line.split('|')]\n    if len(f) < 9:\n        continue\n    if f[3] == 'region_leave':\n        key = f[7] + ':' + f[8].split(' ')[0]\n        try:\n            sums[key] = sums.get(key, 0.0) + float(f[6])\n        except ValueError:\n            pass\n    if f[3] == 'atexit' and f[1] == 'd0':\n        try:\n            total = float(f[5])\n        except ValueError:\n            pass\ntop = sorted(sums.items(), key=lambda kv: -kv[1])[:8]\nprint('git %.1f s; ' % total + ', '.join('%s %.1f s' % kv for kv in top))\n"
+
+/// The time now in ms since the epoch, as the sampler writes it.
+priv fn probe_now() -> u64 needs { std.sys.Process } { std.num.parse_u64(sh_out("date +%s%3N")) ?? 0 }
+
+/// Starts the sampler, writing to `out` until `stop` is there.
+priv fn probe_start(r: Rig, out: str, stop: str) needs { std.sys.Process, std.sys.Fs } {
+    let script = rig_path(r, "probe_sampler.py")
+    let _ = try std.sys.Fs.write(script, std.bytes.of_str(PROBE_SAMPLER))
+    let _ = sh_out("nohup python3 -I '$script' '$out' '$stop' '${r.dir}' >/dev/null 2>&1 & echo started")
+}
+
+/// The digest of `windows` from the samples at `out`.
+priv fn probe_digest(r: Rig, out: str, windows: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs } {
+    let script = rig_path(r, "probe_digest.py")
+    let _ = try std.sys.Fs.write(script, std.bytes.of_str(PROBE_DIGEST))
+    sh_out("python3 -I '$script' '$out' ${std.text.join(windows, " ")} 2>&1")
+}
+
+/// The node's lines of project `p` with their times, each `HH:MM:SS.mmm msg`.
+priv fn probe_lines_of(log: str, p: str) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for l in (std.sys.Fs.read_text(log) ?? "").lines() {
+        if !l.contains(p) { continue }
+        let ts = json_field(l, "ts")
+        let at = if ts.len() >= 23 { ts[11..23].clone() } else { ts.clone() }
+        out.push("probe:   $at ${json_field(l, "msg")}")
+    }
+    std.text.join(out, "\n")
+}
+
 @tag("db")
 @timeout(ms: 3_600_000)
 test "a forge's repository is kept on the machine as the forge lists it for each person: a pull request's head never comes, a second session takes the kept pack, and one the forge refuses gets nothing of it" {
@@ -215,10 +356,15 @@ test "a forge's repository is kept on the machine as the forge lists it for each
         let r = Rig { kit: rk, db: r.db.clone(), db_url: r.db_url.clone(), key: r.key.clone(), dir: r.dir.clone() }
         let server_log = rig_path(r, "server.log")
         let node_log = rig_path(r, "node.log")
+        let probe_out = rig_path(r, "probe.samples")
+        let probe_stop = rig_path(r, "probe.stop")
+        probe_start(r, probe_out, probe_stop)
+        let probe_windows: Vec<str> = []
+        let probe_said: Vec<str> = []
         let started: Option<(u16, Bg, Bg)> = try {
             let port = free_port(r)?
             let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
-            let node = bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_BRIDGE_TOKENS=${rig_path(r, "bridge-tokens")}", "MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            let node = bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_BRIDGE_TOKENS=${rig_path(r, "bridge-tokens")}", "MEND_NODE_TEST_CLONE_TRACE=/tmp/mend-clone-trace", "MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
             (port, srv, node)
         }
         let .Some((port, srv, node)) = started else {
@@ -305,13 +451,26 @@ test "a forge's repository is kept on the machine as the forge lists it for each
                 let p = project_on(port, r.key, "m$mib", "$base/$path.git", mut failures)?
                 watched.push(("$mib MiB", p.clone()))
                 let window_from = (std.sys.Fs.read_text(node_log) ?? "").len()
+                let t_start = probe_now()
                 let one = session_in(port, r.key, p, mut failures)?
                 check(mut failures, kept_first_turn(port, r.key, one, mut failures)? == "completed", "her first turn on $mib MiB completed")
+                let t_started = probe_now()
+                probe_windows.push("first-start-$mib:$t_start:$t_started")
                 // What else the node did meanwhile: the saves of earlier sessions run beside it, as
                 // on a person's machine.
                 std.sys.Stdio.eprintln("kept: beside the first start on $mib MiB the node wrote: ${kept_window(node_log, window_from)}")
                 let first_ms = kept_last_ms(node_log, CLONED_MS)
                 check(mut failures, wait_said(node_log, kept_ready(p), 1, 1_200_000), "the background kept the $mib MiB repository")
+                let t_kept = probe_now()
+                probe_windows.push("background-$mib:$t_started:$t_kept")
+                let trace_sums = rig_path(r, "probe_trace_sums.py")
+                let _ = try std.sys.Fs.write(trace_sums, std.bytes.of_str(PROBE_TRACE_SUMS))
+                let traced = try in_workspace(r, one, "agent", "cat /tmp/mend-clone-trace 2>/dev/null")
+                let trace_file = rig_path(r, "probe-trace-$mib")
+                let _ = try std.sys.Fs.write(trace_file, std.bytes.of_str(match traced { .Ok(o) => o.stdout.clone(), .Err(_) => "" }))
+                let bare_ws = try in_workspace(r, one, "agent", "rm -rf /workspace/probe-bare; t0=$$(date +%s%N); GIT_LFS_SKIP_SMUDGE=1 git clone -q '$base/$path.git' /workspace/probe-bare && t1=$$(date +%s%N) && echo $$(( (t1 - t0) / 1000000 )); rm -rf /workspace/probe-bare")
+                probe_said.push("probe: $mib MiB: the start's clone, git's phases: ${sh_out("python3 -I '$trace_sums' '$trace_file'")}; a bare clone into /workspace after it: ${match bare_ws { .Ok(o) => o.stdout.trim(), .Err(_) => "-" }} ms")
+                probe_said.push("probe: $mib MiB, the node's lines of its project:\n${probe_lines_of(node_log, p)}")
                 let two = session_in(port, r.key, p, mut failures)?
                 check(mut failures, kept_first_turn(port, r.key, two, mut failures)? == "completed", "her second turn on $mib MiB completed")
                 let from_kept = kept_now(node_log, KEPT_MS) == kept_before + 1 && kept_now(node_log, kept_used(p)) == 1
@@ -460,6 +619,16 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             let msgs: Vec<str> = []
             for l in keep_lines { msgs.push(json_field(l, "msg")) }
             std.sys.Stdio.eprintln("--- node.keep\n${std.text.join(msgs, "\n")}\n---")
+        }
+        // The probe's findings, last, always: a long output is cut in its middle, never its end.
+        let _ = try std.sys.Fs.write(probe_stop, std.bytes.of_str("stop\n"))
+        let probe_text = "--- probe\n${std.text.join(probe_said, "\n")}\n${probe_digest(r, probe_out, probe_windows)}\n${if failures.is_empty() { "passed" } else { "failed: ${std.text.join(failures, "; ")}" }}\n---"
+        std.sys.Stdio.eprintln(probe_text)
+        let probe_dir = std.sys.Env.var("MEND_PROBE_OUT") ?? ""
+        if !probe_dir.is_empty() {
+            let _ = try std.sys.Fs.make_dir_all(probe_dir)
+            let _ = try std.sys.Fs.write(std.path.join(probe_dir, "probe-${probe_now()}.txt"), std.bytes.of_str(probe_text))
+            let _ = try sh_run("cp '$probe_out' '$probe_dir/samples-${probe_now()}.txt'")
         }
         end_rig(r)
         let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")

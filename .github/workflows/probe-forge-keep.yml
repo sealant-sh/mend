@@ -1,0 +1,94 @@
+# NEVER MERGED. A probe for the kept forge test (keptforge_e2e_tests), which failed on blood at
+# bfdf28685 and 02e559ca4: its first start on 300 MiB 40 to 50 s slower than a bare clone, and its
+# background fetch out of time. Runs that one test alone three times, and once inside the whole db
+# suite as CI runs it, with a sampler each second of the host and of each hop's bytes. Runs only on
+# the draft PR of blood-probe-forge-keep.
+name: Probe forge keep
+
+on:
+  pull_request:
+    branches: [blood]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: github.head_ref == 'blood-probe-forge-keep'
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [alone-1, alone-2, alone-3, suite]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: mend
+          POSTGRES_PASSWORD: mend-ci
+          POSTGRES_DB: mend
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mend"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      BLOOD_CC: clang-18
+      BLOOD_TOOLCHAIN: local
+      BLOOD_NO_VERDICT_CACHE: "1"
+      MEND_TEST_MAY_KILL: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Postgres takes 300 connections, as a suite's servers side by side need
+        run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
+      - name: Install Blood, musl and OpenSSL 3 headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-dev libssl-dev
+          ./tooling/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - name: Build the programs and the images
+        run: |
+          mkdir -p out
+          blood --frozen build mend.main -o out/mend
+          blood --frozen build mend.server.main -o out/mend-server
+          blood --frozen build node.main -o out/mend-node
+          blood --frozen build proxy.main -o out/mend-egress
+          blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
+          docker build -t mend-base:ci images/base
+          docker build --build-arg BASE=mend-base:ci -t mend-nettest:ci apps/mend-runner/testdata
+      - name: The host before
+        run: df -h / "$RUNNER_TEMP"; free -m; nproc
+      - name: The kept forge test
+        shell: bash
+        env:
+          MEND_TEST_DATABASE_URL: postgres://mend:mend-ci@127.0.0.1:5432/mend
+          MEND_SERVER_BIN: ${{ github.workspace }}/out/mend-server
+          MEND_CLI_BIN: ${{ github.workspace }}/out/mend
+          MEND_NODE_TEST_BIN: ${{ github.workspace }}/out/mend-node
+          MEND_GUEST: ${{ github.workspace }}/out/mend-guest-static
+          MEND_NODE_TEST_IMAGE: mend-base:ci
+          MEND_NODE_NET_TEST_IMAGE: mend-nettest:ci
+          MEND_CRASH_ROUNDS: "20"
+          MEND_PROBE_OUT: ${{ runner.temp }}/probe
+        run: |
+          if [ "${{ matrix.run }}" = suite ]; then
+            python3 -I tooling/gates/gates.py run db
+          else
+            blood --frozen test --show-output --tag db apps/mend-server -k "a forge's repository is kept on the machine as the forge lists it"
+          fi
+      - name: The probe's findings
+        if: ${{ !cancelled() }}
+        run: cat "$RUNNER_TEMP"/probe/probe-*.txt || echo "no probe output"
+      - name: Keep the samples
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: probe-forge-keep-${{ matrix.run }}
+          path: ${{ runner.temp }}/probe
+          retention-days: 14
+          if-no-files-found: warn
