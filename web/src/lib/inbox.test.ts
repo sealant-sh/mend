@@ -36,6 +36,17 @@ const s = (over: Partial<SessionSummary>): SessionSummary =>
   }) as SessionSummary;
 
 describe("the inbox's groups", () => {
+  it("keeps a session whose last turn failed to review, whatever it changed or landed, until it's marked done or a turn goes well", () => {
+    // A start that failed at getting the code changed nothing: still to review, never folded in Done.
+    expect(groupOf(s({ state: "failed", last_outcome: "failed", files: 0 }), ME, NOW)).toBe("review");
+    expect(groupOf(s({ state: "idle", last_outcome: "failed", files: 0, landing: "pushed" }), ME, NOW)).toBe("review");
+    // Marked done, it's done; a later turn that went well goes by the usual rule.
+    expect(groupOf(s({ state: "failed", last_outcome: "failed", done_at: "2027-01-02T11:30:00Z" }), ME, NOW)).toBe("done");
+    expect(groupOf(s({ state: "completed", last_outcome: "completed", files: 0 }), ME, NOW)).toBe("done");
+    // Stopped by the person: as before.
+    expect(groupOf(s({ state: "stopped", last_outcome: "interrupted", files: 0 }), ME, NOW)).toBe("done");
+  });
+
   it("puts what asks its owner, or needs their login, first", () => {
     expect(groupOf(s({ state: "waiting_on_you", waiting_on: "request" }), ME, NOW)).toBe("waiting");
     expect(groupOf(s({ state: "waiting", waiting_on: "login", waiting_reason: "no_login" }), ME, NOW)).toBe("waiting");

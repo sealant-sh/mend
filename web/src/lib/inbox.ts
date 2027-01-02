@@ -114,6 +114,10 @@ export const groupOf = (s: SessionSummary, me: Reader, now: number): Group => {
   if (waitsOn(s, me)) return "waiting";
   const landing = landingOf(s.landing);
   if (ACTIVE.has(s.state) || landing?.going === true) return "running";
+  // A last turn that failed is to review, whatever it changed or landed: a start that failed at
+  // getting the code changed nothing, and must not pass for one that finished well. Until it is
+  // marked done, or a later turn goes well. One the person stopped is as any other.
+  if (s.state === "failed" || s.last_outcome === "failed") return "review";
   // A landed change is done, until the session works on past it (`since_landing`): then the new
   // work is to review.
   return s.files > 0 && (landing?.landed !== true || sinceLanding(s)) ? "review" : "done";
