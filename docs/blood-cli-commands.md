@@ -53,7 +53,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `connect codex` | `--api-key` `--endpoint` `--from-file` | | S | | cli rows S |
 | `connect github\|gitlab` | `--host` | | F | | a pull request on GitHub from a landing |
 | `departed` | `--json` | | S | indented | cli rows S |
-| `diff` | `--turn` | `--checkpoint`: an agent's call's checkpoint, made only mid-turn by a call of `land`; the landing suite's `tools_e2e_tests` reads the same `diff?checkpoint=N` through the API while the turn runs | N | | cli rows N |
+| `diff` | `--turn` | `--checkpoint`: an agent's call's checkpoint, made only mid-turn by a call of `land`; the landing suite's `tools_e2e_tests` reads the same `diff?checkpoint=N` through the API while the turn runs; `--repository`: a session of several repositories, not yet offered, which no rig of the CLI's makes; the resume suite's `several_saves_e2e_tests` reads the same `diff?repository=NAME` through the API | N | | cli rows N |
 | `discard` | `--confirm` `--node` | `--json`: its answer is the one the resume and removal tests read through the API | N | object | a node cut off while its agent writes |
 | `env` | `--json` `--project` | | S | object | cli rows S |
 | `env load` | `--all-secret` `--move` `--project` `--rename` `--secrets` `--skip` `--skip-unread` `--variables` `--yes` | | S | | cli rows S |

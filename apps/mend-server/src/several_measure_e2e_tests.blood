@@ -134,9 +134,10 @@ priv fn line_with(log: str, marker: str) -> str {
 }
 
 // A save and a restore of a session of 8 repositories of 30 MiB each (docs/blood-repositories.md,
-// "3. As built"): the turn that makes the first save, its shipping to the store, and the restore on
-// another machine, each timed. It prints, and fails only when a step does not complete. Tagged
-// `db` and `measure`, which no CI job runs: it runs on a cut-down workflow of its own.
+// "3. As built" and "4. As built"): the turn that makes the first save, its shipping to the store,
+// the second turn's checkpoint of each repository, and the restore on another machine, each
+// timed. It prints, and fails only when a step does not complete. Tagged `db` and `measure`, which
+// no CI job runs: it runs on a cut-down workflow of its own.
 @tag("db")
 @tag("measure")
 @timeout(ms: 3_600_000)
@@ -181,6 +182,11 @@ test "a save and a restore of a session of 8 repositories of 30 MiB, timed" {
             let t1 = now_ns()
             check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed")
             lines.push("several saves: a turn with a change in each repository, to its end with its mark: ${(now_ns() - t1) / 1_000_000} ms")
+            // Its checkpoint: a row for each of the 8, from the turn's end to the last made.
+            let t_cp = now_ns()
+            let whole = wait_whole(port, r.key, s.sid, 2, 8, 600_000)
+            check(mut failures, whole is .Some(l) && l.checkpoints.all({ c => c.turn != 2 || c.state == "made" }), "the second turn's checkpoint is made for each of the 8 repositories: ${std.text.show(whole)}")
+            lines.push("several checkpoints: from the second turn's end to its checkpoint made for each of the 8 repositories: ${(now_ns() - t_cp) / 1_000_000} ms")
             check(mut failures, wait_shipped(r, s.sid, since, 1_200_000), "everything shipped")
             lines.push("several saves: that turn's start to everything shipped to the store: ${(now_ns() - t1) / 1_000_000} ms")
             kill_machine_a(r, node, s.sid)

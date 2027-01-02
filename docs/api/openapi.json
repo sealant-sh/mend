@@ -1088,6 +1088,15 @@
             }
           },
           {
+            "name": "repository",
+            "in": "query",
+            "required": false,
+            "description": "Of a session of several, only this repository's change, by its name, with its own paths. Without it, every repository's, each path under its repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "path",
             "in": "query",
             "required": false,
@@ -1157,7 +1166,7 @@
             ]
           },
           "404": {
-            "description": "Not Found: not_found, no_checkpoint, no_file",
+            "description": "Not Found: not_found, no_checkpoint, no_repository, no_file",
             "content": {
               "application/json": {
                 "schema": {
@@ -1168,6 +1177,7 @@
             "x-mend-codes": [
               "not_found",
               "no_checkpoint",
+              "no_repository",
               "no_file"
             ]
           },
@@ -9721,6 +9731,15 @@
             }
           },
           {
+            "name": "repository",
+            "in": "query",
+            "required": false,
+            "description": "Of a session of several, only this repository's change, by its name, with its own paths. Without it, every repository's, each path under its repository's name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "traceparent",
             "in": "header",
             "required": false,
@@ -9780,7 +9799,7 @@
             ]
           },
           "404": {
-            "description": "Not Found: not_found, no_checkpoint",
+            "description": "Not Found: not_found, no_checkpoint, no_repository",
             "content": {
               "application/json": {
                 "schema": {
@@ -9790,7 +9809,8 @@
             },
             "x-mend-codes": [
               "not_found",
-              "no_checkpoint"
+              "no_checkpoint",
+              "no_repository"
             ]
           },
           "409": {
@@ -12041,6 +12061,11 @@
                           "binary": {
                             "type": "boolean",
                             "description": "Its contents are not text: no lines are counted, and its diff says only that it changed."
+                          },
+                          "repository": {
+                            "type": "string",
+                            "default": "",
+                            "description": "Of a session of several, the repository it is in. With no repository asked for, `path`\nstarts with its name, as the workspace lays it out."
                           }
                         },
                         "required": [
@@ -12100,6 +12125,11 @@
                           "binary": {
                             "type": "boolean",
                             "description": "Its contents are not text: no lines are counted, and its diff says only that it changed."
+                          },
+                          "repository": {
+                            "type": "string",
+                            "default": "",
+                            "description": "Of a session of several, the repository it is in. With no repository asked for, `path`\nstarts with its name, as the workspace lays it out."
                           }
                         },
                         "required": [
@@ -12861,7 +12891,7 @@
         "properties": {
           "base": {
             "type": "string",
-            "description": "The commit the session started from, \"\" when no workspace said yet."
+            "description": "The commit the session started from, \"\" when no workspace said yet; \"\" for a session of\nseveral, whose repositories each started from their own (`bases`)."
           },
           "checkpoints": {
             "type": "array",
@@ -12932,6 +12962,11 @@
                 "made_at": {
                   "type": "string",
                   "default": ""
+                },
+                "repository": {
+                  "type": "string",
+                  "default": "",
+                  "description": "Of a session of several, the repository it is of: checkpoint N has one for each, and\n`gone` is the state of one that was not in the workspace when it was saved."
                 }
               },
               "required": [
@@ -12940,6 +12975,26 @@
                 "made_by"
               ],
               "description": "One checkpoint: capture `n` of the session's repository, and the commit the server made of it."
+            }
+          },
+          "bases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string"
+                },
+                "commit": {
+                  "type": "string",
+                  "description": "\"\" when no workspace said yet."
+                }
+              },
+              "required": [
+                "repository",
+                "commit"
+              ],
+              "description": "The commit a repository of a session of several started from."
             }
           }
         },
@@ -16184,6 +16239,11 @@
                 "binary": {
                   "type": "boolean",
                   "description": "Its contents are not text: no lines are counted, and its diff says only that it changed."
+                },
+                "repository": {
+                  "type": "string",
+                  "default": "",
+                  "description": "Of a session of several, the repository it is in. With no repository asked for, `path`\nstarts with its name, as the workspace lays it out."
                 }
               },
               "required": [
@@ -16204,6 +16264,51 @@
             "type": "string",
             "default": "",
             "description": "Turns that settled after the checkpoint and have none of their own yet."
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "description": "`made`; `gone` (it was not in the workspace when it was saved: it has no changes here);\n`refused` (its checkpoint could not be made, and `why` says why: its files are not in the\nlist); or `making`."
+                },
+                "why": {
+                  "type": "string",
+                  "default": ""
+                }
+              },
+              "required": [
+                "repository",
+                "state"
+              ],
+              "description": "One repository's part of the change of a session of several."
+            },
+            "description": "Of a session of several: each repository's part, in the session's order."
+          },
+          "beside": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Of a session of several: files at the top of the workspace in no repository, which no diff\nshows and no landing takes; the first of them, how many more, and whether there may be\nmore than that."
+          },
+          "beside_more": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "beside_cut": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -16526,6 +16631,11 @@
                         "binary": {
                           "type": "boolean",
                           "description": "Its contents are not text: no lines are counted, and its diff says only that it changed."
+                        },
+                        "repository": {
+                          "type": "string",
+                          "default": "",
+                          "description": "Of a session of several, the repository it is in. With no repository asked for, `path`\nstarts with its name, as the workspace lays it out."
                         }
                       },
                       "required": [
@@ -16585,6 +16695,11 @@
                         "binary": {
                           "type": "boolean",
                           "description": "Its contents are not text: no lines are counted, and its diff says only that it changed."
+                        },
+                        "repository": {
+                          "type": "string",
+                          "default": "",
+                          "description": "Of a session of several, the repository it is in. With no repository asked for, `path`\nstarts with its name, as the workspace lays it out."
                         }
                       },
                       "required": [
@@ -17019,13 +17134,17 @@
           },
           "commit": {
             "type": "string"
+          },
+          "repository": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
           "n",
           "commit"
         ],
-        "description": "`checkpoint.made`: checkpoint `n` of the session is commit `commit`."
+        "description": "`checkpoint.made`: checkpoint `n` of the session is commit `commit`; of a session of several\nrepositories, repository `repository`'s, one event for each."
       },
       "LandingStarted": {
         "type": "object",

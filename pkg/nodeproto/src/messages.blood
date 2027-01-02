@@ -20,8 +20,10 @@ namespace nodeproto
 /// shell again (`Terminal.attach`, `TermOut.Replay`, `TermOut.Live`, `TermIn.Taken`): a node before it would start
 /// a second shell of the terminal's id, and refuse it. 27: every repository of the session's
 /// project (`Run.repos`), which a node before it would bring in only the first of
-/// (docs/blood-repositories.md).
-pub const VERSION: u8 = 27
+/// (docs/blood-repositories.md). 30 (28 and 29 are other work's; the next free one at the merge):
+/// the commit each repository of a session of several started from (`Body.Base.repository`),
+/// which a node before it would say only of the first.
+pub const VERSION: u8 = 30
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -132,8 +134,10 @@ pub enum Body {
     /// ended, and `n` is that capture's place on the `repo` chain (the chain's head, when nothing
     /// changed since it). 0 when no save could be made, and `why` says why. Comes before `Ended`.
     Checkpoint { n: u64, why: str }
-    /// The commit the session's code started from, once, when the code first went in.
-    Base { commit: str }
+    /// The commit the session's code started from, once, when the code first went in. For a
+    /// session of several, one for each repository, by its name (`repository`); "" for a session
+    /// of one, whose repository is the first.
+    Base { commit: str, repository: str = "" }
     /// The agent's own id for the conversation (Codex's thread, Claude's session), so a
     /// workspace on another node resumes it.
     Thread { id: str }

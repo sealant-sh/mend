@@ -36,6 +36,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 30, name: "pull_tool", up: M0030_PULL_TOOL },
         sql.Migration { version: 31, name: "repository_names", up: M0031_REPOSITORY_NAMES },
         sql.Migration { version: 32, name: "session_repositories", up: M0032_SESSION_REPOSITORIES },
+        sql.Migration { version: 33, name: "repository_checkpoints", up: M0033_REPOSITORY_CHECKPOINTS },
     ]
 }
 

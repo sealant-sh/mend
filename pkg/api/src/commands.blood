@@ -69,6 +69,13 @@ pub fn discard_command(session: str, workspace: str, node: str, code: str) -> st
     "mend discard ${shell_word(session)} ${shell_word(workspace)}$on --confirm ${shell_word(code)}"
 }
 
+/// The command that prints the change of repository `repository` of session `session` (its id,
+/// or the start of it) alone.
+pub fn diff_repository_command(session: str, repository: str) -> str {
+    let n = std.num.min(8, session.len())
+    "mend diff ${session[0..n]} --repository ${shell_word(repository)}"
+}
+
 /// The command that lands session `session` (its id, or the start of it) under another name.
 pub fn land_as_command(session: str) -> str {
     let n = std.num.min(8, session.len())

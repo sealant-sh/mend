@@ -146,7 +146,7 @@ pub fn Body.problem(b: Body) -> Option<str> {
         .Text { text } => if text.len() > MAX_TEXT { .Some("text") } else { .None },
         .Ended { reason, .. } => if reason.len() > MAX_REASON { .Some("reason") } else { .None },
         .Checkpoint { why, .. } => if why.len() > MAX_REASON { .Some("checkpoint") } else { .None },
-        .Base { commit } => if commit_ok(commit) { .None } else { .Some("base") },
+        .Base { commit, repository } => if commit_ok(commit) && (repository.is_empty() || repo_name_ok(repository)) { .None } else { .Some("base") },
         .Thread { id } => if id.is_empty() || id.len() > MAX_REASON { .Some("thread") } else { .None },
         .Item { id, kind, status, agent_type, title, text, data, .. } => {
             if id.is_empty() || id.len() > MAX_REASON || kind.len() > 64 || agent_type.len() > MAX_REASON || title.len() > MAX_REASON { return .Some("item") }
@@ -175,7 +175,7 @@ pub fn Body.size(b: Body) -> u64 {
     match b {
         .Text { text } => text.len(),
         .Checkpoint { why, .. } => why.len(),
-        .Base { commit } => commit.len(),
+        .Base { commit, repository } => commit.len() + repository.len(),
         .Ended { reason, .. } => reason.len(),
         .Taken | .Usage { .. } => 0,
         .Thread { id } => id.len(),

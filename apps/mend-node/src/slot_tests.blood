@@ -103,3 +103,13 @@ test "an item the agent named nothing goes to the server under one word, which i
     // One the agent named keeps its name.
     assert item_body(agent.Item { id: "call_1", kind: .Command, text: "ls", data: "" }, "finished") is .Item { id, .. } && id == "call_1"
 }
+
+test "each repository of a session of several tells the server the commit it came in at, once, by a name it takes, and never one that is not a commit" {
+    let c = "0123456789abcdef0123456789abcdef01234567"
+    let d = "89abcdef0123456789abcdef0123456789abcdef"
+    let bases: Vec<RepoBase> = [RepoBase { name: "api", commit: c.clone() }, RepoBase { name: "web", commit: "HEAD" }, RepoBase { name: "docs", commit: "" }, RepoBase { name: "Bad Name", commit: d.clone() }, RepoBase { name: "lib", commit: d.clone() }, RepoBase { name: "api", commit: c.clone() }]
+    let told = bases_to_say(bases, [])
+    assert told == [RepoBase { name: "api", commit: c.clone() }, RepoBase { name: "lib", commit: d.clone() }]
+    for b in told { assert nodeproto.Body.Base { commit: b.commit.clone(), repository: b.name.clone() }.problem() is .None }
+    assert bases_to_say(bases, ["api $c", "lib $d"]).is_empty()
+}

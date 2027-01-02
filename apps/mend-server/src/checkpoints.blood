@@ -21,10 +21,19 @@ pub fn repo_of(r: Repos, project: str, algo: gitdata.Algo) -> str {
     std.path.join(r.dir, repo_name(project, "", algo))
 }
 
-/// The name of a repository of the server's: the project's, or with `session` the session's own.
-pub fn repo_name(project: str, session: str, algo: gitdata.Algo) -> str {
+/// The name of a repository of the server's: the project's, or with `session` the session's own;
+/// with `repository` (an id) that repository's of a project of several, other than its first,
+/// which keeps the project's.
+pub fn repo_name(project: str, session: str, algo: gitdata.Algo, repository: str = "") -> str {
     let own = if session.is_empty() { "" } else { "-s-$session" }
-    if algo == .Sha256 { "$project$own-sha256.git" } else { "$project$own.git" }
+    let of = if repository.is_empty() { "" } else { "-r-$repository" }
+    if algo == .Sha256 { "$project$own$of-sha256.git" } else { "$project$own$of.git" }
+}
+
+/// What the derive cache of a server's repository `name` of `project` is kept under: "" for the
+/// project's own, as it always was, or the name itself. What one repository holds another may not.
+pub fn cache_scope(project: str, name: str) -> str {
+    if name == repo_name(project, "", .Sha1) || name == repo_name(project, "", .Sha256) { "" } else { name.clone() }
 }
 
 /// The repository checkpoint `cp` of a session of `project` is in.
@@ -167,16 +176,17 @@ priv fn range_of(st: view std.sync.Shared<std.sync.Mutex<PackCache>>, reader: ob
     got
 }
 
-/// What earlier derives of the project found, in the database.
-priv layer capture.git.Cache.Db(project: str): capture.git.Cache needs { sql.Db } {
-    fn trees(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> { cache_or_none(project, "tree", keys) }
+/// What earlier derives into the server's repository of `project` kept under `scope`
+/// (`cache_scope`) found, in the database.
+priv layer capture.git.Cache.Db(project: str, scope: str): capture.git.Cache needs { sql.Db } {
+    fn trees(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> { cache_or_none(project, scope, "tree", keys) }
     // discard: a cache; a put that fails only means the next derive computes the tree again
-    fn put_trees(items: Vec<(Vec<u8>, Vec<u8>)>) { let _ = try store.cache_put(project, "tree", items) }
-    fn blobs(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> { cache_or_none(project, "blob", keys) }
+    fn put_trees(items: Vec<(Vec<u8>, Vec<u8>)>) { let _ = try store.cache_put(project, "tree", items, scope) }
+    fn blobs(keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> { cache_or_none(project, scope, "blob", keys) }
     // discard: a cache; a put that fails only means the next derive hashes the blob again
-    fn put_blobs(items: Vec<(Vec<u8>, Vec<u8>)>) { let _ = try store.cache_put(project, "blob", items) }
+    fn put_blobs(items: Vec<(Vec<u8>, Vec<u8>)>) { let _ = try store.cache_put(project, "blob", items, scope) }
     fn imported(keys: Vec<Vec<u8>>) -> Vec<bool> {
-        let got = cache_or_none(project, "imported", keys)
+        let got = cache_or_none(project, scope, "imported", keys)
         let out: Vec<bool> = []
         for g in got { out.push(g.is_some()) }
         out
@@ -184,14 +194,14 @@ priv layer capture.git.Cache.Db(project: str): capture.git.Cache needs { sql.Db 
     fn put_imported(keys: Vec<Vec<u8>>) {
         let items: Vec<(Vec<u8>, Vec<u8>)> = []
         for k in keys { items.push((k.clone(), [])) }
-        let _ = try store.cache_put(project, "imported", items) // discard: an object not noted as imported is imported again, which git takes as the same object
+        let _ = try store.cache_put(project, "imported", items, scope) // discard: an object not noted as imported is imported again, which git takes as the same object
     }
 }
 
 /// A cache the database cannot answer is one that knows nothing.
-priv fn cache_or_none(project: str, kind: str, keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> needs { sql.Db } {
+priv fn cache_or_none(project: str, scope: str, kind: str, keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> needs { sql.Db } {
     let n = keys.len()
-    (try store.cache_get(project, kind, keys)).ok() ?? Vec.filled(n, .None)
+    (try store.cache_get(project, kind, keys, scope)).ok() ?? Vec.filled(n, .None)
 }
 
 /// A derive's outcome for its row.
@@ -199,6 +209,13 @@ priv enum Derived {
     Made(store.Made)
     Refused(str)
     Again(str)
+    /// A repository of a session of several that its capture did not hold as a directory.
+    Gone(str, store.Beside)
+}
+
+/// The words for a repository of a session of several its capture did not hold.
+pub fn gone_words(name: str, missing: bool) -> str {
+    if missing { "$name is not in the workspace, so it has no changes here" } else { "$name is not a directory in the workspace, so it has no changes here" }
 }
 
 priv fn derived_of(move r: Result<capture.git.Derived, capture.git.Failure>) -> Result<capture.git.Derived, (bool, str)> {
@@ -237,38 +254,63 @@ pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs {
     }
     let reads = std.sync.Shared.new_mutex<PackCache>(PackCache {})
     defer std.sync.Shared.release_mutex(move reads)
-    let algo = match provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads) } { try capture.git.object_format(m.root) } {
+    // A session of several: the capture is its top directory, and the repository its own
+    // directory there, only ever a real one. What else is at the top is said with every row.
+    let (root, beside) = if d.name.is_empty() { (m.root, store.Beside {}) } else {
+        let names = store.session_repo_names(d.session_id)?
+        let walked = provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads) } { try capture.git.beside(m.root, names) }
+        let b = match walked {
+            .Ok(b) => store.Beside { named: std.text.join(b.named, "\n"), more: b.more.to_i64(), cut: b.cut },
+            .Err(.Refused { why }) => return .Refused(why),
+            .Err(.Again { why }) => return .Again(why),
+        }
+        match provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads) } { try capture.git.repository_root(m.root, d.name) } {
+            .Ok(.Dir { key }) => (key, b),
+            .Ok(.Missing) => return .Gone(gone_words(d.name, true), b),
+            .Ok(.NotDir) => return .Gone(gone_words(d.name, false), b),
+            .Err(.Refused { why }) => return .Refused(why),
+            .Err(.Again { why }) => return .Again(why),
+        }
+    }
+    let algo = match provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads) } { try capture.git.object_format(root) } {
         .Ok(a) => a,
         .Err(.Refused { why }) => return .Refused(why),
         .Err(.Again { why }) => return .Again(why),
     }
     // A shallow clone's `shallow` file would cut the history of every session of the project at
     // the commits it names: such a session has a repository of its own, and keeps it.
-    let shallow = match provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads) } { try capture.git.is_shallow(m.root) } {
+    let shallow = match provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads) } { try capture.git.is_shallow(root) } {
         .Ok(b) => b,
         .Err(.Refused { why }) => return .Refused(why),
         .Err(.Again { why }) => return .Again(why),
     }
-    let own = shallow || !store.session_repo(d.session_id)?.is_empty()
-    let name = repo_name(d.project_id, if own { d.session_id } else { "" }, algo)
+    let own = shallow || !store.session_repo(d.session_id, d.repository)?.is_empty()
+    // A repository of a session of several keeps the server's repository its first checkpoint
+    // went to, so a turn's diff is between two commits of one repository whatever the project's
+    // repositories became. The project's first repository, by its id, keeps `<project>.git`.
+    let kept = if d.name.is_empty() { "" } else { store.repo_of_repository(d.session_id, d.repository)? }
+    let name = if !kept.is_empty() && !kept.contains("/") && !kept.contains("..") { kept } else { repo_name(d.project_id, if own { d.session_id } else { "" }, algo, if d.first { "" } else { d.repository_id }) }
+    let own_repo = name.contains("-s-")
+    let scope = cache_scope(d.project_id, name)
     let dir = std.path.join(r.dir, name)
     let made = gitrepo.init(r.git, dir, algo)
     if !made.ok() { return .Again("the server's repository could not be made: ${made.why()}") }
-    let req = capture.git.Request { root: m.root, when: d.at_secs, message: "mend checkpoint ${d.n} of session ${d.session_id}\n" }
+    let of = if d.name.is_empty() { "" } else { ", ${d.name}" }
+    let req = capture.git.Request { root, when: d.at_secs, message: "mend checkpoint ${d.n} of session ${d.session_id}$of\n" }
     let t0 = now_ms()
     // The cache is the project's repository's: what it says is there is not in a session's own.
-    let first = if own {
+    let first = if own_repo {
         provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads), capture.git.Repo.Git(r.git, dir), capture.git.Cache.Nothing } { try capture.git.derive(req) }
     } else {
-        provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads), capture.git.Repo.Git(r.git, dir), capture.git.Cache.Db(d.project_id) } { try capture.git.derive(req) }
+        provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads), capture.git.Repo.Git(r.git, dir), capture.git.Cache.Db(d.project_id, scope) } { try capture.git.derive(req) }
     }
     // A refusal with what the cache said may be the cache's: an object it remembers that the
     // repository lost. Once more with no cache before a refusal stands.
     let got = match derived_of(move first) {
-        .Err((true, why)) if !own => {
+        .Err((true, why)) if !own_repo => {
             std.Log.log(.Warn, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id} refused ($why): once more without the cache", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
             let again = provide { capture.git.Objects.Server(reader, d.project_id, ids, pk, reads), capture.git.Repo.Git(r.git, dir), capture.git.Cache.Nothing } { try capture.git.derive(req) }
-            if again.is_ok() { store.cache_forget(d.project_id)? }
+            if again.is_ok() { store.cache_forget(d.project_id, scope)? }
             derived_of(move again)
         },
         other => other,
@@ -284,24 +326,25 @@ pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs {
                 let u = gitrepo.update_ref(r.git, dir, refname, commit, at)
                 if !u.ok() { return .Again("its ref could not be written: ${u.why()}") }
             }
-            // The commit the session started from stays in the repository while the session does.
-            if store.change_by_id(d.session_id)? is .Some(c) && !c.base_commit.is_empty() {
+            // The commit the session (or this repository of it) started from stays in the
+            // repository while the session does.
+            let base = store.base_of(d.session_id, d.repository)?
+            if !base.is_empty() {
                 let base_ref = "refs/mend/base/${d.session_id}"
                 if gitrepo.read_ref(r.git, dir, base_ref).is_empty() {
-                    let has = gitrepo.run(r.git, dir, ["cat-file", "-e", "--end-of-options", "${c.base_commit}^{commit}"], "", 4_096, [])
-                    if has.ok() { let _ = gitrepo.update_ref(r.git, dir, base_ref, c.base_commit, "") }
+                    let has = gitrepo.run(r.git, dir, ["cat-file", "-e", "--end-of-options", "$base^{commit}"], "", 4_096, [])
+                    if has.ok() { let _ = gitrepo.update_ref(r.git, dir, base_ref, base, "") }
                 }
             }
             // What its change against the session's start holds, for the session's summary.
-            let base = match store.change_by_id(d.session_id)? { .Some(c) => c.base_commit.clone(), .None => "" }
             let (added, removed, files) = change_counts(r.git, dir, base, commit)
             let (whole, ranges, store_ms, db_ms) = std.sync.Shared.with_mutex(reads, { mut c => (c.whole, c.ranges, c.store_ns / 1_000_000, c.db_ns / 1_000_000) })
-            std.Log.log(.Info, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id}: $commit in ${now_ms() - t0} ms, the store read $whole packs whole and $ranges ranges in $store_ms ms, the database said where in $db_ms ms (${std.text.show(dv.stats)})", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
+            std.Log.log(.Info, "server.checkpoints", "checkpoint ${d.n}$of of worktree ${d.worktree_id}: $commit in ${now_ms() - t0} ms, the store read $whole packs whole and $ranges ranges in $store_ms ms, the database said where in $db_ms ms (${std.text.show(dv.stats)})", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
             .Made(store.Made {
                 algo: algo.name(), commit, tree: gitdata.hex(dv.tree.view_of()), head: gitdata.hex(dv.head.view_of()),
                 branch: std.text.from_utf8_lossy(dv.branch.view_of()), foreign_count: dv.foreign_count.to_i64(),
                 foreign_paths: std.text.join(dv.foreign, "\n"), notes: std.text.join(dv.notes, "\n"), repo: name,
-                added, removed, files,
+                added, removed, files, beside,
             })
         },
     }
@@ -315,25 +358,30 @@ pub fn checkpointer_once(k: Keeping, r: Repos) -> u64 needs { std.Log, sql.Db, H
     for d in move store.due_checkpoints(32)? {
         if !Hub.derive_begin(d.project_id, CHECKPOINT_WORKERS) { continue }
         // Another worker may have made it between the read and the slot.
-        let still = try store.checkpoint_due(d.worktree_id, d.n)
+        let still = try store.checkpoint_due(d.worktree_id, d.n, d.repository)
         if !(still.ok() ?? false) {
             Hub.derive_end(d.project_id)
             continue
         }
         let got = try make_checkpoint(k, r, d)
         Hub.derive_end(d.project_id)
+        let of = if d.name.is_empty() { "" } else { " (${d.name})" }
         match got? {
             .Made(m) => {
-                store.checkpoint_made(d.worktree_id, d.n, m)?
+                store.checkpoint_made(d.worktree_id, d.n, m, d.repository)?
                 made += 1
             },
+            .Gone(why, b) => {
+                std.Log.log(.Info, "server.checkpoints", "checkpoint ${d.n}$of of worktree ${d.worktree_id}: $why", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
+                store.checkpoint_gone(d.worktree_id, d.n, d.repository, why, b)?
+            },
             .Refused(why) => {
-                std.Log.log(.Warn, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id} refused: $why", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
-                store.checkpoint_failed(d.worktree_id, d.n, true, why)?
+                std.Log.log(.Warn, "server.checkpoints", "checkpoint ${d.n}$of of worktree ${d.worktree_id} refused: $why", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
+                store.checkpoint_failed(d.worktree_id, d.n, true, why, d.repository)?
             },
             .Again(why) => {
-                std.Log.log(.Warn, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id} not made yet: $why", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
-                store.checkpoint_failed(d.worktree_id, d.n, false, why)?
+                std.Log.log(.Warn, "server.checkpoints", "checkpoint ${d.n}$of of worktree ${d.worktree_id} not made yet: $why", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
+                store.checkpoint_failed(d.worktree_id, d.n, false, why, d.repository)?
             },
         }
         Hub.changed(d.session_id)
@@ -368,14 +416,43 @@ pub fn sweep_repos(r: Repos, export_secs: i64) needs { std.Log, sql.Db, Hub, std
     }
 }
 
+/// The session and the repository a server's repository named `base` (without `.git` and its
+/// object format) is of, after its project: ("", "") for the project's own, or `None` for a name
+/// the server never makes.
+pub fn repo_owners(base: str) -> Option<(str, str)> {
+    if base.len() < 36 { return .None }
+    let rest = base[36..].clone()
+    let session = ""
+    if rest.starts_with("-s-") {
+        if rest.len() < 39 { return .None }
+        session = rest[3..39].clone()
+        if !api.is_uuid(session) { return .None }
+        rest = rest[39..].clone()
+    }
+    let repository = ""
+    if rest.starts_with("-r-") {
+        if rest.len() != 39 { return .None }
+        repository = rest[3..39].clone()
+        if !api.is_uuid(repository) { return .None }
+        rest = ""
+    }
+    if !rest.is_empty() { return .None }
+    .Some((session, repository))
+}
+
 /// Sweeps one repository, `dir`, named `base`, of `project`.
 priv fn sweep_repo(r: Repos, dir: str, project: str, base: str) needs { std.Log, sql.Db, std.sys.Fs, std.sys.Process, std.sys.Random } fails { sql.Error } {
     let sessions = store.sessions_of_project(project)?
+    let .Some((session, repository)) = repo_owners(base) else { return }
+    // A repository of a project of several goes whole once the project has it no more.
+    if !repository.is_empty() && !store.project_repository_ids(project)?.contains(repository) {
+        let gone = try std.sys.Fs.remove_tree(dir)
+        if gone.is_ok() { std.Log.log(.Info, "server.checkpoints", "removed $dir, the repository of a repository its project no longer has") }
+        return
+    }
     // A session's own repository goes whole with its session.
-    if base.len() > 36 {
-        let own = base[36..].clone()
-        if !own.starts_with("-s-") || !api.is_uuid(own[3..].clone()) { return }
-        if !sessions.contains(own[3..].clone()) {
+    if !session.is_empty() {
+        if !sessions.contains(session) {
             let gone = try std.sys.Fs.remove_tree(dir)
             if gone.is_ok() { std.Log.log(.Info, "server.checkpoints", "removed $dir, the repository of a session that is gone") }
         }
@@ -447,11 +524,12 @@ priv fn lines_of(s: str) -> Vec<str> {
 }
 
 pub fn checkpoint_view(c: store.CheckpointRow) -> api.Checkpoint {
-    let state = if c.state == "made" { "made" } else if c.state == "refused" { "refused" } else { "making" }
+    let state = if c.state == "made" { "made" } else if c.state == "refused" { "refused" } else if c.state == "gone" { "gone" } else { "making" }
     api.Checkpoint {
         n: c.n.to_u64(), state, why: c.why.clone(), commit: c.commit_id.clone(), tree: c.tree_id.clone(), head: c.head_id.clone(), branch: c.branch.clone(),
         made_by: made_by(c), turn: if c.turn_ordinal > 0 { c.turn_ordinal.to_u64() } else { 0 }, turn_id: c.turn_id.clone(),
         foreign_count: if c.foreign_count > 0 { c.foreign_count.to_u64() } else { 0 }, foreign: lines_of(c.foreign_paths), notes: lines_of(c.notes), made_at: c.made_at.clone(),
+        repository: c.repository_name.clone(),
     }
 }
 
@@ -500,9 +578,18 @@ pub fn answer_change(route: api.Route, req: http.Request, g: access.Grant, id: s
     match route {
         .Checkpoints => {
             let rows = store.checkpoints_of(g, id)? ?? []
+            if c.several { return json_reply(200, several_checkpoints(rows, c.id)?) }
             let out: Vec<api.Checkpoint> = []
             for row in rows { out.push(checkpoint_view(row)) }
             json_reply(200, api.CheckpointList { base: c.base_commit.clone(), checkpoints: out })
+        },
+        .Diff | .Change if c.several => {
+            // A session of several: each repository's, in the same slots.
+            let person = g.person()
+            if !Hub.diff_begin(person, DIFF_SLOTS, DIFF_EACH) { return error_reply(503, "busy", "the server is making as many diffs as it makes at once, or ${DIFF_EACH} of yours; try again in a moment") }
+            let answered = if route == api.Route.Change { try several_change(r.git, c, r, req) } else { try several_diff(r.git, c, r, req) }
+            Hub.diff_end(person)
+            answered?
         },
         .Diff | .Change => {
             let ends = match move change_ends(c, query_param(req, "turn"), r, query_param(req, "checkpoint"))? {
@@ -534,6 +621,8 @@ pub struct AskEnds {
 }
 
 pub fn ask_ends(c: store.ChangeOf, r: Repos, n: i64) -> Result<AskEnds, str> needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    // A session of several lands nothing yet (docs/blood-repositories.md, PR 5).
+    if c.several { return .Err(store.SEVERAL_LANDING) }
     let ends = match move change_ends(c, "", r, "$n")? {
         .Ok(e) => e,
         .Err(_) => return .Err("checkpoint $n's change could not be read"),
@@ -546,9 +635,9 @@ pub fn ask_ends(c: store.ChangeOf, r: Repos, n: i64) -> Result<AskEnds, str> nee
     }
 }
 
-/// HEAD at the session's first checkpoint made.
-priv fn first_head(id: str) -> str needs { sql.Db } fails { sql.Error } {
-    sql"SELECT coalesce((SELECT k.head_id FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $id::uuid AND k.state = 'made' ORDER BY k.n LIMIT 1), '')".scalar<str>()?
+/// HEAD at the session's first checkpoint made, of its repository `repository`.
+priv fn first_head(id: str, repository: i64 = 1) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce((SELECT k.head_id FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $id::uuid AND k.repository = $repository AND k.state = 'made' ORDER BY k.n LIMIT 1), '')".scalar<str>()?
 }
 
 /// Lines added and removed, and files changed, from `base` (the session's start; "" for none, the
@@ -638,8 +727,9 @@ priv fn diff_of(git: gitrepo.Git, e: Ends, req: http.Request) -> http.Outcome ne
 pub const FILE_DIFF_MAX: u64 = 1_048_576
 
 /// One file's diff: by its new path, with its old one when it was renamed or copied, as the change
-/// lists it.
-priv fn file_diff(g: gitrepo.Git, e: Ends, path: Vec<u8>) -> http.Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+/// lists it; with `prefix` (a repository's `<name>/` of a session of several) before each path
+/// it shows.
+priv fn file_diff(g: gitrepo.Git, e: Ends, path: Vec<u8>, prefix: str = "") -> http.Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
     let as_text: Option<str> = try std.text.from_utf8(path.clone())
     let .Some(wanted) = as_text else { return error_reply(400, "path_not_text", "that path is not UTF-8, so the server cannot ask git for it alone; its diff is in the whole one (without path)") }
     // Only the names: which files the change lists, and a renamed one's old path, which a diff
@@ -650,7 +740,12 @@ priv fn file_diff(g: gitrepo.Git, e: Ends, path: Vec<u8>) -> http.Outcome needs 
         .Err((status, code, words)) => return error_reply(status, code, words),
     }
     let .Some(f) = listed.find { x => x.path == wanted && x.path_hex.is_empty() } else { return error_reply(404, "no_file", "the change does not touch that file") }
-    let args: Vec<str> = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--end-of-options", e.base.clone(), e.to.commit_id.clone(), "--"]
+    let args: Vec<str> = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"]
+    if !prefix.is_empty() {
+        args.push("--src-prefix=a/$prefix")
+        args.push("--dst-prefix=b/$prefix")
+    }
+    for a in ["--end-of-options", e.base.clone(), e.to.commit_id.clone(), "--"] { args.push(a.clone()) }
     if !f.old_path.is_empty() && f.old_path_hex.is_empty() { args.push(":(literal)${f.old_path}") }
     args.push(":(literal)$wanted")
     let d = gitrepo.run(g, e.dir, args.view_of(), "", FILE_DIFF_MAX, [])

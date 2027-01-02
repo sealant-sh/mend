@@ -172,11 +172,13 @@ pub struct SaveSettled {
     pub reason: str = ""
 }
 
-/// `checkpoint.made`: checkpoint `n` of the session is commit `commit`.
+/// `checkpoint.made`: checkpoint `n` of the session is commit `commit`; of a session of several
+/// repositories, repository `repository`'s, one event for each.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct CheckpointMade {
     pub n: i64
     pub commit: str
+    @std.Json(omit_empty) pub repository: str = ""
 }
 
 /// `landing.started`: landing `landing` of the session goes to `branch`.

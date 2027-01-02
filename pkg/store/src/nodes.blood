@@ -230,7 +230,7 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
                     let _ = tx.exec(sql"UPDATE sessions SET agent_thread = $t WHERE id = $session_id::uuid AND agent_thread <> $t")?
                 },
                 .Checkpoint { n, why } => note_turn_checkpoint(tx, session_id, turn_id, n, without_nul(why))?,
-                .Base { commit } => note_base(tx, session_id, commit)?,
+                .Base { commit, repository } => note_base(tx, session_id, commit, repository)?,
             }
         }
         let at = pos.to_i64()

@@ -1,0 +1,97 @@
+namespace capture.git
+
+// A session of several repositories' top directory, as a capture holds it, in memory.
+
+priv struct Objs { m: Map<capture.format.Key, Vec<u8>> = Map.new() }
+
+priv layer capture.git.Objects.Mem(objs: view Objs): capture.git.Objects {
+    fn fetch(keys: Vec<capture.format.Key>, kind: capture.format.ObjectKind) -> Vec<Vec<u8>> fails { capture.format.Damaged } {
+        let out: Vec<Vec<u8>> = []
+        for k in keys {
+            let .Some(b) = objs.m.get_cloned(k) else { fail capture.format.Damaged { problem: .Missing } }
+            out.push(b)
+        }
+        out
+    }
+}
+
+/// A directory of `entries`, which must be sorted, kept in `o`.
+priv fn dir_of(mut o: Objs, entries: Vec<capture.format.Entry>) -> capture.format.Key {
+    let bytes = capture.format.encode_dir(entries.view_of())
+    let k = capture.format.Key.of_object(.Dir, bytes.view_of())
+    o.m.insert(k, bytes)
+    k
+}
+
+priv fn file(name: str) -> capture.format.Entry { capture.format.Entry { name: std.bytes.of_str(name), kind: .File, mode: 0o644 } }
+priv fn link(name: str, target: str) -> capture.format.Entry { capture.format.Entry { name: std.bytes.of_str(name), kind: .Symlink, mode: 0o777, target: std.bytes.of_str(target) } }
+priv fn sub(name: str, k: capture.format.Key) -> capture.format.Entry { capture.format.Entry { name: std.bytes.of_str(name), kind: .Dir, mode: 0o755, child: .Some(k) } }
+
+/// A top of repositories api and web, with Mend's note, links and list, and what is given beside.
+priv fn top_of(mut o: Objs, extra: Vec<capture.format.Entry>) -> capture.format.Key {
+    let api = dir_of(mut o, [file("main.rs")])
+    let web = dir_of(mut o, [file("index.ts")])
+    let commands = dir_of(mut o, [link("api", "/workspace/repo/api/.claude/commands")])
+    let skills = dir_of(mut o, [link("web-lint", "/workspace/repo/web/.claude/skills/lint"), link("web-own", "/home/agent/elsewhere")])
+    let claude = dir_of(mut o, [sub("commands", commands), sub("skills", skills)])
+    let entries: Vec<capture.format.Entry> = [sub(".claude", claude), file(".mend-links"), file("AGENTS.md"), link("CLAUDE.md", "AGENTS.md"), sub("api", api)]
+    for e in extra { entries.push(e.clone()) }
+    entries.push(sub("web", web))
+    entries.sort_by { a, b => if capture.format.name_before(a.name.view_of(), b.name.view_of()) { Ordering.Less } else if a.name == b.name { Ordering.Equal } else { Ordering.Greater } }
+    dir_of(mut o, entries)
+}
+
+test "a repository of a session of several is its own directory in the save, and a file or a symlink in its place is never it" {
+    let o = Objs {}
+    let top = top_of(mut o, [file("docs"), link("lib", "/workspace/repo/api")])
+    provide { capture.git.Objects.Mem(o) } {
+        let api = repository_root(top, "api")?
+        assert api != .Missing && api != .NotDir
+        assert repository_root(top, "gone")? == .Missing
+        assert repository_root(top, "docs")? == .NotDir
+        assert repository_root(top, "lib")? == .NotDir
+    }
+}
+
+test "what is beside the repositories is named, and never the repositories, the note, its link, the list or Mend's links" {
+    let o = Objs {}
+    let notes = dir_of(mut o, [file("draft.md")])
+    let top = top_of(mut o, [sub("notes", notes), file("plan.txt")])
+    let none = top_of(mut o, [])
+    provide { capture.git.Objects.Mem(o) } {
+        let b = beside(top, ["api", "web"])?
+        // A level at a time. The agent's own link in .claude/skills points out of the
+        // repositories: it is the person's.
+        assert b == Beside { named: ["plan.txt", "notes/draft.md", ".claude/skills/web-own"] }
+        // With nothing given beside, only the agent's own link is.
+        assert beside(none, ["api", "web"])? == Beside { named: [".claude/skills/web-own"] }
+    }
+}
+
+test "past BESIDE_NAMED the rest are counted, and the words say how many more" {
+    let o = Objs {}
+    let extra: Vec<capture.format.Entry> = []
+    for i in 0u64..25 { extra.push(file("f${if i < 10 { "0" } else { "" }}$i.txt")) }
+    // With the agent's own link in .claude/skills, found last: 26 in all.
+    let top = top_of(mut o, extra)
+    provide { capture.git.Objects.Mem(o) } {
+        let b = beside(top, ["api", "web"])?
+        assert b.named.len() == BESIDE_NAMED && b.more == 6 && !b.cut
+        let w = beside_words(b.named, b.more, b.cut)
+        assert w.starts_with("These files are in no repository, so no diff shows them and no landing takes them: f00.txt, f01.txt") && w.ends_with("f19.txt and 6 more")
+    }
+    assert beside_words(["plan.txt"], 0, false) == "This file is in no repository, so no diff shows it and no landing takes it: plan.txt"
+    assert beside_words([], 0, false) == ""
+    assert beside_words(["a"], 3, true) == "These files are in no repository, so no diff shows them and no landing takes them: a and 3 or more more"
+}
+
+test "a link is Mend's only in its three places, one level down, and only into a repository of the session" {
+    let names: Vec<str> = ["api", "web"]
+    assert mend_link(std.bytes.of_str(".claude/commands/api").view_of(), std.bytes.of_str("/workspace/repo/api/.claude/commands").view_of(), names)
+    assert mend_link(std.bytes.of_str(".agents/skills/web-x").view_of(), std.bytes.of_str("/workspace/repo/web/.agents/skills/x").view_of(), names)
+    assert !mend_link(std.bytes.of_str(".claude/skills/a/b").view_of(), std.bytes.of_str("/workspace/repo/api/x").view_of(), names)
+    assert !mend_link(std.bytes.of_str("notes/api").view_of(), std.bytes.of_str("/workspace/repo/api/x").view_of(), names)
+    assert !mend_link(std.bytes.of_str(".claude/skills/x").view_of(), std.bytes.of_str("/workspace/repo/docs/x").view_of(), names)
+    assert !mend_link(std.bytes.of_str(".claude/skills/x").view_of(), std.bytes.of_str("/workspace/repo/api/../../etc").view_of(), names)
+    assert !mend_link(std.bytes.of_str(".claude/skills/x").view_of(), std.bytes.of_str("/workspace/repo/apix/y").view_of(), names)
+}

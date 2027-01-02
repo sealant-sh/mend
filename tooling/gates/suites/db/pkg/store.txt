@@ -26,7 +26,7 @@ store.a list pages newest first, and a feed from its cursor sends each change af
 store.a list's facts for each project are those one project's decision reads, in one query, a project gone left out
 store.a look takes no lock and leaves no mark on the rows it decides by
 store.a machine may keep the repositories of each live session on it whose owner has access, and of nothing else
-store.a mark of a session of several is a checkpoint refused as it is registered, in words, with nothing kept for it
+store.a mark of a session of several is a checkpoint of each repository, its capture kept until the last is done, and one gone counts nothing
 store.a mark or final save of the repository is a checkpoint from its register, needed until it is made, and only then
 store.a member following the feed is told nothing of another's private session running a whole turn
 store.a merge is asked by the session's owner alone, of the head they saw, once, while it is open
