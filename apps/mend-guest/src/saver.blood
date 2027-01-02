@@ -331,9 +331,13 @@ priv fn ChainRun.due(c: ChainRun) -> u64 {
 /// child, by its pid. Its end is then reaped as any other's (`reaped`), which asks a save asked
 /// for once more, and says why.
 priv fn Saver.end_stuck(mut sv: Saver, now: u64) needs { std.Log, Sys, std.sys.Fs } {
+    let look = stall_look_ms(sv.stall_ms)
     for j in mut sv.jobs {
         if j.stalled { continue }
-        let (work, still, stuck) = stall_step(j.work, worker_work(j.pid), worker_in_disk(j.pid), j.still, j.looked, now, sv.stall_ms, stall_look_ms(sv.stall_ms))
+        // The loop ticks at every event: a worker is looked at once each `look`, not at each. A
+        // clock that went back looks at once, and starts counting from there.
+        if now >= j.looked && now < j.looked + look { continue }
+        let (work, still, stuck) = stall_step(j.work, worker_work(j.pid), worker_in_disk(j.pid), j.still, j.looked, now, sv.stall_ms, look)
         j.work = work
         j.still = still
         j.looked = now
