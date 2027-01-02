@@ -18,6 +18,8 @@ priv fn one_life(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.s
     start_ws(r, repo.path(), id, [])?
     let mon = net_monitor(r, id)?
     let ns = sh("readlink /proc/$mon/ns/net")?.stdout.trim()
+    let ns_pin = std.sys.Fs.open("/proc/$mon/ns/net", std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move ns_pin)
     let program = sh("tr '\\0' ' ' < /proc/$mon/cmdline")?.stdout
     want(program.contains("marrow") && program.contains(" run --kernel "), "the monitor is Marrow: $program")?
     // Its helper is confined as it is.

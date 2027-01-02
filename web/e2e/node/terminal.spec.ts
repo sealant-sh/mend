@@ -145,6 +145,9 @@ test("the console's terminal on a real shell: typed, read back, coloured, resize
   await page.getByRole("tab", { name: "Terminal" }).click();
   await page.getByRole("button", { name: "Open a terminal" }).click();
 
+  // Wait for the shell prompt so keystrokes aren't sent before the terminal WebSocket connects.
+  await expect(rows(page)).toContainText("$", { timeout: 60_000 });
+
   // Typed, run by the shell in the repository as the agent's user, and read back.
   await mark(page, "ready", "1");
   await run(page, "pwd; id -un");

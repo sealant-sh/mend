@@ -161,7 +161,8 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   await bea.getByRole("button", { name: "Open a terminal", exact: true }).click();
   const frame = bea.locator("iframe[title^=Terminal]:visible").contentFrame();
   const rows = frame.locator(".xterm-rows");
-  await rows.waitFor({ timeout: 60_000 });
+  // Wait for the shell prompt so keystrokes aren't sent before the terminal WebSocket connects.
+  await expect(rows).toContainText("$", { timeout: 60_000 });
   await frame.locator(".xterm-helper-textarea").focus();
   await bea.keyboard.type("git status --short");
   await bea.keyboard.press("Enter");
