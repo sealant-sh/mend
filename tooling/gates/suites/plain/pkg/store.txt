@@ -4,7 +4,8 @@ store.a database URL that asks for TLS is refused and others never use it
 store.a database with no free connections is said in words, and other errors as they are
 store.a discard says the saves that never reached the store, what an export holds, and nothing when all is saved
 store.a discard says what is lost in a person's words: one time for every part, each part's own, the part never saved, and nothing ever saved
-store.a node's words on its image are kept to 400 bytes, cut at a character's start
+store.a machine's image words keep a failed build's cause at their end, and every clip of such words keeps both ends
+store.a node's words on its image are kept within IMAGE_WHY_MAX, both ends, cut on a character's boundary whatever the characters on either side
 store.a part is named as a person knows it, two kinds of build files told apart by their platform
 store.a recover says the files it leaves out, the save it goes back to, and nothing of chains or captures
 store.a uuid is told apart from text that only looks like one

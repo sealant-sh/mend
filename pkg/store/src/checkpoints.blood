@@ -101,7 +101,7 @@ pub fn checkpoint_made(w: str, n: i64, m: Made) needs { sql.Db } fails { sql.Err
 /// Checkpoint `n` could not be made: for good (`refused`), or to be tried again after a wait that
 /// doubles from 2 s to 5 min.
 pub fn checkpoint_failed(w: str, n: i64, refused: bool, why: str) needs { sql.Db } fails { sql.Error } {
-    let words = if why.len() > 2_000 { why[0..why.floor_char_boundary(2_000)].clone() } else { why.clone() }
+    let words = keep_ends(why, 2_000)
     sql.tx({ mut tx =>
         let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM worktrees WHERE id = $w::uuid")? else { return }
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
@@ -524,7 +524,7 @@ pub fn last_pushed(id: str, branch: str) -> str needs { sql.Db } fails { sql.Err
 /// Moves a landing on, only from the state it was read in, so a landing two threads both read
 /// moves once.
 pub fn landing_step(id: str, from: str, to: str, why: str, mark_n: i64, checkpoint_n: i64, commit: str, mend_commit: bool) -> bool needs { sql.Db } fails { sql.Error } {
-    let words = if why.len() > 4_000 { why[0..why.floor_char_boundary(4_000)].clone() } else { why.clone() }
+    let words = keep_ends(why, 4_000)
     let done = landing_done(to)
     sql.tx({ mut tx =>
         // The session's row first, as every writer of a landing and its record takes them: its

@@ -171,7 +171,7 @@ pub fn thread_of(id: str) -> str needs { sql.Db } fails { sql.Error } {
 /// Node `node`'s word on its restore of session `id`: `restoring`, done (`''`), or `failed` and
 /// why. A word from a node the session is not placed on changes nothing.
 pub fn report_restore(id: str, node: str, state: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
-    let w = if why.len() > 3_900 { why[0..why.floor_char_boundary(3_900)].clone() } else { why.clone() }
+    let w = keep_ends(why, 3_900)
     let n = sql"UPDATE sessions SET restore_state = $state, restore_why = $w WHERE id = $id::uuid AND node_id = $node".exec()?
     n == 1
 }
@@ -416,7 +416,7 @@ pub fn uploaded_exports() -> Vec<UploadedExport> needs { sql.Db } fails { sql.Er
 /// The server's end of an uploaded export: `exported` with the commit, `refused` or `failed` and
 /// why. An export already ended changes nothing.
 pub fn settle_export(e: UploadedExport, state: str, commit: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
-    let w = if why.len() > 1_900 { why[0..why.floor_char_boundary(1_900)].clone() } else { why.clone() }
+    let w = keep_ends(why, 1_900)
     let id = e.session_id
     export_step(id, e.node_id, e.workspace, sql"UPDATE stale_workspaces SET export_state = $state, export_commit = $commit, export_why = $w WHERE session_id = $id::uuid AND node_id = ${e.node_id} AND workspace = ${e.workspace} AND export_ask = ${e.ask} AND export_state = 'uploaded'")?
 }
@@ -444,6 +444,6 @@ pub fn exports_live() -> Vec<ExportAsk> needs { sql.Db } fails { sql.Error } {
 /// The node's word on export `ask`: `exported` with the commit, or `failed` and why. A word on
 /// an older ask changes nothing.
 pub fn report_export(id: str, node: str, workspace: str, ask: i64, state: str, commit: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
-    let w = if why.len() > 1_900 { why[0..why.floor_char_boundary(1_900)].clone() } else { why.clone() }
+    let w = keep_ends(why, 1_900)
     export_step(id, node, workspace, sql"UPDATE stale_workspaces SET export_state = $state, export_commit = $commit, export_why = $w WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND export_ask = $ask AND export_state = 'asked'")?
 }

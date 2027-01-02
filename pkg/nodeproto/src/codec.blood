@@ -96,6 +96,39 @@ priv fn id_ok(s: str) -> bool {
 
 /// A commit as git names it: 40 or 64 lowercase hexadecimal digits, or "" for none (an unborn
 /// `HEAD`). Anything else would reach git as an argument.
+/// Where `clip_keep_end` cut: a person reads that something is left out there.
+pub const CUT_MARK: str = " … "
+
+/// `s` within `max` bytes, for a reason the node tells the server: a few words of its head and as
+/// much of its end as fits, with `CUT_MARK` between, each on a character boundary. The end is
+/// kept because that is where a cause is: a build's last lines, a path's end and its errno. `s`
+/// as it is when it fits. Pure.
+pub fn clip_keep_end(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    let head_max = std.num.min(160, max / 8)
+    let head = s[0..s.floor_char_boundary(head_max)].clone()
+    // Room for the end, less 3 bytes a character boundary may move it back by.
+    let spare = head.len() + CUT_MARK.len() + 3
+    if max <= spare { return head }
+    let room = max - spare
+    let from = s.floor_char_boundary(s.len() - room)
+    "${head}${CUT_MARK}${s[from..s.len()]}"
+}
+
+/// What an item is named when the agent named it nothing: `id` must not be empty. An item's
+/// started and finished events each come alone, so a count could not pair them: two unnamed items
+/// of one turn are one to the server.
+pub const UNNAMED_ITEM: str = "unnamed"
+
+/// The new address a refused host's `detail` may say, as `problem()` takes it: for
+/// `repository_moved` only, and only one `moved_address` gives back unchanged; "" otherwise, the
+/// code said without it. Pure.
+pub fn refused_detail(code: str, detail: str) -> str {
+    if detail.is_empty() || code != "repository_moved" { return "" }
+    if egress.moved_address(detail, "", 443) != detail { return "" }
+    detail.clone()
+}
+
 pub fn commit_ok(c: str) -> bool {
     if c.is_empty() { return true }
     if c.len() != 40 && c.len() != 64 { return false }

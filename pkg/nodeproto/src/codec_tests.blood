@@ -346,3 +346,48 @@ test "a terminal's stop and end say one of the words a terminal ends in" {
     assert TermOut.Ended { why: "bored" }.problem() == .Some("ended")
     assert ToNode.TerminalStop { session: S, id: "0123456789abcdef", why: "closed" }.session() == S
 }
+
+test "a reason too long for the server is kept to its head and its end, where a cause is, and said cut, on character boundaries" {
+    assert clip_keep_end("short", MAX_REASON) == "short"
+    // A build's log: its first words and its last lines stay, the middle goes.
+    let log = "#1 building the base\n${"#5 0.1 unpacking ... a line of progress\n".repeat(400)}ERROR: failed to solve: apt-get install exited with code 100"
+    let c = clip_keep_end(log, MAX_REASON)
+    assert c.len() <= MAX_REASON && c.starts_with("#1 building the base") && c.ends_with("apt-get install exited with code 100") && c.contains(CUT_MARK)
+    // A path of many-byte characters: cut on a boundary, its end and errno kept.
+    let path = "cannot read '/workspace/repo/${"数据".repeat(900)}/file.txt': errno 13 (permission denied)"
+    let p = clip_keep_end(path, MAX_REASON)
+    assert p.len() <= MAX_REASON && p.ends_with("file.txt': errno 13 (permission denied)") && (try std.text.from_utf8(std.bytes.of_str(p))) is .Ok(_)
+    // However small the room.
+    assert clip_keep_end("x".repeat(100), 10).len() <= 10
+}
+
+test "each reason the node takes from docker, the guest, the agent or a login, too long as it came, goes to the server clipped, and the server takes it" {
+    let long = "${"x".repeat(MAX_REASON)} the end"
+    // As they came, the server refused each, and dropped the machine's connection for it.
+    let raw: Vec<Body> = [.Checkpoint { n: 0, why: long.clone() }, .Answered { id: "r1", delivered: false, why: long.clone() }]
+    for b in raw { assert b.problem() is .Some(_) }
+    assert ToServer.Image { image: "mend-base:dev", state: "failed", why: long.clone() }.problem() is .Some(_)
+    assert ToServer.TerminalRefused { session: S, id: "0123456789abcdef", why: long.clone(), att: 1 }.problem() is .Some(_)
+    // As the node builds them now.
+    let short = clip_keep_end(long, MAX_REASON)
+    let built: Vec<Body> = [.Checkpoint { n: 0, why: short.clone() }, .Answered { id: "r1", delivered: false, why: short.clone() }]
+    for b in built { assert b.problem() is .None }
+    assert ToServer.Image { image: "mend-base:dev", state: "failed", why: short.clone() }.problem() is .None
+    assert ToServer.TerminalRefused { session: S, id: "0123456789abcdef", why: short.clone(), att: 1 }.problem() is .None
+    assert short.ends_with(" the end")
+}
+
+test "a moved repository's new address is said only as the server takes it back, else the move is said without it" {
+    // One `moved_address` gives back unchanged.
+    let fine = "https://gitlab.com/acme/api"
+    assert refused_detail("repository_moved", fine) == fine
+    // A project named info/refs, and an IPv6 address without its brackets: not what it gives back.
+    for bad in ["https://gitlab.com/o/info/refs", "https://2001:db8::1/x"] {
+        let raw = RefusedHost { host: "gitlab.com", code: "repository_moved", count: 1, detail: bad.clone() }
+        assert ToServer.Refused { session: S, hosts: [raw] }.problem() is .Some(_)
+        let said = RefusedHost { host: "gitlab.com", code: "repository_moved", count: 1, detail: refused_detail("repository_moved", bad) }
+        assert said.detail.is_empty() && ToServer.Refused { session: S, hosts: [said] }.problem() is .None
+    }
+    // Another code has no address to say.
+    assert refused_detail("not_listed", fine).is_empty()
+}

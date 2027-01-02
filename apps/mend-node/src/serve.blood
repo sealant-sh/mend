@@ -756,7 +756,8 @@ priv fn talk(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: Vec<s
             if load_image_state(d.root) is .Some(st) && (st.state == "ready" || st.state == "preparing" || st.state == "failed") {
                 let said = "${st.image}|${st.state}|${st.why}"
                 if said != c.image_said {
-                    put(mut c, .Image { image: st.image.clone(), state: st.state.clone(), why: st.why.clone() })
+                    // A state written before its words were clipped is clipped as it goes.
+                    put(mut c, .Image { image: st.image.clone(), state: st.state.clone(), why: nodeproto.clip_keep_end(st.why, nodeproto.MAX_REASON) })
                     c.image_said = said
                 }
             }

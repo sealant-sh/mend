@@ -421,7 +421,7 @@ pub fn trash_done(t: TrashRow) needs { sql.Db } fails { sql.Error } {
 /// apart.
 pub fn trash_failed(t: TrashRow, why: str) needs { sql.Db } fails { sql.Error } {
     let tid = t.id
-    let short = if why.len() > 900 { why[0..why.floor_char_boundary(900)].clone() } else { why.clone() }
+    let short = keep_ends(why, 900)
     let _ = sql"UPDATE store_trash SET tries = tries + 1, why = $short, due_at = now() + make_interval(secs => least(3600, 60 * power(2, least(tries, 6)))::double precision) WHERE id = $tid".exec()?
 }
 

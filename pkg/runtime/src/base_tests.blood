@@ -43,3 +43,30 @@ test "a build is ended within seconds once its cancel file appears, and says why
         assert ms < 5_000
     }
 }
+
+test "a long output keeps its head and its end, where a cause is, and says where it cut, in bounded memory" {
+    let k = KeepEnds.new()
+    k.push(std.bytes.of_str("#1 building the base\n").view_of())
+    for i in 0u64..4000 { k.push(std.bytes.of_str("#5 0.$i a line of progress, downloading and unpacking a layer\n").view_of()) }
+    k.push(std.bytes.of_str("ERROR: failed to solve: exit code: 100\n").view_of())
+    assert k.tail.len() <= 2 * KEEP_TAIL && k.head.len() <= KEEP_HEAD
+    let t = k.text()
+    assert t.starts_with("#1 building the base") && t.contains(" … ") && t.trim().ends_with("ERROR: failed to solve: exit code: 100")
+    assert t.len() <= KEEP_HEAD + KEEP_TAIL + 8
+    // A short one is kept whole, with nothing said cut.
+    let s = KeepEnds.new()
+    s.push(std.bytes.of_str("pull access denied").view_of())
+    assert s.text() == "pull access denied"
+}
+
+// It runs a process of its own (`sh`), which ends by itself.
+@tag("bin")
+test "a build that writes a long log and then its cause, and fails, says its cause" {
+    provide { std.sys.Host } {
+        let script = "i=0; while [ $$i -lt 3000 ]; do echo \"#5 0.$$i step $$i of the build: downloading and unpacking a layer, a line of progress\" >&2; i=$$((i+1)); done; echo 'ERROR: failed to solve: exit code: 100' >&2; exit 1"
+        let (ok, said) = run_build("sh", ["-c", script], "")
+        assert !ok
+        assert said.ends_with("ERROR: failed to solve: exit code: 100") && said.contains(" … ") && said.starts_with("#5 0.0 step 0")
+        assert said.len() <= KEEP_HEAD + KEEP_TAIL + 8
+    }
+}

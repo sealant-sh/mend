@@ -8,6 +8,7 @@ runtime.a channel with no relay that was never started fails its first call, and
 runtime.a close ends a channel whose threads wait on the socket either way, and leaves no thread or descriptor
 runtime.a dial's word is its own, whole, and an empty one is never right
 runtime.a guest that sends faster than the node reads is held back by the socket, and the node then reads it all
+runtime.a long output keeps its head and its end, where a cause is, and says where it cut, in bounded memory
 runtime.a node that sends faster than the guest reads waits on the socket, holding no more than its queue
 runtime.a rule with paths names the host without opening every repository: those it does not cover keep their binding
 runtime.a socket let in and never started is closed with its channel, and the far end reads its end

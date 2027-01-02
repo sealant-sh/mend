@@ -412,7 +412,8 @@ priv fn item_body(item: agent.Item, status: str) -> nodeproto.Body {
     let (data, cut_data) = if item.data.len() > nodeproto.MAX_ITEM_DATA { ("", true) } else { (item.data.clone(), false) }
     let (title, _) = agent.clip(item.title, nodeproto.MAX_REASON)
     let (agent_type, _) = agent.clip(item.agent_type, nodeproto.MAX_REASON)
-    let (id, _) = agent.clip(item.id, nodeproto.MAX_REASON)
+    let (clipped, _) = agent.clip(item.id, nodeproto.MAX_REASON)
+    let id = if clipped.is_empty() { nodeproto.UNNAMED_ITEM } else { clipped }
     .Item { id, kind: item.kind.name(), status: status.clone(), agent_type, title, text, failed: item.failed, data, cut: cut_text || cut_data }
 }
 
@@ -441,10 +442,10 @@ priv fn finish(mut s: Slot, r: Run, mut c: guesthost.Conn<runtime.Channel>, up: 
     // The turn's checkpoint: the repository saved as a mark now that the turn has ended, which
     // the server makes a commit of; its diffs come from there. The commit the code started from
     // goes first: the server keeps the first it hears.
-    if !base.is_empty() { log_entry(mut s, up, turn, .Base { commit: base.clone() }, NO_SRC)? }
+    if base_to_say(base) { log_entry(mut s, up, turn, .Base { commit: base.clone() }, NO_SRC)? }
     let (n, why) = mark_now(mut c)
     if n == 0 { std.Log.log(.Warn, "node.drive", "session ${s.st.session}: no checkpoint after turn $turn: $why", [.Str(telemetry.SESSION_ID, s.st.session)]) }
-    log_entry(mut s, up, turn, .Checkpoint { n, why }, NO_SRC)?
+    log_entry(mut s, up, turn, .Checkpoint { n, why: nodeproto.clip_keep_end(why, nodeproto.MAX_REASON) }, NO_SRC)?
     let ended = t.finish(outcome) ?? session.NodeTurn { held: .Ended { outcome } }
     turn_to(mut s, up, i, ended, reason)?
 }
@@ -1232,7 +1233,7 @@ priv fn say_refused(mut s: Slot, up: std.sync.Channel<Up>) needs { runtime.Runti
     let batch: Vec<nodeproto.RefusedHost> = []
     let first = true
     for h in r.hosts {
-        batch.push(nodeproto.RefusedHost { host: h.host.clone(), code: h.code.clone(), count: h.count, agent_own: agent_own_of(agent_of(s.st), h.host, h.code), detail: h.detail.clone() })
+        batch.push(nodeproto.RefusedHost { host: h.host.clone(), code: h.code.clone(), count: h.count, agent_own: agent_own_of(agent_of(s.st), h.host, h.code), detail: nodeproto.refused_detail(h.code, h.detail) })
         if batch.len() == nodeproto.MAX_REFUSED_HOSTS {
             let _ = up.send(.Refused { session: s.st.session.clone(), hosts: batch.clone(), dropped: if first { dropped } else { 0 } })
             batch = []

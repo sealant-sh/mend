@@ -49,6 +49,7 @@ mend.server.a stream that reconnects while events commit gets each one once, in 
 mend.server.a terminal in a Docker workspace is a shell on its own PTY in the repository, as the agent's user with the project's variables, resized, beside a second one, and its exit is said
 mend.server.a terminal's shell runs on when its viewer goes, ends when its owner closes it or nobody comes back, counts while detached, and outlives the node and the server starting again
 mend.server.a wait whose write fails is said at the next look, not taken for said
+mend.server.a workspace image that fails with a long log leaves its machine connected, its session going on, and says the log's last lines
 mend.server.a workspace that ends each time it starts fails the turn with how the last one ended, and leaves one workspace
 mend.server.a workspace that ends while it starts is started again, and the first turn completes
 mend.server.a workspace that ends while it starts, in a Restricted project, is made again Restricted, and its proxy is given nothing again

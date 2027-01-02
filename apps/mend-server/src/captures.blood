@@ -253,7 +253,7 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             if word.state == "empty" && !w.holder.is_empty() && !holds { return refuse(409, "lease_lost", "this workspace no longer holds the worktree") }
             let heads: Vec<store.HeadJson> = []
             for h in word.heads { heads.push(store.HeadJson { chain: h.chain.clone(), id: h.id.clone(), n: h.n, kind: h.kind.clone() }) }
-            let why = if word.why.len() > 1_000 { word.why[0..word.why.floor_char_boundary(1_000)].clone() } else { word.why.clone() }
+            let why = store.keep_ends(word.why, 1_000)
             let state = store.report_save(word.session, word.ask.to_i64(), word.state, why, heads)?
             Hub.changed(word.session)
             node_reply(200, nodeproto.SaveState { state })
@@ -372,7 +372,7 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
         MARKED_ROUTE => {
             let .Some(word) = body_of<nodeproto.MarkedWord>(req) else { return refuse(400, "invalid", "a marked body") }
             if !api.is_uuid(word.session) || word.ask == 0 { return refuse(400, "invalid", "a session and an ask") }
-            let why = if word.why.len() > 1_000 { word.why[0..word.why.floor_char_boundary(1_000)].clone() } else { word.why.clone() }
+            let why = store.keep_ends(word.why, 1_000)
             let changed = store.landing_marked(word.session, node, word.ask.to_i64(), std.num.min(word.n, std.i64.MAX.to_u64()).to_i64(), why)?
             if changed { Hub.changed(word.session) }
             Hub.kick()

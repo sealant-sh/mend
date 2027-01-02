@@ -1,0 +1,67 @@
+namespace mend.server
+
+// A session whose repository is on a branch with no commit yet, saved, and brought back on
+// another machine: its workspace has its code ("HEAD", `RESTORED_NO_COMMIT`), and the node never
+// tells the server that as the commit the code started from, which the server refuses as a bad
+// base and drops the machine's whole connection for, every session on it with it. Tagged `db`
+// and `resume`: it kills node A, so it runs in CI's job of that name.
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 1_800_000)
+test "a session whose repository is on a branch with no commit comes back on another machine, a turn completes, and that machine's other session and its connection are undisturbed" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "a session whose repository is on a branch with no commit comes back on another machine"
+        let failures: Vec<str> = []
+        let .Some((s, srv, node)) = saving(name, ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], [], mut failures) else {
+            assert failures.is_empty() && node_unset()
+            return
+        }
+        let made_b: Option<NodeB> = try node_b(s.r)
+        let .Some(b) = made_b else {
+            end_saving(s, srv, node, ["node B could not be made"])
+            assert false
+            return
+        }
+        let nb: Option<Bg> = .None
+        let ran = try {
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+            check(mut failures, wait_chains(s.port, s.r.key, s.sid, 3, 180_000), "every chain registered once")
+            let since = chain_places(s.r, s.sid)
+            // A branch with no commit yet; `checkout --orphan` keeps the files, the rig's stand-in
+            // agent among them.
+            let orphan = in_workspace(s.r, s.sid, "agent", "set -e; cd /workspace/repo; git checkout -q --orphan fresh; printf 'new\\n' > new.txt; git rev-parse -q --verify HEAD || echo unborn")?
+            check(mut failures, orphan.status == (std.sys.Exit.Code { code: 0 }) && orphan.stdout.trim() == "unborn", "the repository is on a branch with no commit: ${orphan.stdout} ${orphan.stderr}")
+            check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
+            check(mut failures, wait_shipped(s.r, s.sid, since, 300_000), "node A saved it and shipped everything")
+            // Node A's machine dies; node B comes up, and a session of its own runs there.
+            kill_machine_a(s.r, node, s.sid)
+            nb = .Some(bg_node_b(s.r, b, s.port)?)
+            check(mut failures, wait_machine_away(s.port, s.r.key, "test", 120_000), "the server says node A is not connected")
+            let p = call(s.port, "POST", "/projects", s.r.key, "{\"name\":\"other\",\"repositories\":[${std.json.encode(rig_path(s.r, "repo"))}]}")?
+            check(mut failures, p.status == 201, "another project: ${p.status} ${p.body}")
+            let o = call(s.port, "POST", "/sessions", s.r.key, "{\"project_id\":\"${json_field(p.body, "id")}\",\"agent\":\"${test_agent()}\"}")?
+            check(mut failures, o.status == 201, "another session: ${o.status} ${o.body}")
+            let other = s.clone()
+            other.sid = json_field(o.body, "id")
+            check(mut failures, turn(other, "other-first", mut failures)? == "completed", "the other session's turn completed on node B")
+            let server_said = std.sys.Fs.read_text(s.server_log) ?? ""
+            let cuts_before = count_of(server_said, "node second disconnected")
+            // The session comes back on node B, with no commit, and its turn ends.
+            check(mut failures, turn(s, "third", mut failures)? == "completed", "the turn after the move completed on node B")
+            let back = in_workspace_b(s.r, b, s.sid, "agent", "cd /workspace/repo && git symbolic-ref HEAD && (git rev-parse -q --verify HEAD || echo unborn) && cat new.txt")?
+            check(mut failures, back.stdout == "refs/heads/fresh\nunborn\nnew\n", "it came back on its branch with no commit, its file there: ${back.stdout} ${back.stderr}")
+            // Node B's other session goes on, and node B was never cut off.
+            check(mut failures, turn(other, "other-second", mut failures)? == "completed", "the other session's next turn completed on node B")
+            let cuts = count_of(std.sys.Fs.read_text(s.server_log) ?? "", "node second disconnected") - cuts_before
+            check(mut failures, cuts == 0, "node B's connection was never dropped: $cuts times")
+            check(mut failures, !(std.sys.Fs.read_text(s.server_log) ?? "").contains("a message with a bad base"), "the server never heard a bad base")
+        }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if nb is .Some(x) { kill_bg(x) }
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(b.log) ?? ""}") }
+        end_b(s.r, b)
+        end_saving(s, srv, node, failures)
+        assert report(failures)
+    }
+}
