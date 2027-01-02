@@ -16613,6 +16613,43 @@
         ],
         "description": "`turn.text`: a piece of the agent's reply."
       },
+      "TurnStep": {
+        "type": "object",
+        "properties": {
+          "turn_id": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "words": {
+            "type": "string",
+            "description": "The step in a person's words."
+          },
+          "name": {
+            "type": "string",
+            "default": ""
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 0
+          },
+          "of": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 0
+          }
+        },
+        "required": [
+          "turn_id",
+          "step",
+          "words"
+        ],
+        "description": "`turn.step`: a step of the start a turn waits for, said as it begins, for showing only:\nnothing decides anything by it, and a client that does not know `step` says `words` or nothing.\n`step` is `workspace` (preparing the workspace), `code` (getting the code: `name` and `at` of\n`of` when a project has several repositories) or `agent` (starting the agent)."
+      },
       "TurnSettled": {
         "type": "object",
         "properties": {
@@ -17637,6 +17674,9 @@
     },
     "turn.stopping": {
       "$ref": "#/components/schemas/TurnOnly"
+    },
+    "turn.step": {
+      "$ref": "#/components/schemas/TurnStep"
     },
     "turn.settled": {
       "$ref": "#/components/schemas/TurnSettled"

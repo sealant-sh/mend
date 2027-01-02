@@ -63,6 +63,7 @@ store.a session's events read in pages cut by bytes in the query: each once, in 
 store.a session's owner renames it, no one else may, and a session with no name takes one from its first prompt
 store.a session's wait is written when its words change and only then, a hundred looks or two at once alike
 store.a shared project with another member's session is its creator's to delete no more, an owner's still, and never one that gained a session since it was shown
+store.a start's step is said while its turn is open on the node that runs it, in a person's words, and nothing otherwise
 store.a stop and a prompt at the same time: the prompt is stopped only when it came first, and then the session stops
 store.a stop asked again while its first final save ships is saved once every chain lands
 store.a stop asks the final save and stops the open turn at once, so a prompt sent just after it is not stopped by it

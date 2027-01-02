@@ -217,6 +217,9 @@ pub enum Seen {
     /// Another turn's event, or one with nothing to show.
     Other
     Running
+    /// The turn's start begins a step, in the server's words: shown on one line that the next
+    /// step replaces, and gone once the agent says anything.
+    Step { words: str }
     Text { text: str }
     Stopping
     /// The prompt waits: for a machine, or for a login. Said again whenever the words change.
@@ -297,6 +300,7 @@ pub fn Follow.take(mut f: Follow, e: SseEvent) -> Seen {
     if ev.turn_id() != f.turn_id { return .Other }
     match ev {
         .Running(_) => .Running,
+        .Step(st) => .Step { words: st.words.clone() },
         .Text(t) => .Text { text: t.text.clone() },
         .Stopping(_) => .Stopping,
         .Settled(s) => {

@@ -102,3 +102,13 @@ test "a restored workspace of several says it has its code whatever its first re
     }
     assert brings_code(Want { id: "w", image: "i", repo: "/a", user: "agent" }, "")
 }
+
+test "a start that fails says the step it failed in, in the words its step was said with; the repository of several it failed on stays named" {
+    let b = at_step(broke("launch w: no room"), api.step_words("workspace", "", 0, 0))
+    assert b.step == "Preparing the workspace"
+    assert start_failed_words(b) == "the workspace could not be opened, in its step \"Preparing the workspace\": launch w: no room"
+    let several = at_step(broke_with("web did not come in", 5_000), api.step_words("code", "web", 2, 3))
+    let again = at_step(several, api.step_words("code", "", 0, 0))
+    assert again.step == "Getting the code: web, 2 of 3" && again.wait_ms == 5_000
+    assert start_failed_words(broke("the lease is held")) == "the workspace could not be opened: the lease is held"
+}

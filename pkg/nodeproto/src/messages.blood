@@ -20,8 +20,9 @@ namespace nodeproto
 /// shell again (`Terminal.attach`, `TermOut.Replay`, `TermOut.Live`, `TermIn.Taken`): a node before it would start
 /// a second shell of the terminal's id, and refuse it. 27: every repository of the session's
 /// project (`Run.repos`), which a node before it would bring in only the first of
-/// (docs/blood-repositories.md).
-pub const VERSION: u8 = 28
+/// (docs/blood-repositories.md). 29: a start's steps (`ToServer.Step`), which a server before it
+/// would not take.
+pub const VERSION: u8 = 29
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -205,6 +206,10 @@ pub enum ToServer {
     /// in with every connection it no longer allows closed; or, with `why`, the node cannot give
     /// it the policy it holds, and why (`unreadable`, `refused`).
     NetworkAt { session: str, serial: u64, why: str = "", running: bool = true }
+    /// A step of the start turn `turn` of the session waits for, said as it begins: `workspace`,
+    /// `code` (with the repository's `name`, and `at` of `of` when there are several) or `agent`.
+    /// For showing only: the server says it (`turn.step`) and decides nothing by it.
+    Step { session: str, turn: str, step: str, name: str = "", at: u32 = 0, of: u32 = 0 }
     /// What the session's workspace's proxy refused since the node last said: each host (as the
     /// proxy's own parser read it; "" for a name that is not a host) with its kind (`code`, one of
     /// `egress.refusal_codes`), how many times, and whether the session's agent calls it by

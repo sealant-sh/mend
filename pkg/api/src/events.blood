@@ -12,6 +12,31 @@ namespace api
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnOnly { pub turn_id: str }
 
+/// `turn.step`: a step of the start a turn waits for, said as it begins, for showing only:
+/// nothing decides anything by it, and a client that does not know `step` says `words` or nothing.
+/// `step` is `workspace` (preparing the workspace), `code` (getting the code: `name` and `at` of
+/// `of` when a project has several repositories) or `agent` (starting the agent).
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct TurnStep {
+    pub turn_id: str
+    pub step: str
+    /// The step in a person's words.
+    pub words: str
+    pub name: str = ""
+    pub at: u32 = 0
+    pub of: u32 = 0
+}
+
+/// A start's step in a person's words: what `turn.step` says, and a failed start too.
+pub fn step_words(step: str, name: str, at: u32, of: u32) -> str {
+    match step {
+        "workspace" => "Preparing the workspace",
+        "code" => if of > 1 && !name.is_empty() { "Getting the code: $name, $at of $of" } else { "Getting the code" },
+        "agent" => "Starting the agent",
+        _ => "Starting",
+    }
+}
+
 /// `turn.queued`.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnQueued {
@@ -301,6 +326,7 @@ pub enum Event {
     Running(TurnOnly)
     Text(TurnText)
     Stopping(TurnOnly)
+    Step(TurnStep)
     Settled(TurnSettled)
     Item(TurnItem)
     TurnUsageOf(TurnUsage)
@@ -345,6 +371,7 @@ pub enum EventKind {
     Running
     Text
     Stopping
+    Step
     Settled
     Item
     TurnUsageOf
@@ -375,7 +402,7 @@ pub enum EventKind {
 }
 
 pub fn EventKind.all() -> Vec<EventKind> {
-    [.Queued, .Running, .Text, .Stopping, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved, .NetRefused, .EnvMoved, .RepoChanged, .Renamed]
+    [.Queued, .Running, .Text, .Stopping, .Step, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved, .NetRefused, .EnvMoved, .RepoChanged, .Renamed]
 }
 
 /// The kind as the record names it.
@@ -385,6 +412,7 @@ pub fn EventKind.name(k: EventKind) -> str {
         .Running => "turn.running",
         .Text => "turn.text",
         .Stopping => "turn.stopping",
+        .Step => "turn.step",
         .Settled => "turn.settled",
         .Item => "turn.item",
         .TurnUsageOf => "turn.usage",
@@ -422,6 +450,7 @@ pub fn EventKind.schema(k: EventKind) -> std.json.Value {
         .Running => std.JsonSchema.json_schema<TurnOnly>(),
         .Text => std.JsonSchema.json_schema<TurnText>(),
         .Stopping => std.JsonSchema.json_schema<TurnOnly>(),
+        .Step => std.JsonSchema.json_schema<TurnStep>(),
         .Settled => std.JsonSchema.json_schema<TurnSettled>(),
         .Item => std.JsonSchema.json_schema<TurnItem>(),
         .TurnUsageOf => std.JsonSchema.json_schema<TurnUsage>(),
@@ -459,6 +488,7 @@ pub fn EventKind.type_name(k: EventKind) -> str {
         .Running => "TurnOnly",
         .Text => "TurnText",
         .Stopping => "TurnOnly",
+        .Step => "TurnStep",
         .Settled => "TurnSettled",
         .Item => "TurnItem",
         .TurnUsageOf => "TurnUsage",
@@ -497,6 +527,7 @@ pub fn EventKind.read(k: EventKind, data: str) -> EventRead {
         .Running => match try std.json.decode<TurnOnly>(data) { .Ok(v) => .Known(.Running(v)), .Err(e) => broken(kind, e) },
         .Text => match try std.json.decode<TurnText>(data) { .Ok(v) => .Known(.Text(v)), .Err(e) => broken(kind, e) },
         .Stopping => match try std.json.decode<TurnOnly>(data) { .Ok(v) => .Known(.Stopping(v)), .Err(e) => broken(kind, e) },
+        .Step => match try std.json.decode<TurnStep>(data) { .Ok(v) => .Known(.Step(v)), .Err(e) => broken(kind, e) },
         .Settled => match try std.json.decode<TurnSettled>(data) { .Ok(v) => .Known(.Settled(v)), .Err(e) => broken(kind, e) },
         .Item => match try std.json.decode<TurnItem>(data) { .Ok(v) => .Known(.Item(v)), .Err(e) => broken(kind, e) },
         .TurnUsageOf => match try std.json.decode<TurnUsage>(data) { .Ok(v) => .Known(.TurnUsageOf(v)), .Err(e) => broken(kind, e) },
@@ -564,6 +595,7 @@ pub fn Event.turn_id(e: Event) -> str {
         .Running(v) => v.turn_id.clone(),
         .Text(v) => v.turn_id.clone(),
         .Stopping(v) => v.turn_id.clone(),
+        .Step(v) => v.turn_id.clone(),
         .Settled(v) => v.turn_id.clone(),
         .Item(v) => v.turn_id.clone(),
         .TurnUsageOf(v) => v.turn_id.clone(),

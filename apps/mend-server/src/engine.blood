@@ -605,6 +605,11 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
             if !e.links[i].hello { fail Broke { why: "its network policy before its hello" } }
             on_network_at(mut e, i, session, serial, why, running)?
         },
+        .Step { session, turn, step, name, at, of } => {
+            if !e.links[i].hello { fail Broke { why: "a start's step before its hello" } }
+            // For showing only: said while the turn is open, on the node that runs it.
+            if store.note_step(session, e.links[i].node, turn, step, name, at, of)? { Hub.changed(session) }
+        },
         .Refused { session, hosts, dropped } => {
             if !e.links[i].hello { fail Broke { why: "a refusal before its hello" } }
             on_refused(mut e, i, session, hosts, dropped)?

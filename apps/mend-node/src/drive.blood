@@ -1099,6 +1099,9 @@ priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, in
                 if !wait_login(mut s, inbox, up)? { return false }
                 continue
             }
+            // The start's last step (`say_step`), for showing only: a closed link hears no more.
+            let first = open_turn_of(s)
+            if !first.is_empty() { let _ = up.send(.Step { session: s.st.session.clone(), turn: first, step: "agent" }) }
             let lost = try {
                 start_run(mut s, mut c)?
                 ""
@@ -1107,7 +1110,7 @@ priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, in
                 _ => ?,
             }
             if !lost.is_empty() {
-                lose_run(mut s, mut c, up, lost, false)?
+                lose_run(mut s, mut c, up, "${api.step_words("agent", "", 0, 0)} failed: $lost", false)?
                 continue
             }
         }

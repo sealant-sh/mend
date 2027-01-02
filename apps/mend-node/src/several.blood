@@ -51,7 +51,7 @@ pub fn several_failed_words(name: str, url: str, why: str) -> str {
 /// clone, spend none of it. The first that fails ends the start, by its name:
 /// none after it is brought in, and nothing half made of it stays (`bring_code`), while what the
 /// ones before it kept on this machine stays kept for the next start.
-pub fn bring_all(mut c: guesthost.Conn<runtime.Channel>, w: Want, scratch_root: str, keep: KeepAt) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+pub fn bring_all(mut c: guesthost.Conn<runtime.Channel>, w: Want, scratch_root: str, keep: KeepAt, up: std.sync.Channel<Up>) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     let bad = several_names_problem(w.repos)
     if !bad.is_empty() { fail broke(bad) }
     // What a start cut short left: the top directory and every repository in it.
@@ -63,6 +63,9 @@ pub fn bring_all(mut c: guesthost.Conn<runtime.Channel>, w: Want, scratch_root: 
     let i: u64 = 0
     for r in w.repos {
         if i > 0 { end_between_for_test(w, i) }
+        let at = (i + 1).to_u32()
+        let of = w.repos.len().to_u32()
+        say_step(up, w, "code", r.name, at, of)
         let k = keep.clone()
         k.at = "$REPO/${r.name}"
         let t0 = now_ms()
@@ -74,7 +77,7 @@ pub fn bring_all(mut c: guesthost.Conn<runtime.Channel>, w: Want, scratch_root: 
             },
             .Err(b) => {
                 std.Log.log(.Warn, "node.start", "repository ${i + 1} of ${w.repos.len()}, ${r.name}, did not come in, and the start ends there: ${b.why}", [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.STATE, "start.repository"), .Str(telemetry.OUTCOME, "failed"), .Str(telemetry.ERROR_KIND, "start.repository"), .Str(telemetry.ERROR_PLACE, "node.several.bring_all")])
-                fail broke_with(several_failed_words(r.name, r.url, b.why), b.wait_ms)
+                fail at_step(broke_with(several_failed_words(r.name, r.url, b.why), b.wait_ms), api.step_words("code", r.name, at, of))
             },
         }
         i += 1

@@ -71,6 +71,24 @@ describe("a conversation folded from its record", () => {
     expect(fold(waiting, ev("turn.running", { turn_id: "t1" })).waiting).toBeNull();
   });
 
+  it("keeps the step a turn's start is in, in the server's words, until the agent says anything", () => {
+    seq = 0;
+    const starting = all([
+      ev("turn.queued", { turn_id: "t1", ordinal: 1, prompt: "p" }),
+      ev("turn.running", { turn_id: "t1" }),
+      ev("turn.step", { turn_id: "t1", step: "workspace", words: "Preparing the workspace" }),
+      ev("turn.step", { turn_id: "t1", step: "code", words: "Getting the code: web, 2 of 3", name: "web", at: 2, of: 3 }),
+    ]);
+    expect(starting.turns.get("t1")?.step).toBe("Getting the code: web, 2 of 3");
+    // A step of a kind this console does not know is shown in its words all the same.
+    const newer = fold(starting, ev("turn.step", { turn_id: "t1", step: "warming", words: "Warming the caches" }));
+    expect(newer.turns.get("t1")?.step).toBe("Warming the caches");
+    // Once the agent said something, a late step shows nothing new.
+    const said = fold(fold(newer, ev("turn.text", { turn_id: "t1", text: "Hello" })), ev("turn.step", { turn_id: "t1", step: "agent", words: "Starting the agent" }));
+    expect(said.turns.get("t1")?.step).toBe("Warming the caches");
+    expect(said.turns.get("t1")?.parts.length).toBe(1);
+  });
+
   it("puts what happened to the session between turns, in order, with a warning where it needs one", () => {
     seq = 0;
     const c = all([

@@ -240,6 +240,21 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
     })?
 }
 
+/// A step of the start turn `turn_id` waits for, as node `node` says it (`ToServer.Step`), for
+/// showing only: a `turn.step` event in a person's words while the turn is open and the session on
+/// that node, nothing otherwise. Decides nothing. Returns whether it was said.
+pub fn note_step(session_id: str, node: str, turn_id: str, step: str, name: str, at: u32, of: u32) -> bool needs { sql.Db } fails { sql.Error } {
+    let words = api.step_words(step, name, at, of)
+    let n = without_nul(name)
+    let (a, o) = (at.to_i64(), of.to_i64())
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND node_id = $node FOR UPDATE")? else { return false }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM turns WHERE id = $turn_id::uuid AND session_id = $session_id::uuid AND phase <> 'settled'")? else { return false }
+        let _ = append_event(tx, session_id, turn_id, "turn.step", sql"jsonb_build_object('turn_id', $turn_id::text, 'step', $step::text, 'words', $words::text, 'name', $n::text, 'at', $a::bigint, 'of', $o::bigint)")?
+        true
+    })?
+}
+
 /// What a turn waits with when no machine is connected at all.
 pub const NO_MACHINE_WORDS: str = "no machine is connected; the prompt waits until one is"
 
