@@ -209,18 +209,23 @@ priv fn person_name() -> str needs { std.sys.Env } {
     if u.is_empty() || u.len() > 60 { "me" } else { u }
 }
 
-/// Runs `mend-server` once for `args`, and fails with what it said.
-priv fn server_tool(program: str, args: Vec<str>, what: str) needs { std.sys.Process } fails { Stuck } {
+/// Runs `mend-server` once for `args`, returns its combined stdout/stderr, and fails with what it said.
+priv fn server_tool_out(program: str, args: Vec<str>, what: str) -> str needs { std.sys.Process } fails { Stuck } {
     let c = std.sys.command(program)
     c.args = args.clone()
     let o = std.sys.Process.run_status(c) catch { _ => fail stuck("cannot run $program.") }
-    if succeeded(o) { return }
+    if succeeded(o) { return "${o.stdout}\n${o.stderr}" }
     let lines: Vec<str> = []
     for l in o.stderr.trim().lines() {
         let t = l.trim()
         lines.push(if t.starts_with("mend-server: ") { t[13..].clone() } else { t.clone() })
     }
     fail stuck("could not $what: ${clean_text(std.text.join(lines, " "))}")
+}
+
+/// Runs `mend-server` once for `args`, and fails with what it said.
+priv fn server_tool(program: str, args: Vec<str>, what: str) needs { std.sys.Process } fails { Stuck } {
+    let _ = server_tool_out(program, args, what)?
 }
 
 /// The last `n` lines of a log, for a message.
@@ -235,7 +240,7 @@ pub fn log_tail(path: str, n: u64) -> str needs { std.sys.Fs } {
 
 /// Makes or starts the install's Postgres, and waits until it answers. Returns its port and
 /// whether this call started it.
-priv fn ensure_postgres(root: str, mut inst: Install) -> (u64, bool) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Stuck } {
+pub fn ensure_postgres(root: str, mut inst: Install) -> (u64, bool) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Stuck } {
     let name = container_name(inst.id)
     let c = find_container(name)?
     check_ours(c, "container", name, inst.id)?
@@ -666,8 +671,9 @@ priv fn pause_for_test(file: str) needs { std.sys.Fs, std.sys.Clock } {
 priv const KEEPER_GONE: str = "the keeper ended as the start finished"
 
 /// Prepares Postgres, secrets, the database schema, and the initial person/node for `start`.
-/// Returns whether the workspace image was already present and whether this call started Postgres.
-priv fn prepare_postgres_and_db(root: str, mut inst: Install, progs: Programs) -> (bool, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Stuck } {
+/// Returns whether the workspace image was already present, whether this call started Postgres,
+/// and whether `secrets/access-key` is recorded in the database.
+priv fn prepare_postgres_and_db(root: str, mut inst: Install, progs: Programs) -> (bool, bool, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Stuck } {
     // What must be here before anything starts.
     let _ = docker_version()?
     if !image_present(POSTGRES_IMAGE) {
@@ -692,7 +698,9 @@ priv fn prepare_postgres_and_db(root: str, mut inst: Install, progs: Programs) -
     }
     let pw = ensure_secret(pw_path, random_hex(24)?)?
     let _ = ensure_secret(secret_path(root, "node-token"), "mendnode_${random_hex(32)?}")?
-    let _ = ensure_secret(secret_path(root, "access-key"), "${api.KEY_PREFIX}${random_hex(32)?}")?
+    let key_path = secret_path(root, "access-key")
+    let had_key_file = std.sys.Fs.exists(key_path) ?? false
+    let _ = ensure_secret(key_path, "${api.KEY_PREFIX}${random_hex(32)?}")?
     let (pg_port, pg_started) = ensure_postgres(root, mut inst)?
     // Saved before anything is stored in it.
     if pg_port != inst.postgres_port || !inst.postgres_made {
@@ -704,12 +712,19 @@ priv fn prepare_postgres_and_db(root: str, mut inst: Install, progs: Programs) -
     let db_url = "postgres://mend:$pw@127.0.0.1:$pg_port/mend"
     if (read_private(url_path)? ?? "").trim() != db_url { write_private_text(url_path, "$db_url\n")? }
     // Migrations run here, so a database a newer Mend made is refused before anything runs.
+    // `--if-empty` keeps a freshly restored database from gaining a second unrelated person.
+    let has_local_key = true
     let prepared = try {
-        server_tool(progs.server, ["create-person", "--name", person_name(), "--key-file", secret_path(root, "access-key"), "--database-url-file", url_path.clone()], "prepare the database")?
+        let cp_out = server_tool_out(progs.server, ["create-person", "--name", person_name(), "--key-file", key_path.clone(), "--if-empty", "--database-url-file", url_path.clone()], "prepare the database")?
+        if cp_out.contains("already has people") {
+            has_local_key = false
+            // Do not leave a freshly generated unrecorded access key on disk after a restore.
+            if !had_key_file { let _ = try std.sys.Fs.remove(key_path) } // discard: best-effort cleanup of unrecorded key
+        }
         server_tool(progs.server, ["create-node", "--name", host_name(), "--token-file", secret_path(root, "node-token"), "--database-url-file", url_path.clone()], "record this machine's node")?
     }
     if prepared is .Err(s) { fail stuck("${s.message}${undo(root, inst.id, false, pg_started)}") }
-    (image_here, pg_started)
+    (image_here, pg_started, has_local_key)
 }
 
 /// `mend server start --foreground`: internal entry point run as `ExecStart` of the user's systemd
@@ -727,7 +742,7 @@ pub fn server_start_foreground(o: StartOptions) -> u8 needs { std.sys.Env, std.s
             let inst = merged(base, o)
             let port = o.port
             if port != 0 { inst.server_port = port }
-            let (_, pg_started) = prepare_postgres_and_db(root, mut inst, progs.clone())?
+            let (_, pg_started, _) = prepare_postgres_and_db(root, mut inst, progs.clone())?
             // Stop any detached keeper left running from a manual start before taking keeper.lock.
             if running_keeper(root) is .Some(_) {
                 let _ = stop_parts(root)?
@@ -796,8 +811,8 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
             fail stuck("Mend is running with other settings (port ${old.server_port}, ${runtime_words(old.runtime)}, image ${old.image}). Run mend server stop first, then mend server start with the new ones.")
         }
     }
-    let (image_here, pg_started) = prepare_postgres_and_db(root, mut inst, progs.clone())?
-    let key = (read_private(secret_path(root, "access-key"))? ?? "").trim()
+    let (image_here, pg_started, has_local_key) = prepare_postgres_and_db(root, mut inst, progs.clone())?
+    let key = if has_local_key { (read_private(secret_path(root, "access-key"))? ?? "").trim() } else { "" }
     // Another program can take a free port between the look and the server's bind; then the
     // server is started again on the next free one.
     let tries: u64 = 0
@@ -855,8 +870,12 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
         fail stuck("${s.message}${undo(root, inst.id, started_keeper, pg_started)}")
     }
     let url = "http://127.0.0.1:${inst.server_port}"
-    let login = login_here(root, inst.server_port, key)?
-    note("Mend is running at $url, and its node runs workspaces in ${runtime_words(inst.runtime)}. This machine's $login")
+    if has_local_key {
+        let login = login_here(root, inst.server_port, key)?
+        note("Mend is running at $url, and its node runs workspaces in ${runtime_words(inst.runtime)}. This machine's $login")
+    } else {
+        note("Mend is running at $url, and its node runs workspaces in ${runtime_words(inst.runtime)}. Sign in with an existing account: mend login $url")
+    }
     if !image_here {
         note("The workspace image ${image_of(inst)} is being prepared (about a minute); a session started before then waits for it. mend server status says when it is ready.")
         if o.wait { wait_for_image(root, image_of(inst))? }

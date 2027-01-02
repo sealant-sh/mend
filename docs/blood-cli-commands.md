@@ -120,8 +120,10 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `rename` | | | S | | cli rows S |
 | `saves` | `--json` | | S | object | cli rows S |
 | `send` | `--json` `--model` `--effort` | | N | lines | cli rows N |
+| `server backup` | `--database-url-file` `--store-key-file` | | N | | mend server backup and restore recover all sealed logins, secrets and object store saves after DB and key wipe |
 | `server logs` | `-f` | | D | | mend server from nothing |
 | `server password` | `--login` `--password-file` | | D | | mend server from nothing |
+| `server restore` | `--database-url-file` `--force` `--store-key-file` | | N | | mend server backup and restore recover all sealed logins, secrets and object store saves after DB and key wipe |
 | `server start` | `--boot` `--image` `--port` `--runtime` | `--replay-agents`: the docker suite runs the stand-in agents from the image, which `--replay-agents` replaces; `--unit`: the systemd suite installs the default unit | D | | mend server from nothing |
 | `server status` | | `--unit`: the systemd suite checks the default unit | D | | mend server from nothing |
 | `server stop` | | `--unit`: the systemd suite stops the default unit | D | | mend server from nothing |

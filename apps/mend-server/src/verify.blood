@@ -1,0 +1,142 @@
+namespace mend.server
+
+// `mend-server verify-key`: read-only check that the master key in `--store-key-file` opens every
+// sealed row across all encrypted tables (`project_keys`, `agent_logins`, `git_logins`,
+// `project_env`) and that the database schema is not newer than this binary. Never auto-creates
+// a key, never mutates the database, and never prints any secret.
+
+@derive(std.Json, Eq, Show)
+pub struct VerifyKeyReport {
+    pub schema_version: i64 = 0
+    pub known_version: i64 = 0
+    pub project_keys: u64 = 0
+    pub agent_logins: u64 = 0
+    pub git_logins: u64 = 0
+    pub env_secrets: u64 = 0
+}
+
+/// Reads an existing master key from `path` (64 hex digits, mode 0600). Never creates one.
+priv fn read_existing_master_key(path: str) -> std.Result<Vec<u8>, str> needs { std.sys.Fs } {
+    if path.is_empty() { return .Err("verify-key needs --store-key-file") }
+    if !(std.sys.Fs.exists(path) ?? false) { return .Err("master key file does not exist: $path") }
+    let private = private_file_problem(path, "the master key")
+    if !private.is_empty() { return .Err(private) }
+    let text = (try std.sys.Fs.read_text(path)).ok() ?? return .Err("cannot read the master key in $path")
+    let out = store.unhex(text.trim())
+    if out.len() != 32 { return .Err("invalid master key in $path: expected 64 hex digits") }
+    .Ok(out)
+}
+
+/// Opens a read-only pool on `url` without running migrations.
+priv fn open_readonly(url: str) -> sql.pg.Pool fails { store.ControlError } {
+    let config = store.pg_config(url)?
+    let pc = sql.pg.PoolConfig.from_pg(config)
+    pc.max_size = 2
+    sql.pg.Pool.open(pc) catch { e => fail store.ControlError.Db { why: "cannot open the database pool: ${store.db_problem(e)}" } }
+}
+
+/// Verifies schema version and every sealed row across all four encrypted tables.
+priv fn check_all_sealed(master: [u8], lk: LoginKey, know: i64, key_file: str) -> std.Result<VerifyKeyReport, str> needs { sql.Db, ossl.Sys } fails { sql.Error } {
+    let have = store.newest_applied()?
+    if have > know {
+        return .Err("the database was made by a newer mend-server: it has migration $have and this one ($VERSION) knows up to $know")
+    }
+    let pks = store.all_project_keys_sealed()?
+    let bad_pk: u64 = 0
+    for r in pks {
+        if (try capture.vault.open_private(master, r.project_id, r.sealed.view_of())).is_err() {
+            bad_pk += 1
+        }
+    }
+    if bad_pk > 0 {
+        return .Err("$bad_pk of ${pks.len()} project key(s) failed to open under $key_file")
+    }
+    let als = store.all_agent_logins_sealed()?
+    let bad_al: u64 = 0
+    for r in als {
+        let row = store.LoginRow {
+            id: r.id.clone(), owner_id: r.owner_id.clone(), agent: r.agent.clone(), kind: r.kind.clone(),
+            sealed: r.sealed.clone(), version: 0, hint: "", endpoint_host: "", state: "", why: "",
+            expires_at: "", refreshed_at: "", refresh_error: "", refresh_failures: 0, next_refresh_at: "", updated_at: "",
+        }
+        if (try open_login(lk, row)).is_err() { bad_al += 1 }
+    }
+    if bad_al > 0 {
+        return .Err("$bad_al of ${als.len()} agent login(s) failed to open under $key_file")
+    }
+    let gls = store.all_git_logins_sealed()?
+    let bad_gl: u64 = 0
+    for r in gls {
+        let row = store.GitLoginRow {
+            id: r.id.clone(), owner_id: r.owner_id.clone(), forge: r.forge.clone(), host: r.host.clone(),
+            api_url: "", sealed: r.sealed.clone(), version: 0, account: "", hint: "", scopes: "",
+            expires_at: "", state: "", why: "", checked_at: "", created_at: "",
+        }
+        if (try open_git_login(lk, row)).is_err() { bad_gl += 1 }
+    }
+    if bad_gl > 0 {
+        return .Err("$bad_gl of ${gls.len()} Git login(s) failed to open under $key_file")
+    }
+    let envs = store.all_env_secrets_sealed()?
+    let bad_env: u64 = 0
+    for r in envs {
+        if (try open_env(lk, r.project_id, r.name, r.sealed.view_of())).is_err() { bad_env += 1 }
+    }
+    if bad_env > 0 {
+        return .Err("$bad_env of ${envs.len()} project secret(s) failed to open under $key_file")
+    }
+    .Ok(VerifyKeyReport {
+        schema_version: have,
+        known_version: know,
+        project_keys: pks.len(),
+        agent_logins: als.len(),
+        git_logins: gls.len(),
+        env_secrets: envs.len(),
+    })
+}
+
+/// `mend-server verify-key [--known-schema] [--store-key-file FILE] [--database-url-file FILE]`.
+pub fn verify_key_command(url: str, key_file: str, known_schema: bool) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, ossl.Sys } {
+    let know = store.newest_known()
+    if known_schema {
+        let rep = VerifyKeyReport { known_version: know }
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${std.json.encode(rep)}\n").view_of()) // discard: caller reads stdout or checks exit code
+        return 0
+    }
+    if url.is_empty() {
+        say("no database URL: pass --database-url-file or set $DATABASE_ENV")
+        return 2
+    }
+    let master = match read_existing_master_key(key_file) {
+        .Ok(m) => m,
+        .Err(why) => {
+            say(why)
+            return 1
+        },
+    }
+    let .Some(lk) = login_key(master.view_of()) else {
+        say("cannot derive keys from the master key")
+        return 1
+    }
+    let pool = open_readonly(url) catch { e => {
+        say(control_problem(e))
+        return 1
+    } }
+    let checked: std.Result<VerifyKeyReport, str> = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+        match try check_all_sealed(master.view_of(), lk, know, key_file) {
+            .Ok(inner) => inner,
+            .Err(e) => .Err("cannot verify the database: ${store.db_problem(e)}"),
+        }
+    }
+    provide { tls.Disabled } { pool.close() }
+    match checked {
+        .Ok(rep) => {
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${std.json.encode(rep)}\n").view_of()) // discard: caller reads stdout or checks exit code
+            0
+        },
+        .Err(why) => {
+            say(why)
+            1
+        },
+    }
+}

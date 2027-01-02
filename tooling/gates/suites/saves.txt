@@ -6,6 +6,7 @@ mend.server.a session's work leaves its workspace, a stop says saved, and what t
 mend.server.a stop whose node or server goes away before its answer still ends saved, and the next turn lets the workspace go on
 mend.server.a store that refuses, fills, fails half way, loses what it kept, keeps what is not its key's or is slow, and URLs that expire: the work still ships and restores
 mend.server.an upload begun and never ended leaves nothing in the store, and a URL puts only its own object
+mend.server.mend server backup and restore recover all sealed logins, secrets and object store saves after DB and key wipe
 mend.server.the server away while the work goes on: the guest keeps saving, its queue stays small, and everything ships when it is back
 mend.server.the server, the node, the guest and the database killed at random moments while saves ship: what is registered restores, and nothing written is lost
 mend.server.two workspaces on one worktree: only the one with the lease registers, and the other's work stays on its disk

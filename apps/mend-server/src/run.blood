@@ -80,8 +80,9 @@ priv fn read_secret(path: str, ok: str -> bool) -> Option<str> needs { std.sys.F
 
 /// `create-person`: makes a person and prints their first access key, the only time it is shown.
 /// With `key_file`, the key is that file's and nothing is printed; a key already recorded is
-/// left as it is, so the command can be run again after it was stopped at any point.
-pub fn create_person_command(url: str, name: str, key_file: str) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs } {
+/// left as it is, so the command can be run again after it was stopped at any point. With
+/// `if_empty`, does nothing when the database already holds any person (such as after a restore).
+pub fn create_person_command(url: str, name: str, key_file: str, if_empty: bool = false) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs } {
     if url.is_empty() {
         say("no database URL: pass --database-url or set $DATABASE_ENV")
         return 2
@@ -102,25 +103,34 @@ pub fn create_person_command(url: str, name: str, key_file: str) -> u8 needs { s
                 fail store.ControlError.Db { why: "no randomness for the key" }
             } },
         }
-        let person = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+        let outcome = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
             try {
                 let have: Option<str> = if given is .Some(_) { store.person_for_key(key_hash(key))? } else { .None }
-                let row: Option<store.PersonRow> = if have is .Some(_) { .None } else { .Some(store.create_person(name.trim(), key_hash(key), "first key")?) }
-                row
+                if have is .Some(_) {
+                    ("recorded", Option<store.PersonRow>.None)
+                } else if if_empty && store.people_count()? > 0 {
+                    ("existing_people", Option<store.PersonRow>.None)
+                } else {
+                    ("created", Option<store.PersonRow>.Some(store.create_person(name.trim(), key_hash(key), "first key")?))
+                }
             }
         }
         provide { tls.Disabled } { pool.close() }
-        match move person {
-            .Ok(p) => (p, key),
+        match move outcome {
+            .Ok((kind, p)) => (kind, p, key),
             .Err(e) => fail store.ControlError.Db { why: "cannot create the person: ${std.text.show(e)}" },
         }
     }
     match made {
-        .Ok((.None, _)) => {
+        .Ok(("recorded", .None, _)) => {
             say("the key in $key_file is already recorded")
             0
         },
-        .Ok((.Some(person), key)) => {
+        .Ok(("existing_people", .None, _)) => {
+            say("the database already has people; skipping creating a person")
+            0
+        },
+        .Ok((_, .Some(person), key)) => {
             if given is .Some(_) {
                 say("made ${person.name} (${person.id}) with the key in $key_file")
             } else {
@@ -129,6 +139,7 @@ pub fn create_person_command(url: str, name: str, key_file: str) -> u8 needs { s
             }
             0
         },
+        .Ok(_) => 0,
         .Err(e) => {
             say(control_problem(e))
             1

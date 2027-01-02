@@ -117,6 +117,8 @@ pub enum Cmd {
     ServerStop { unit: str = "" }
     ServerStatus { unit: str = "" }
     ServerUninstall { unit: str = "" }
+    ServerBackup { out: str, database_url_file: str = "", store_key_file: str = "" }
+    ServerRestore { file: str, force: bool = false, database_url_file: str = "", store_key_file: str = "" }
     /// `part` is `server`, `node` or `postgres`.
     ServerLogs { part: str, follow: bool, json: bool = false }
     /// The keeper of the install in `state`, which `mend server start` runs in the background.
@@ -187,7 +189,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--foreground" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" || flag == "--brokered" || flag == "--keep" || flag == "--direct" || flag == "--attach" || (flag == "--move" && topic == "env set") {
+        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--foreground" || flag == "--force" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" || flag == "--brokered" || flag == "--keep" || flag == "--direct" || flag == "--attach" || (flag == "--move" && topic == "env set") {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -265,6 +267,18 @@ priv fn parse_server_cmd(args: Vec<str>) -> Cmd fails { Usage } {
             let unit = w.values.lookup("--unit") ?? ""
             if !unit.is_empty() && !server_unit_name_ok(unit) { fail usage("--unit takes a-z, 0-9 and -, starting with a letter or digit, not $unit.", topic) }
             if sub == "stop" { .ServerStop { unit } } else if sub == "status" { .ServerStatus { unit } } else { .ServerUninstall { unit } }
+        },
+        "backup" => {
+            let w = words(args, 2, topic, ["--database-url-file", "--store-key-file"])?
+            if w.help { return .Help { topic } }
+            let out = one(w, topic, "an output archive path")?
+            .ServerBackup { out, database_url_file: w.values.lookup("--database-url-file") ?? "", store_key_file: w.values.lookup("--store-key-file") ?? "" }
+        },
+        "restore" => {
+            let w = words(args, 2, topic, ["--force", "--database-url-file", "--store-key-file"])?
+            if w.help { return .Help { topic } }
+            let file = one(w, topic, "a backup archive path")?
+            .ServerRestore { file, force: w.switches.contains("--force"), database_url_file: w.values.lookup("--database-url-file") ?? "", store_key_file: w.values.lookup("--store-key-file") ?? "" }
         },
         "logs" => {
             let w = words(args, 2, topic, ["--follow", "-f", "--json"])?
@@ -748,7 +762,7 @@ pub const MAIN_HELP: str = """
       mend checkpoints <session> [--json]
       mend land <session> [--as <name>] [--json] [--no-wait] [--pr [--base <branch>]]
       mend pr <session> [--base <branch>] [--title <title>] [--body <text>] [--list | --show | --merge]
-      mend server start [--boot] | stop | status | logs | password | uninstall
+      mend server start [--boot] | stop | status | logs | password | backup | restore | uninstall
       mend node pair <server url> | install | uninstall | rotate-token
       mend nodes [approve <code> | rename | drain | undrain | limit | remove | forget]
       mend session machines <session> [--json]
@@ -1251,7 +1265,7 @@ pub fn help_for(topic: str) -> Option<str> {
             is let finish first: land once it ends.
 
             """,
-        "server" | "server start" | "server stop" | "server status" | "server logs" | "server password" | "server uninstall" => return .Some(SERVER_HELP),
+        "server" | "server start" | "server stop" | "server status" | "server logs" | "server password" | "server uninstall" | "server backup" | "server restore" => return .Some(SERVER_HELP),
         _ => return .None,
     }
     .Some("$body${json_note(topic, body)}$EXIT_TEXT")
@@ -1272,6 +1286,8 @@ pub const SERVER_HELP: str = """
       mend server status [--unit NAME]
       mend server stop [--unit NAME]
       mend server uninstall [--unit NAME]
+      mend server backup <archive> [--database-url-file FILE] [--store-key-file FILE]
+      mend server restore <archive> [--force] [--database-url-file FILE] [--store-key-file FILE]
       mend server logs [server|node|postgres] [-f]
       mend server password [--login NAME] [--password-file FILE]
 
@@ -1300,6 +1316,13 @@ pub const SERVER_HELP: str = """
             picks them up.
     uninstall  stops and disables the user systemd service and removes its unit file. Data,
             secrets, the database volume and running workspaces are kept.
+    backup  writes a 0600 .tar.gz archive of the PostgreSQL database, the master key and a
+            verified manifest. Keep it apart from the object store (saves/ or S3). Pass
+            --database-url-file and --store-key-file together for a standalone mend-server.
+    restore verifies and restores a backup archive into PostgreSQL and the master key file,
+            refusing a non-empty database or differing key without --force and refusing a
+            backup newer than this mend-server. Pass --database-url-file and --store-key-file
+            together for a standalone mend-server.
     logs    prints a part's log, the server's when none is named; -f follows it.
     password  sets the password of this machine's Mend person, and with --login what they sign in
             as: what a key may not do asks for them (mend keys add, mend invite, approving a

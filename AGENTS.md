@@ -15,7 +15,8 @@ rules describe `main` and do not apply here.
 ## Layout
 
 - `apps/mend`: the CLI. Its commands use the public API only, except `mend server`, which runs
-  Postgres, the server and a node on this machine (`--boot`: as a user's systemd service), and
+  Postgres, the server and a node on this machine (`--boot`: as a user's systemd service, with
+  `uninstall`, `backup`, and `restore`; `docs/blood-operations.md`), and
   `mend node pair|install`, which hand over to mend-node. `mend nodes` lists and manages machines.
   `mend checkpoints`, `mend diff [--turn N]` and `mend land [--as NAME]` read the server's
   checkpoints and land them.
