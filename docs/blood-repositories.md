@@ -487,3 +487,39 @@ the machine, 2b, or two at a time, is worth building then.
   and `mend pr` opening PRs for all pushed repos, agent `land` with secret refusal and `beside`,
   and agent `pull_request` requiring `repository`), plus `several_saves_e2e_tests` turn-5 landing
   all refused vs `--repository api` pushed.
+
+## 5c. As built: exporting a stale workspace of several
+
+- **One export, a part for each repository** (migration 39: `stale_export_parts`, `'partial'` in
+  `stale_workspaces.export_state`; `nodeproto.VERSION` 35: `ExportWord.parts` and optional
+  `repository` query parameter on `PUT /node/export/{session}/{ask}`). `POST /sessions/{id}/export`
+  no longer returns `409 several`: it checks `push_decision` for every repository reached by URL
+  before asking the node, seeds one `pending` row per session repository in `stale_export_parts`,
+  and exports each repository to the same branch name `mend/export/<sid8>-<ask>`.
+- **One open of the stale workspace.** The node opens the stale workspace once, delivers the
+  removal ledger ask once, thaws once, and runs `EXPORT_SCRIPT` inside `/workspace/repo/<name>`
+  for each repository in `s.st.repos`. A directory missing, removed, or not a real git repository
+  is marked `gone` rather than failing the export, and a failure in one repository never blocks
+  exporting the others. Local repositories fetch their bundle on the node; URL repositories upload
+  each bundle in parts to `PUT /node/export/{session}/{ask}?offset=O&repository=<name>`
+  (`<exports>/<session>-<ask>-<name>.bundle`) and report `"uploaded"`.
+- **Per-part server push and crash safety.** The server pusher validates each uploaded bundle's
+  size and SHA-256, checks `push_decision` and `push_login`, takes the bundle into that
+  repository's server bare repo (`repo_of_checkpoint` / `repo_name`), checks `branch_at` first so
+  crash recovery pushes nothing twice, pushes to `mend/export/<sid8>-<ask>`, deletes its bundle
+  and ref, and commits the part's outcome (`exported`, `refused`, `failed`) before moving to the
+  next repository. Once no `uploaded` parts remain, `stale_workspaces.export_state` finalizes as
+  `exported`, `partial` (leading with what exported), `refused`, or `failed`. `sweep_exports`
+  keeps live per-repository bundle files and sweeps ended ones.
+- **API, CLI and discard safety.** `StaleWorkspace.export_parts` and `ExportChanged.parts` carry
+  each repository's state, commit and reason. `mend export` and `mend saves` list each repository's
+  outcome and handle `partial`. `discard_words_several` names each exported repository and commit
+  (and any `gone` ones) while noting files in no repository are not in any branch, and on `partial`
+  explicitly warns which repositories were not exported before discarding; `discard_code` covers
+  every part's state.
+- **Tests.** Plain: `lostwords_tests` (`discard_words_several` for `exported` and `partial`).
+  Store, db: `placement_tests` (migration 39, `stale_export_parts`, `export_part_sending`,
+  `partial`, `exports_live_files`, `discard_preview` wording and code). CI, `gitexport`:
+  `several_export_e2e_tests` (two nodes, stand-in GitHub forge, committed and uncommitted work
+  across `app` and `web`, removed `pub` marked `gone`, `mend export`, discard preview, login
+  removal refusal, and zero token leaks).

@@ -322,3 +322,73 @@ test "a session goes back to the node that still holds its worktree when the nod
         checked?
     }
 }
+
+@tag("db")
+test "an export of a stale workspace of several tracks per-repository parts, partial state, live bundle files, and discard preview words" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("several export store") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let _ = sql"UPDATE repositories SET name = 'api', url = 'https://github.com/acme/api.git' WHERE project_id = $pid::uuid AND position = 1".exec()?
+                let _ = sql"INSERT INTO repositories (project_id, url, position, name) VALUES ($pid::uuid, 'https://github.com/acme/web.git', 2, 'web')".exec()?
+                let _ = sql"INSERT INTO session_repositories (session_id, position, repository_id) SELECT $sid::uuid, r.position, r.id FROM repositories r WHERE r.project_id = $pid::uuid".exec()?
+                let ws = workspace_name(sid)
+                let _ = open_ask(sid, "n1", "turn", "first")?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                assert take_placed(sid, "n1", "n1/$ws")? is .Lease(_)
+                assert move_session(sid, "n1", "n2", "moved")? == .Some([])
+                assert take_placed(sid, "n2", "n2/$ws")? is .Lease(_)
+                let _ = sql"INSERT INTO node_logs (session_id, node_id, pos) VALUES ($sid::uuid, 'n1', 1) ON CONFLICT DO NOTHING".exec()?
+                assert report_stale(sid, "n1", ws, 1, 2)?
+                let g = grant_as(ada, .Export, sid)? ?? fail sql.Error.NotFound
+                let gd = grant_as(ada, .Discard, sid)? ?? fail sql.Error.NotFound
+                let before = discard_preview(gd, sid, ws, "n1")? ?? fail sql.Error.NotFound
+                // Asking seeds one pending row per repository in stale_export_parts.
+                let .Asked { ask, branch } = export_asked(g, sid, ws, true)? else { fail sql.Error.NotFound }
+                assert branch.starts_with("mend/export/")
+                assert export_part_sending(sid, "n1", ask, "api")? == .Some(ws.clone())
+                assert export_part_sending(sid, "n1", ask, "web")? == .Some(ws.clone())
+                assert export_part_sending(sid, "n1", ask, "other")? is .None
+                let live1 = exports_live_files()?
+                assert live1.contains("$sid-$ask-api.bundle") && live1.contains("$sid-$ask-web.bundle")
+                // Node reports both uploaded -> server settles api exported and web refused -> partial.
+                let sha = "ab".repeat(32)
+                assert report_several_export(sid, "n1", ws, ask, "uploaded", "", [
+                    ExportPartIn { name: "api", state: "uploaded", commit: "11".repeat(20), bytes: 100, sha256: sha.clone() },
+                    ExportPartIn { name: "web", state: "uploaded", commit: "22".repeat(20), bytes: 200, sha256: sha.clone() },
+                ])?
+                let up = uploaded_exports()?
+                assert up.len() == 1
+                assert export_part_settle(sid, "n1", ws, ask, 1, "exported", "11".repeat(20), "")?
+                assert export_part_settle(sid, "n1", ws, ask, 2, "refused", "", "protected branch")?
+                assert settle_export(up[0], "partial", "", "exported api; web refused: protected branch")?
+                assert exports_live_files()?.is_empty()
+                let parts = stale_export_parts_of(sid)?
+                assert parts.len() == 2 && parts[0].name == "api" && parts[0].state == "exported" && parts[1].name == "web" && parts[1].state == "refused"
+                // Discard preview explicitly warns that web was NOT exported, and its confirm code moved.
+                let after = discard_preview(gd, sid, ws, "n1")? ?? fail sql.Error.NotFound
+                assert after.code != before.code
+                assert after.lost.contains("Only api (1111111) was exported") && after.lost.contains("web was NOT exported")
+                // If the node omits a seeded repository when reporting `exported`, overall state
+                // downgrades to `partial` (never `exported` while a part is `failed`).
+                let .Asked { ask: ask2, .. } = export_asked(g, sid, ws, false)? else { fail sql.Error.NotFound }
+                assert report_several_export(sid, "n1", ws, ask2, "exported", "", [
+                    ExportPartIn { name: "api", state: "exported", commit: "33".repeat(20) },
+                ])?
+                let st2 = stale_of(sid)?
+                assert st2[0].export_state == "partial" && st2[0].export_why.contains("exported api") && st2[0].export_why.contains("not reported")
+                let parts2 = stale_export_parts_of(sid)?
+                assert parts2.len() == 2 && parts2[0].state == "exported" && parts2[1].state == "failed"
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

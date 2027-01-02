@@ -67,9 +67,29 @@ test "a machine's image words keep a failed build's cause at their end, and ever
     assert keep_ends(log, 900).ends_with("exit code: 100") && keep_ends(log, 900).len() <= 900
 }
 
-test "an export of a session of several is refused saying when its code was last saved, and that what came since is only in the workspace, never that it is in its saves" {
-    let w = several_export_refusal("30 Dec 14:05 UTC")
-    assert w.contains("several repositories") && w.contains("last saved at 30 Dec 14:05 UTC") && w.contains("only there") && w.contains("left as it is")
-    assert !w.contains("stays in its saves")
-    assert several_export_refusal("").contains("Nothing of its code was ever saved")
+test "a multi-repository discard says which repositories were exported and warns explicitly when a partial export left any unexported" {
+    let all = discard_words_several(
+        "mac-mini",
+        [],
+        1,
+        "mend/export/1a2b3c4d-1",
+        "exported",
+        [ExportedPart { name: "api", state: "exported", commit: "1234567890abcdef" }, ExportedPart { name: "web", state: "exported", commit: "fedcba0987654321" }, ExportedPart { name: "docs", state: "gone" }],
+        false,
+    )
+    assert all.contains("api (1234567)") && all.contains("web (fedcba0)") && all.contains("mend/export/1a2b3c4d-1")
+    assert all.contains("docs was not in the workspace") && all.contains("files in no repository")
+    assert plain_words(all)
+
+    let partial = discard_words_several(
+        "mac-mini",
+        [],
+        1,
+        "mend/export/1a2b3c4d-2",
+        "partial",
+        [ExportedPart { name: "api", state: "exported", commit: "1234567890abcdef" }, ExportedPart { name: "web", state: "refused" }],
+        false,
+    )
+    assert partial.contains("Only api (1234567) was exported") && partial.contains("web was NOT exported") && partial.contains("loses any unsaved work there for good")
+    assert plain_words(partial)
 }

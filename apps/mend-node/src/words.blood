@@ -86,6 +86,7 @@ pub fn words() -> Vec<str> {
         "network.unreadable",
         "node.export",
         "node.export.export_to_branch",
+        "node.export.export_several_stale",
         "node.network",
         "node.remove",
         "node.remove.finish_removal",

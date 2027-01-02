@@ -314,6 +314,9 @@ pub fn export_asked(g: access.Grant, id: str, workspace: str, to_url: bool = fal
         let .Some(ask) = tx.scalar_opt<i64>(sql"UPDATE stale_workspaces SET export_ask = (SELECT coalesce(max(export_ask), 0) + 1 FROM stale_workspaces WHERE session_id = $id::uuid), export_state = 'asked', export_why = '', export_commit = '', export_by = $by::uuid, export_url = $to_url, export_bytes = 0, export_sha256 = '', export_asked_at = now(), export_part_at = NULL WHERE session_id = $id::uuid AND workspace = $workspace RETURNING export_ask")? else { return ExportAsked.NotFound }
         let branch = export_branch(id, ask)
         let _ = tx.exec(sql"UPDATE stale_workspaces SET export_branch = $branch WHERE session_id = $id::uuid AND workspace = $workspace")?
+        // For a session of several repositories, seed one pending part per session repository.
+        // Sessions of one have no `session_repositories` rows and write nothing here.
+        let _ = tx.exec(sql"INSERT INTO stale_export_parts (session_id, node_id, workspace, ask, repository, name, repo_url, state) SELECT $id::uuid, $node, $workspace, $ask, sr.position, r.name, r.url, 'pending' FROM session_repositories sr JOIN repositories r ON r.id = sr.repository_id WHERE sr.session_id = $id::uuid ORDER BY sr.position ON CONFLICT DO NOTHING")?
         export_changed(tx, id, node, workspace)?
         keep_op(tx, by, op, id, sql"jsonb_build_object('workspace', $workspace::text, 'branch', $branch::text)")?
         ExportAsked.Asked { ask, branch }
@@ -372,7 +375,7 @@ pub fn export_part_came(id: str, node: str, ask: i64) needs { sql.Db } fails { s
 /// The export of stale workspace `workspace` on `node`, as it is now, said as `export.changed` in
 /// `tx`, which holds the session's lock.
 priv fn export_changed(tx: sql.Tx, id: str, node: str, workspace: str) needs { sql.Db } fails { sql.Error } {
-    let _ = append_event(tx, id, "", "export.changed", sql"(SELECT jsonb_strip_nulls(jsonb_build_object('workspace', workspace, 'node', node_id, 'machine', coalesce((SELECT n.name FROM nodes n WHERE n.id::text = node_id), ''), 'state', export_state, 'branch', export_branch, 'commit', nullif(export_commit, ''), 'reason', nullif(export_why, ''))) FROM stale_workspaces WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace)")?
+    let _ = append_event(tx, id, "", "export.changed", sql"(SELECT jsonb_strip_nulls(jsonb_build_object('workspace', workspace, 'node', node_id, 'machine', coalesce((SELECT n.name FROM nodes n WHERE n.id::text = node_id), ''), 'state', export_state, 'branch', export_branch, 'commit', nullif(export_commit, ''), 'reason', nullif(export_why, ''), 'parts', (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('repository', p.name, 'state', p.state, 'commit', nullif(p.commit_id, ''), 'why', nullif(p.why, ''))) ORDER BY p.repository) FROM stale_export_parts p WHERE p.session_id = stale_workspaces.session_id AND p.node_id = stale_workspaces.node_id AND p.workspace = stale_workspaces.workspace AND p.ask = stale_workspaces.export_ask))) FROM stale_workspaces WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace)")?
 }
 
 /// Runs `change`, an update of one export of session `id`'s stale workspace `workspace` on
@@ -447,3 +450,123 @@ pub fn report_export(id: str, node: str, workspace: str, ask: i64, state: str, c
     let w = keep_ends(why, 1_900)
     export_step(id, node, workspace, sql"UPDATE stale_workspaces SET export_state = $state, export_commit = $commit, export_why = $w WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND export_ask = $ask AND export_state = 'asked'")?
 }
+
+/// One repository's part of a stale export of a session of several repositories.
+@derive(sql.Row, Eq, Show)
+pub struct ExportPartRow {
+    pub repository: i64
+    pub name: str
+    pub repo_url: str
+    pub state: str
+    pub commit_id: str
+    pub bytes: i64
+    pub sha256: str
+    pub why: str
+}
+
+/// One repository's part of a stale export, keyed by its stale workspace and ask (for `saves_now`).
+@derive(sql.Row, Eq, Show)
+pub struct StaleExportPartRow {
+    pub node_id: str
+    pub workspace: str
+    pub ask: i64
+    pub repository: i64
+    pub name: str
+    pub state: str
+    pub commit_id: str
+    pub why: str
+}
+
+/// One reported part from the node for a multi-repository export.
+@derive(Eq, Show)
+pub struct ExportPartIn {
+    pub name: str
+    pub state: str
+    pub commit: str = ""
+    pub bytes: i64 = 0
+    pub sha256: str = ""
+    pub why: str = ""
+}
+
+/// The parts of export `ask` of stale workspace `workspace` on `node`, in repository order.
+pub fn export_parts_of(id: str, node: str, workspace: str, ask: i64) -> Vec<ExportPartRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) || ask <= 0 { return [] }
+    sql"SELECT repository, name, repo_url, state, commit_id, bytes, sha256, why FROM stale_export_parts WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND ask = $ask ORDER BY repository".query_as<ExportPartRow>()?
+}
+
+/// Every stale workspace's current export parts for session `id`.
+pub fn stale_export_parts_of(id: str) -> Vec<StaleExportPartRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return [] }
+    sql"SELECT p.node_id, p.workspace, p.ask, p.repository, p.name, p.state, p.commit_id, p.why FROM stale_export_parts p JOIN stale_workspaces s ON s.session_id = p.session_id AND s.node_id = p.node_id AND s.workspace = p.workspace AND s.export_ask = p.ask WHERE p.session_id = $id::uuid ORDER BY p.node_id, p.workspace, p.repository".query_as<StaleExportPartRow>()?
+}
+
+/// Whether node `node` may upload a bundle part for repository `repo_name` of export `ask` of
+/// session `id`: returns the workspace name when the export is still `asked` and has that part.
+pub fn export_part_sending(id: str, node: str, ask: i64, repo_name: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) || repo_name.is_empty() { return .None }
+    sql"SELECT s.workspace FROM stale_workspaces s JOIN stale_export_parts p ON p.session_id = s.session_id AND p.node_id = s.node_id AND p.workspace = s.workspace AND p.ask = s.export_ask WHERE s.session_id = $id::uuid AND s.node_id = $node AND s.export_ask = $ask AND s.export_state = 'asked' AND p.name = $repo_name".scalar_opt<str>()?
+}
+
+/// The node's word on a multi-repository export `ask`: updates each reported part and moves the
+/// export from `asked` to `state` (`exported`, `partial`, `uploaded` or `failed`) in one
+/// transaction, emitting `export.changed`.
+pub fn report_several_export(id: str, node: str, workspace: str, ask: i64, state: str, why: str, parts: Vec<ExportPartIn>) -> bool needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return false }
+    let w = keep_ends(why, 1_900)
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid FOR UPDATE")? else { return false }
+        let live = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM stale_workspaces WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND export_ask = $ask AND export_state = 'asked')")?
+        if !live { return false }
+        for p in parts {
+            let pw = keep_ends(p.why, 1_900)
+            let _ = tx.exec(sql"UPDATE stale_export_parts SET state = ${p.state}, commit_id = ${p.commit}, bytes = ${p.bytes}, sha256 = ${p.sha256}, why = $pw WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND ask = $ask AND name = ${p.name}")?
+        }
+        // Any seeded part the node did not mention becomes failed so nothing stays pending.
+        let missed = tx.exec(sql"UPDATE stale_export_parts SET state = 'failed', why = 'the node reported nothing for this repository' WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND ask = $ask AND state = 'pending'")?
+        let final_state = state.clone()
+        let final_why = w.clone()
+        if missed > 0 && final_state != "uploaded" {
+            let exported_n = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM stale_export_parts WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND ask = $ask AND state = 'exported'")?
+            let note = if missed == 1 { "1 repository was not reported by the node" } else { "$missed repositories were not reported by the node" }
+            if exported_n > 0 {
+                final_state = "partial"
+                if final_why.is_empty() {
+                    let ok = tx.scalar<str>(sql"SELECT coalesce(string_agg(name, ', ' ORDER BY repository), '') FROM stale_export_parts WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND ask = $ask AND state = 'exported'")?
+                    final_why = keep_ends("exported $ok; $note", 1_900)
+                } else {
+                    final_why = keep_ends("$final_why; $note", 1_900)
+                }
+            } else {
+                final_state = "failed"
+                final_why = if final_why.is_empty() { note } else { keep_ends("$final_why; $note", 1_900) }
+            }
+        }
+        let n = tx.exec(sql"UPDATE stale_workspaces SET export_state = $final_state, export_commit = '', export_why = $final_why WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND export_ask = $ask AND export_state = 'asked'")?
+        if n != 1 { return false }
+        export_changed(tx, id, node, workspace)?
+        true
+    })?
+}
+
+/// Settles one uploaded part (`repository` position) of a multi-repository export on its own row
+/// (`exported`, `refused` or `failed`) before the next repository pushes.
+pub fn export_part_settle(id: str, node: str, workspace: str, ask: i64, repository: i64, state: str, commit: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return false }
+    let w = keep_ends(why, 1_900)
+    let n = sql"UPDATE stale_export_parts SET state = $state, commit_id = $commit, why = $w WHERE session_id = $id::uuid AND node_id = $node AND workspace = $workspace AND ask = $ask AND repository = $repository AND state = 'uploaded'".exec()?
+    n == 1
+}
+
+/// The filenames under `exports/` that live exports (`asked` or `uploaded`) may still read:
+/// `<session>-<ask>.bundle` for sessions of one, and `<session>-<ask>-<name>.bundle` for parts
+/// of sessions of several.
+pub fn exports_live_files() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for e in exports_live()? { out.push("${e.session_id}-${e.ask}.bundle") }
+    let parts = sql"SELECT p.session_id::text || '-' || p.ask::text || '-' || p.name || '.bundle' AS file FROM stale_export_parts p JOIN stale_workspaces s ON s.session_id = p.session_id AND s.node_id = p.node_id AND s.workspace = p.workspace AND s.export_ask = p.ask WHERE s.export_state IN ('asked', 'uploaded') AND p.state IN ('pending', 'uploaded')".query_as<LiveFileRow>()?
+    for f in parts { out.push(f.file.clone()) }
+    out
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct LiveFileRow { file: str }

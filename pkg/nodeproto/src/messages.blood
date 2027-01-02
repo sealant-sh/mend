@@ -28,8 +28,10 @@ namespace nodeproto
 /// which a node before it would say only of the first. 34: hot standbys (`StandbyWarm`,
 /// `StandbyRetire`, `StandbyReady`, `StandbyLost`, `StandbyRetired`, `Hello.standbys`,
 /// `Image.image_id`, `Run.workspace`), which a node before it would neither warm nor bind by
-/// explicit workspace name.
-pub const VERSION: u8 = 34
+/// explicit workspace name. 35: exporting a stale workspace of several repositories
+/// (`ExportWord.parts`, and `PUT /node/export/...` with `repository`), which a server before it
+/// would not read.
+pub const VERSION: u8 = 35
 
 /// The most unbound standbys a node reports in `Hello.standbys`.
 pub const MAX_STANDBYS_REPORTED: u64 = 64

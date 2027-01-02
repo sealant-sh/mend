@@ -194,6 +194,8 @@ export const exportWords = (w: Stale, machine: string | null, repository: string
       return { words: `Mend has the work, and is pushing it to ${branch}${into}.`, warn: false };
     case "exported":
       return { words: `Exported to ${branch}${into}${(w.commit ?? "") === "" ? "" : `, commit ${(w.commit ?? "").slice(0, 7)}`}.`, warn: false };
+    case "partial":
+      return { words: `Partially exported to ${branch}${into}: ${clause(w.export_why ?? "")}.`, warn: true };
     case "refused":
       return { words: `Not exported: ${clause(w.export_why ?? "")}.`, warn: true };
     case "failed":

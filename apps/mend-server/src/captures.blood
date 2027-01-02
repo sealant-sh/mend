@@ -315,14 +315,24 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
         },
         EXPORT_ROUTE => {
             let .Some(word) = body_of<nodeproto.ExportWord>(req) else { return refuse(400, "invalid", "an export body") }
-            if word.state != "exported" && word.state != "failed" && word.state != "uploaded" { return refuse(400, "invalid", "a state") }
+            if word.state != "exported" && word.state != "partial" && word.state != "failed" && word.state != "uploaded" { return refuse(400, "invalid", "a state") }
             if !api.is_uuid(word.session) || !runtime_id_ok(word.workspace) || word.commit.len() > 64 || word.sha256.len() > 64 || word.bytes > EXPORT_BUNDLE_MAX { return refuse(400, "invalid", "a session and a workspace") }
-            // To a URL: the bundle is with the server, which pushes it (`exports.blood`).
-            let said = if word.state == "uploaded" {
+            let said = if !word.parts.is_empty() {
+                for p in word.parts {
+                    if !nodeproto.repo_name_ok(p.repository) || (p.state != "exported" && p.state != "uploaded" && p.state != "gone" && p.state != "failed") || p.commit.len() > 64 || p.sha256.len() > 64 || p.bytes > EXPORT_BUNDLE_MAX {
+                        return refuse(400, "invalid", "an export part")
+                    }
+                }
+                let repos: Option<Repos> = match keep.clone() { .Some(k) => k.repos, .None => .None }
+                if word.state == "uploaded" && repos.is_none() { return refuse(503, "no_repos", "this server keeps no repositories") }
+                export_several_reported(repos, node, word)?
+            } else if word.state == "uploaded" {
                 let .Some(k) = keep.clone() else { return refuse(503, "no_store", "no store") }
                 let .Some(r) = k.repos else { return refuse(503, "no_repos", "this server keeps no repositories") }
                 export_uploaded(r, node, word)?
-            } else { store.report_export(word.session, node, word.workspace, word.ask.to_i64(), word.state, word.commit, word.why)? }
+            } else {
+                store.report_export(word.session, node, word.workspace, word.ask.to_i64(), word.state, word.commit, word.why)?
+            }
             if said { Hub.changed(word.session) }
             node_reply(200, nodeproto.SaveState { state: if said { word.state.clone() } else { "stale" } })
         },
@@ -332,8 +342,9 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             let session = req.param(0) ?? ""
             let ask = std.num.parse_u64(req.param(1) ?? "") ?? 0
             let offset = std.num.parse_u64(query_param(req, "offset")) ?? std.u64.MAX
-            if !api.is_uuid(session) || ask == 0 || offset == std.u64.MAX { return refuse(400, "invalid", "a session, an ask and an offset") }
-            take_export_part(r, node, session, ask, offset, req.body_bytes(), req.header("X-Mend-Sha256") ?? "")?
+            let repo_name = query_param(req, "repository")
+            if !api.is_uuid(session) || ask == 0 || offset == std.u64.MAX || (!repo_name.is_empty() && !nodeproto.repo_name_ok(repo_name)) { return refuse(400, "invalid", "a session, an ask and an offset") }
+            take_export_part(r, node, session, ask, offset, req.body_bytes(), req.header("X-Mend-Sha256") ?? "", repo_name)?
         },
         STATUS_ROUTE => {
             let .Some(word) = body_of<nodeproto.StatusWord>(req) else { return refuse(400, "invalid", "a status body") }
@@ -605,11 +616,12 @@ pub fn saves_of(s: store.SaveRow, w: Option<store.WorktreeRow>, rows: Vec<store.
 }
 
 /// A stale workspace as a person reads it.
-pub fn stale_of(r: store.StaleRow) -> api.StaleWorkspace {
+pub fn stale_of(r: store.StaleRow, export_parts: Vec<api.ExportPart> = []) -> api.StaleWorkspace {
     api.StaleWorkspace {
         workspace: r.workspace.clone(), node: r.node_id.clone(), machine: r.machine.clone(), label: "not saved · another workspace took over · workspace kept",
         unsaved: if r.unsaved < 0 { 0 } else { r.unsaved.to_u64() }, since_secs: r.since_secs, can: ["export"],
         export: r.export_state.clone(), branch: r.export_branch.clone(), commit: r.export_commit.clone(), export_why: r.export_why.clone(),
+        export_parts: export_parts.clone(),
     }
 }
 

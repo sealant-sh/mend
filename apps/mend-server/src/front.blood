@@ -649,19 +649,29 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             let .Some(g) = g else { return not_found() }
             let op = match move op_of(req, route, id) { .Ok(o) => o, .Err(r) => return r }
             match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(m) => return export_again(m) }
-            // A session of several: one export of one repository would leave the rest out. Said
-            // as it is, the workspace left as it is.
-            if store.session_of_several(id)? { return error_reply(409, "several", store.several_export_refusal(store.code_saved_at(id)?)) }
             // To a repository reached by URL the server pushes, with the Git login of the person
-            // asking: decided now, as a landing is, and again at the push. Each person has a few
-            // under way at once, and everyone a few more: a bundle may be a gibibyte on the disk.
-            if store.change_by_id(id)? is .Some(c) && gitrepo.is_url(c.repo) {
+            // asking: decided now, as a landing is, and again at the push. For a session of
+            // several repositories, every repository reached by URL is checked before asking the
+            // node. Each person has a few under way at once, and everyone a few more: a bundle may
+            // be a gibibyte on the disk.
+            let to_url = false
+            if store.session_of_several(id)? {
+                for repo in store.session_repositories_of(id)? {
+                    if gitrepo.is_url(repo.url) {
+                        to_url = true
+                        let d = push_decision(g.person(), id, repo.url)?
+                        if d.plan != .Push { return error_reply(409, d.code, "${repo.name}: ${d.words}") }
+                    }
+                }
+            } else if store.change_by_id(id)? is .Some(c) && gitrepo.is_url(c.repo) {
+                to_url = true
                 let d = push_decision(g.person(), id, c.repo)?
                 if d.plan != .Push { return error_reply(409, d.code, d.words) }
+            }
+            if to_url {
                 if store.exports_under_way(g.person())? >= EXPORTS_PER_PERSON { return error_reply(409, "busy", "$EXPORTS_PER_PERSON exports of yours to a repository by URL are under way: ask again once one has ended") }
                 if store.exports_uploading()? >= EXPORTS_UPLOADING { return error_reply(503, "busy", "the server is sending $EXPORTS_UPLOADING exports already: ask again in a few minutes") }
             }
-            let to_url = (store.change_by_id(id)?.map({ move c => gitrepo.is_url(c.repo) })) ?? false
             let branch = match store.export_asked(g, id, draft.workspace, to_url, op.clone())? {
                 .Asked { branch, .. } => branch,
                 .Discarded => return error_reply(409, "discarded", "workspace ${draft.workspace} was discarded, so there is nothing of it to export"),
@@ -879,7 +889,16 @@ priv fn saves_now(g: access.Grant, id: str) -> Option<api.Saves> needs { sql.Db,
     out.restore = r.state.clone()
     out.restore_why = r.why.clone()
     let stale = store.stale_of(id)?
-    for st in stale { out.stale.push(stale_of(st)) }
+    let exp_parts = store.stale_export_parts_of(id)?
+    for st in stale {
+        let parts: Vec<api.ExportPart> = []
+        for p in exp_parts {
+            if p.node_id == st.node_id && p.workspace == st.workspace && p.ask == st.export_ask {
+                parts.push(api.ExportPart { repository: p.name.clone(), state: p.state.clone(), commit: p.commit_id.clone(), why: p.why.clone() })
+            }
+        }
+        out.stale.push(stale_of(st, parts))
+    }
     let grace = Hub.grace()
     for w in move store.workspaces_of(id)? { out.workspaces.push(workspace_view(w, s, stale.view_of(), grace)) }
     // When it stops for being idle, and what that does.

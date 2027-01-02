@@ -182,21 +182,36 @@ pub struct StaleWord {
     pub unsaved: u64
 }
 
+/// One repository's part of an export of a stale workspace of several repositories (`ExportWord.parts`).
+@derive(std.Json, Eq, Show)
+pub struct ExportPartWord {
+    pub repository: str
+    /// `exported`, `uploaded`, `gone` (missing or removed from the workspace), or `failed`.
+    pub state: str
+    pub commit: str = ""
+    pub why: str = ""
+    pub bytes: u64 = 0
+    pub sha256: str = ""
+}
+
 /// `POST /node/export`: what export `ask` of a stale workspace came to.
 @derive(std.Json, Eq, Show)
 pub struct ExportWord {
     pub session: str
     pub workspace: str
     pub ask: u64
-    /// `exported` with the branch's commit, or `failed` and why; for a repository reached by URL,
-    /// `uploaded` once every part of its bundle reached the server (`/node/export/{session}/{ask}`),
-    /// with the commit, and the bundle's size and SHA-256, which the server checks before it
-    /// pushes.
+    /// `exported` with the branch's commit, `partial` (for a session of several where some
+    /// repositories exported and others failed), or `failed` and why; for a repository reached by
+    /// URL, `uploaded` once every part of its bundle reached the server
+    /// (`/node/export/{session}/{ask}`), with the commit, and the bundle's size and SHA-256, which
+    /// the server checks before it pushes.
     pub state: str
     pub commit: str = ""
     pub why: str = ""
     pub bytes: u64 = 0
     pub sha256: str = ""
+    /// Of a session of several repositories, each repository's own outcome; empty for a session of one.
+    @std.Json(omit_empty) pub parts: Vec<ExportPartWord> = []
 }
 
 /// The most of an export's bundle one part carries.

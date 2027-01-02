@@ -1,0 +1,29 @@
+namespace store
+
+/// Export of a stale workspace of a session of several repositories (docs/blood-repositories.md,
+/// PR 5c). Each repository of the session gets its own row in `stale_export_parts`, exported to
+/// the same `mend/export/<sid8>-<ask>` branch in its own repository; `stale_workspaces.export_state`
+/// ends `partial` when some repositories exported and others did not. Sessions of one write no rows
+/// here.
+pub const M0039_SEVERAL_EXPORTS: str = r#"
+ALTER TABLE stale_workspaces DROP CONSTRAINT stale_workspaces_export_state_check;
+ALTER TABLE stale_workspaces ADD CONSTRAINT stale_workspaces_export_state_check
+    CHECK (export_state IN ('', 'asked', 'uploaded', 'exported', 'partial', 'refused', 'failed'));
+
+CREATE TABLE stale_export_parts (
+    session_id uuid NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    node_id text NOT NULL,
+    workspace text NOT NULL,
+    ask integer NOT NULL CHECK (ask >= 1),
+    repository integer NOT NULL CHECK (repository >= 1),
+    name text NOT NULL CHECK (length(name) BETWEEN 1 AND 64),
+    repo_url text NOT NULL DEFAULT '' CHECK (length(repo_url) <= 2048),
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'uploaded', 'exported', 'gone', 'refused', 'failed')),
+    commit_id text NOT NULL DEFAULT '' CHECK (length(commit_id) <= 64),
+    bytes bigint NOT NULL DEFAULT 0 CHECK (bytes >= 0),
+    sha256 text NOT NULL DEFAULT '' CHECK (length(sha256) <= 64),
+    why text NOT NULL DEFAULT '' CHECK (length(why) <= 2000),
+    PRIMARY KEY (session_id, node_id, workspace, ask, repository)
+);
+CREATE INDEX stale_export_parts_ws ON stale_export_parts (session_id, node_id, workspace, ask);
+"#

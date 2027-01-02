@@ -330,10 +330,10 @@ pub fn turn_span(id: str, ordinal: i64) -> (i64, i64) needs { sql.Db } fails { s
 }
 
 /// The newest checkpoint of session `id` made, or of any state when `made_only` is false.
-pub fn newest_checkpoint(id: str, made_only: bool) -> Option<CheckpointRow> needs { sql.Db } fails { sql.Error } {
+pub fn newest_checkpoint(id: str, made_only: bool, repository: i64 = 1) -> Option<CheckpointRow> needs { sql.Db } fails { sql.Error } {
     let select = checkpoint_select()
-    if made_only { sql"${sql.frag(select)} WHERE w.session_id = $id::uuid AND k.repository = 1 AND k.state = 'made' ORDER BY k.n DESC LIMIT 1".query_opt<CheckpointRow>()? }
-    else { sql"${sql.frag(select)} WHERE w.session_id = $id::uuid AND k.repository = 1 ORDER BY k.n DESC LIMIT 1".query_opt<CheckpointRow>()? }
+    if made_only { sql"${sql.frag(select)} WHERE w.session_id = $id::uuid AND k.repository = $repository AND k.state = 'made' ORDER BY k.n DESC LIMIT 1".query_opt<CheckpointRow>()? }
+    else { sql"${sql.frag(select)} WHERE w.session_id = $id::uuid AND k.repository = $repository ORDER BY k.n DESC LIMIT 1".query_opt<CheckpointRow>()? }
 }
 
 /// Worktrees with a checkpoint, for the sweep that removes refs of the gone.

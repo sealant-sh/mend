@@ -430,6 +430,17 @@ pub struct DiscardAnswer {
     @std.Json(omit_empty) pub code: str = ""
 }
 
+/// One repository's part of an export of a stale workspace of a session of several repositories.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct ExportPart {
+    /// The repository's name in the session (`api`, `web`).
+    pub repository: str
+    /// `pending`, `uploaded`, `exported`, `gone`, `refused` or `failed`.
+    pub state: str
+    @std.Json(omit_empty) pub commit: str = ""
+    @std.Json(omit_empty) pub why: str = ""
+}
+
 /// A workspace that lost the session's worktree to another while it held work.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct StaleWorkspace {
@@ -445,11 +456,14 @@ pub struct StaleWorkspace {
     /// What a person can do: `export`, and later `discard`.
     pub can: Vec<str> = []
     /// Its last export: `asked`, `uploaded` (to a repository by URL: the server has the work and
-    /// pushes it), `exported`, `refused` or `failed`, the branch, its commit and why.
+    /// pushes it), `exported`, `partial` (some repositories of a session of several exported and
+    /// others did not), `refused` or `failed`, the branch, its commit and why.
     @std.Json(omit_empty) pub export: str = ""
     @std.Json(omit_empty) pub branch: str = ""
     @std.Json(omit_empty) pub commit: str = ""
     @std.Json(omit_empty) pub export_why: str = ""
+    /// Of a session of several repositories, each repository's part of the last export.
+    @std.Json(omit_empty) pub export_parts: Vec<ExportPart> = []
 }
 
 /// `POST /sessions/{id}/export`: which stale workspace to export.

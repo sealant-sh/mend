@@ -258,6 +258,8 @@ pub struct ExportChanged {
     pub branch: str = ""
     @std.Json(omit_empty) pub commit: str = ""
     @std.Json(omit_empty) pub reason: str = ""
+    /// Of a session of several repositories, each repository's part of the export.
+    @std.Json(omit_empty) pub parts: Vec<ExportPart> = []
 }
 
 /// `pull_request.changed`: pull request `pull_request` of the session moved to `state` (`open`,
