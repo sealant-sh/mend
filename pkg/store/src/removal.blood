@@ -325,7 +325,7 @@ pub fn report_removed(session: str, node: str, inc: i64, token: u64, outcome: Ou
             .Acted => r.complete(t),
             .Refused { why, kept } => {
                 let wid = w.id.clone()
-                let short = if why.len() > 900 { why[0..why.floor_char_boundary(900)].clone() } else { why.clone() }
+                let short = keep_ends(why, 900)
                 let held = kept && w.never_held
                 let _ = tx.exec(sql"UPDATE workspaces SET kept_why = $short, refused_at = now(), kept_held = kept_held OR $held WHERE id = $wid::uuid")?
                 r.release(t)

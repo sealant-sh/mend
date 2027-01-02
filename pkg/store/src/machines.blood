@@ -372,11 +372,21 @@ pub fn note_room(node: str, memory_mib: u64, disk_mib: u64) needs { sql.Db } fai
     let _ = sql"UPDATE nodes SET free_memory_mib = $m, free_disk_mib = $d, reported_at = now(), last_seen_at = now() WHERE id::text = $node".exec()?
 }
 
-/// At most 400 bytes of `why`, cut at a character's start: a node's words may be any language.
-pub fn clip_why(why: str) -> str { if why.len() > 400 { why[0..why.floor_char_boundary(400)].clone() } else { why.clone() } }
+/// Words from git, docker, the guest, a node or a forge, within `max` bytes: a few words of their
+/// head and as much of their end as fits, where a cause is, with " … " where they were cut, each
+/// on a character boundary (`nodeproto.clip_keep_end`). The one way such words are cut here: never
+/// only their front, which keeps a build's progress and loses its error.
+pub fn keep_ends(why: str, max: u64) -> str { nodeproto.clip_keep_end(why, max) }
+
+/// What a machine's image is said to be, at most 2,000 bytes of it, its end kept: a failed build's
+/// cause is in its last lines.
+pub const IMAGE_WHY_MAX: u64 = 2_000
+
+/// `why` as `note_image` keeps it (`keep_ends`, `IMAGE_WHY_MAX`).
+pub fn clip_why(why: str) -> str { keep_ends(why, IMAGE_WHY_MAX) }
 
 /// What `node` said of its workspace image: `image`, `state` (`ready`, `preparing`, `failed`, or ""
-/// for nothing said), and why, at most 400 bytes of it. Whether it changed the row.
+/// for nothing said), and why, its end kept (`clip_why`). Whether it changed the row.
 pub fn note_image(node: str, image: str, state: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
     let s = if state == "ready" || state == "preparing" || state == "failed" { state.clone() } else { "" }
     let w = clip_why(why)

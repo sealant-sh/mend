@@ -107,7 +107,7 @@ pub fn due_pulls(every_secs: i64) -> Vec<PullRow> needs { sql.Db } fails { sql.E
 /// into, and `why`: once, with `pull_request.changed` and `reason` for a person in the same
 /// transaction. Returns whether it moved.
 pub fn pull_step(id: str, from: str, to: str, number: i64, url: str, base: str, why: str, reason: str) -> bool needs { sql.Db } fails { sql.Error } {
-    let w = if why.len() > 1_900 { why[0..why.floor_char_boundary(1_900)].clone() } else { why.clone() }
+    let w = keep_ends(why, 1_900)
     sql.tx({ mut tx =>
         let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM pull_requests WHERE id = $id::uuid")? else { return false }
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
@@ -232,7 +232,7 @@ pub fn pull_of(id: str, pull: str) -> Option<PullRow> needs { sql.Db } fails { s
 /// is the login's (`limited`): that of whoever acts for it (the merger's while it is being merged,
 /// else the asker's), and every live pull request either acts for with it waits as long, at least.
 pub fn pull_waits(id: str, why: str, secs: i64, limited: bool) needs { sql.Db } fails { sql.Error } {
-    let w = if why.len() > 1_900 { why[0..why.floor_char_boundary(1_900)].clone() } else { why.clone() }
+    let w = keep_ends(why, 1_900)
     let _ = sql"UPDATE pull_requests SET why = $w, updated_at = now(), not_before = now() + make_interval(secs => $secs::bigint) WHERE id = $id::uuid AND state IN ('asked', 'open', 'merging')".exec()?
     if limited {
         let _ = sql"UPDATE pull_requests p SET not_before = greatest(coalesce(p.not_before, now()), now() + make_interval(secs => $secs::bigint)) FROM (SELECT CASE WHEN state = 'merging' THEN merge_by ELSE by_id END AS who FROM pull_requests WHERE id = $id::uuid) w WHERE w.who IS NOT NULL AND p.state IN ('asked', 'open', 'merging') AND ((p.state = 'merging' AND p.merge_by = w.who) OR (p.state <> 'merging' AND p.by_id = w.who))".exec()?

@@ -56,3 +56,13 @@ test "a recover says the files it leaves out, the save it goes back to, and noth
     assert earlier == "The code goes back to its save at 31 Dec 13:42 UTC. What was saved of it after that isn't used, and can't be gone back to."
     for s in [without, one, earlier] { assert plain_words(s) }
 }
+
+test "a machine's image words keep a failed build's cause at their end, and every clip of such words keeps both ends" {
+    let log = "getting mend-test-long-log:fails: docker pull mend-test-long-log:fails: ${"#5 0.1 step of the build: downloading and unpacking a layer, a line of progress\n".repeat(200)}ERROR: failed to solve: process \"/bin/sh -c apt-get install -y nothing\" did not complete successfully: exit code: 100"
+    let w = clip_why(log)
+    assert w.len() <= IMAGE_WHY_MAX && w.starts_with("getting mend-test-long-log:fails") && w.ends_with("exit code: 100") && w.contains(" … ")
+    // Short words are kept whole.
+    assert clip_why("pull access denied") == "pull access denied"
+    // Any bound: the end stays.
+    assert keep_ends(log, 900).ends_with("exit code: 100") && keep_ends(log, 900).len() <= 900
+}

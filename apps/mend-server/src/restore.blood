@@ -188,7 +188,7 @@ pub fn restore_words(word: nodeproto.RestoredWord) -> str {
         if !c.lost.is_empty() { parts.push("the store no longer has ${c.lost.len()} of the packs of ${c.chain} capture ${c.n} (${short_key(c.lost)}…)") }
         if !c.damaged.is_empty() { parts.push("${c.damaged.len()} packs of ${c.chain} capture ${c.n} are damaged in the store (${short_key(c.damaged)}…)") }
     }
-    let why = if word.why.len() > 1_000 { word.why[0..word.why.floor_char_boundary(1_000)].clone() } else { word.why.clone() }
+    let why = store.keep_ends(word.why, 1_000)
     if !why.is_empty() { parts.push(why) }
     if parts.is_empty() { "the restore failed" } else { std.text.join(parts, "; ") }
 }
