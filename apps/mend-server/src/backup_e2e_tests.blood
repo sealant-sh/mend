@@ -117,7 +117,7 @@ test "mend server backup and restore recover all sealed logins, secrets and obje
             check(mut failures, proj.status == 201 && !pid.is_empty(), "project created: ${proj.status} ${proj.body}")
 
             let secret_val = "backup-secret-value-887766"
-            let set_env = call(port, "POST", "/projects/$pid/env", r.key, "{\"revision\":0,\"set\":[{\"name\":\"BACKUP_SECRET\",\"lane\":\"secret\",\"value\":\"$secret_val\"}]}")?
+            let set_env = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"BACKUP_SECRET\",\"lane\":\"secret\",\"value\":\"$secret_val\"}],\"revision\":0}")?
             check(mut failures, set_env.status == 200, "sealed project secret stored: ${set_env.status} ${set_env.body}")
 
             // Insert a real sealed git_logins row under the server's master key so all four sealed
@@ -130,7 +130,7 @@ test "mend server backup and restore recover all sealed logins, secrets and obje
             let git_tok = "ghp_backup_test_token_776655443322"
             let gl_sealed = seal_git_login(lk, gl_id, owner_id, "github", "github.com", std.Redacted.new(git_tok.clone())) catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "seal_git_login" } }
             let gl_hex = std.text.to_hex(gl_sealed)
-            let _ = db_text(r, "INSERT INTO git_logins (id, owner_id, forge, host, api_url, sealed, account, hint, scopes, state) VALUES ('$gl_id'::uuid, '$owner_id'::uuid, 'github', 'github.com', 'https://api.github.com', decode('$gl_hex', 'hex'), 'octo-backup', 'ghp_...3322', 'repo', 'ok') RETURNING id::text")
+            let _ = db_text(r, "INSERT INTO git_logins (id, owner_id, forge, host, api_url, sealed, version, account, hint, scopes, state) VALUES ('$gl_id'::uuid, '$owner_id'::uuid, 'github', 'github.com', 'https://api.github.com', decode('$gl_hex', 'hex'), 1, 'octo-backup', 'ghp_3322', 'repo', 'ok') RETURNING id::text")
 
             s.sid = session_in(port, r.key, pid, mut failures)?
             check(mut failures, turn(s, "first", mut failures)? == "completed", "turn 1 completed on node A")
@@ -174,7 +174,8 @@ test "mend server backup and restore recover all sealed logins, secrets and obje
             // 3. Stop server and node A; wipe Postgres DB completely AND delete master.key.
             kill_machine_a(r, node, s.sid)
             kill_bg(srv)
-            db_exec_sql(r.db_url, "DROP SCHEMA public CASCADE; CREATE SCHEMA public;") catch { e => fail std.sys.IoError { kind: .Other { code: 0 }, path: std.text.show(e) } }
+            db_exec_sql(r.db_url, "DROP SCHEMA public CASCADE") catch { e => fail std.sys.IoError { kind: .Other { code: 0 }, path: std.text.show(e) } }
+            db_exec_sql(r.db_url, "CREATE SCHEMA public") catch { e => fail std.sys.IoError { kind: .Other { code: 0 }, path: std.text.show(e) } }
             std.sys.Fs.remove(master_path)?
             check(mut failures, !(std.sys.Fs.exists(master_path) ?? true), "master key deleted before restore")
 
@@ -201,7 +202,7 @@ test "mend server backup and restore recover all sealed logins, secrets and obje
             check(mut failures, g_fut.status != (std.sys.Exit.Code { code: 0 }) && g_fut.stderr.contains("newer than this mend-server"), "future schema backup refused: ${g_fut.stderr}")
 
             // 4d. Non-empty database without --force is refused.
-            db_exec_sql(r.db_url, "CREATE TABLE dummy_blocker (id int);") catch { e => fail std.sys.IoError { kind: .Other { code: 0 }, path: std.text.show(e) } }
+            db_exec_sql(r.db_url, "CREATE TABLE dummy_blocker (id int)") catch { e => fail std.sys.IoError { kind: .Other { code: 0 }, path: std.text.show(e) } }
             let g_nonempty = run_cli_cmd(cli, ["server", "restore", archive.clone(), "--database-url-file", url_file.clone(), "--store-key-file", restored_key.clone()], cli_env.clone())?
             check(mut failures, g_nonempty.status != (std.sys.Exit.Code { code: 0 }) && g_nonempty.stderr.contains("not empty"), "non-empty DB without --force refused: ${g_nonempty.stderr}")
 
