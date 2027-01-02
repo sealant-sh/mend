@@ -65,7 +65,9 @@ test("the sign-in page says where a first sign-in link comes from only while nob
   expect(await asked.json()).toEqual({ result: "ready" });
   await page.route("**/auth/first-run", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "waiting" }) }));
   await page.reload();
-  await expect(page.getByText("First time here? Run mend server start on the machine Mend runs on: it prints your sign-in link.")).toBeVisible();
+  // It names the command that prints a link on a server already running: status, not start.
+  await expect(page.getByText("First time here? Run mend server status on the machine Mend runs on: it prints your sign-in link.")).toBeVisible();
+  await expect(page.getByText("mend server status", { exact: true })).toBeVisible();
   await expectAccessible(page);
 });
 

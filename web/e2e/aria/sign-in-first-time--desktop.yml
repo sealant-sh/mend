@@ -13,5 +13,8 @@
         - group:
           - button "Show password"
       - paragraph: Forgot your password? Ask an owner of your organization for a reset link.
-    - paragraph: "First time here? Run mend server start on the machine Mend runs on: it prints your sign-in link."
+    - paragraph:
+      - text: First time here? Run
+      - code: mend server status
+      - text: "on the machine Mend runs on: it prints your sign-in link."
     - button "Sign in"

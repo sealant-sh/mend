@@ -52,6 +52,13 @@ test "a new organization is its first owner's team, an owner renames it, audited
     assert team_name("Ada Lovelace") == "Ada Lovelace's team"
     assert team_name(" James ") == "James' team"
     assert team_name("") == "My team"
+    // A name at the longest a person's may be still makes a name an organization may have, cut at a
+    // character's edge.
+    let longest = team_name("A".repeat(200))
+    assert longest.len() <= api.MAX_NAME_BYTES && longest.ends_with("'s team")
+    let wide = team_name("é".repeat(100))
+    assert wide.len() <= api.MAX_NAME_BYTES && wide.ends_with("'s team")
+    assert api.RenameDraft { name: longest.clone() }.problem() == ""
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("organization renames") else {
             assert database_unset()
@@ -75,6 +82,10 @@ test "a new organization is its first owner's team, an owner renames it, audited
                 let grace = create_person("Grace Hopper", Vec.filled<u8>(32, 0x61), "")?.id
                 let bob = create_person("Bob", Vec.filled<u8>(32, 0x62), "")?.id
                 let dan = create_person("Dan", Vec.filled<u8>(32, 0x63), "")?.id
+                // The longest name a person may have: made, with an organization's name that fits.
+                let long = create_person("L".repeat(200), Vec.filled<u8>(32, 0x64), "")?.id
+                let long_org = sql"SELECT o.name FROM organizations o JOIN memberships m ON m.organization_id = o.id WHERE m.person_id = $long::uuid".scalar<str>()?
+                assert long_org.len() <= api.MAX_NAME_BYTES && long_org.ends_with("'s team")
                 let g_org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $grace::uuid".scalar<str>()?
                 let b_org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $bob::uuid".scalar<str>()?
                 let d_org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $dan::uuid".scalar<str>()?

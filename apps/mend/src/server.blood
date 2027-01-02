@@ -76,11 +76,12 @@ pub fn console_note(web: str, word: str, url: str) -> str {
 
 /// What a start and `status` say while this machine's person has no password yet: a link for their
 /// first sign-in, made now by `mend-server first-link` (one use, a day long, each ending the one
-/// before it), "" once they have a password or when none can be made. `status` makes one whenever
-/// it is run, since someone asked; a start only for a terminal (at boot it writes to the journal),
-/// and otherwise names `mend server status`, making nothing.
-pub fn first_link_note(server: str, root: str, url: str, asked: bool) -> str needs { std.sys.Process, std.sys.Stdio } {
-    let make = asked || std.sys.Stdio.is_tty(2)
+/// before it), "" once they have a password or when none can be made. Only for a terminal: a start
+/// at boot, a cron job or a script writes to a log, where a link would sit working, and each run
+/// would end the one a person may be using. With no terminal it names `mend server status`, and
+/// makes nothing.
+pub fn first_link_note(server: str, root: str, url: str) -> str needs { std.sys.Process, std.sys.Stdio } {
+    let make = std.sys.Stdio.is_tty(2)
     let c = std.sys.command(server)
     c.args = ["first-link", "--key-file", secret_path(root, "access-key"), "--database-url-file", secret_path(root, "database-url")]
     if !make { c.args.push("--look") }
@@ -88,6 +89,13 @@ pub fn first_link_note(server: str, root: str, url: str, asked: bool) -> str nee
     if !succeeded(o) { return "" }
     if !make { return if o.stdout.trim() == "waiting" { "Nobody has a password here yet: run mend server status in a terminal for your sign-in link." } else { "" } }
     first_link_words(o.stdout, url)
+}
+
+/// What a start says of a server already running, with the first sign-in's words after it (`first`,
+/// "" for none).
+pub fn already_running_words(url: str, first: str) -> str {
+    let said = "Mend is already running at $url; nothing changed. mend server status shows each part."
+    if first.is_empty() { said } else { "$said\n$first" }
 }
 
 /// The words for `first-link`'s line (`TOKEN LOGIN`), at `url`: "" for none.
@@ -679,7 +687,8 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
                 return
             }
         }
-        note("Mend is already running at $url_now; nothing changed. mend server status shows each part.")
+        // The server the sign-in page was read from: the first sign-in's link, as a start gives it.
+        note(already_running_words(url_now, first_link_note(progs.server, root, url_now)))
         return
     }
     if keeper is .Some(_) {
@@ -794,7 +803,7 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
     }
     let word = match health_of(inst.server_port) { .Some(h) => h.console.clone(), .None => "" }
     note(console_note(plan.web, word, url))
-    let first = first_link_note(progs.server, root, url, false)
+    let first = first_link_note(progs.server, root, url)
     if !first.is_empty() { note(first) }
     std.sys.Stdio.eprintln("")
     // Once: the logins this machine has, and how to give the server one.
@@ -954,7 +963,7 @@ pub fn server_status() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, s
         row("logs", "", "${std.path.join(root, "logs")}; mend server logs server|node|postgres")
         if !all { std.sys.Stdio.eprintln("Not everything runs. mend server start starts what is stopped; mend server logs shows what a part said.") }
         if h is .Some(_) && plan is .Ok(p) {
-            let first = first_link_note(p.server_bin, root, url, true)
+            let first = first_link_note(p.server_bin, root, url)
             if !first.is_empty() { std.sys.Stdio.eprintln(first) }
         }
         if all { 0u8 } else { 1u8 }

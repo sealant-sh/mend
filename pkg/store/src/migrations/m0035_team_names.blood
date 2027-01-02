@@ -13,5 +13,7 @@ UPDATE organizations o
    AND m.role = 'owner'
    AND o.name = p.name
    AND btrim(p.name) <> ''
+   -- Within an organization's longest name (200 bytes) with "'s team" added: a longer one is left.
+   AND octet_length(p.name) <= 193
    AND (SELECT count(*) FROM memberships x WHERE x.organization_id = o.id AND x.role = 'owner') = 1;
 "#

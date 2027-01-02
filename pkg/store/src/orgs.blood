@@ -519,6 +519,14 @@ pub fn rename_org(g: access.Grant, name: str) -> Renamed needs { sql.Db } fails 
 pub fn team_name(person: str) -> str {
     let n = person.trim()
     if n.is_empty() { return "My team" }
+    // Within the names an organization may have (`api.MAX_NAME_BYTES`): a name at the limit is cut
+    // at a character's edge to leave room for "'s team".
+    let room = api.MAX_NAME_BYTES - 7
+    if n.len() > room {
+        let cut = room
+        while cut > 0 && !n.is_char_boundary(cut) { cut -= 1 }
+        n = n[0..cut].trim()
+    }
     if n.ends_with("s") || n.ends_with("S") { "$n' team" } else { "$n's team" }
 }
 
