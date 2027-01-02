@@ -14,6 +14,7 @@ guest.a queue file that cannot be read keeps every capture it named: nothing is 
 guest.a repository moved away and made again is watched again
 guest.a restore killed at every moment goes on when the guest starts again, and nothing runs before it ends
 guest.a restore that failed is asked again with other heads and restores those, and a chain without a head starts again
+guest.a save worker that does nothing is ended and the save asked again, one that does nothing twice fails in words, and saving goes on
 guest.a tool call waits in the guest until the node answers it, and the answer reaches the agent as one line
 guest.a tree deeper than a save may hold is said, earlier saves stay whole, and saving goes on once it is gone
 guest.a write through a name outside the chain, which no watch sees, is saved by the walk

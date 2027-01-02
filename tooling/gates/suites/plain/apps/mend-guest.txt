@@ -13,6 +13,8 @@ guest.a segment also rotates on its record count
 guest.a store that holds the workspace CA already, its marks lost, is taken as trusted, with no import and no warning
 guest.a user gets its ids and every group it is a member of
 guest.a variable the process sets is kept, and the defaults fill in the rest
+guest.a worker that moves, or waits for the disk, is never stuck however long; one that does nothing is stuck at the limit, counted by looks
+guest.a worker's progress and its disk wait are read from its own /proc files
 guest.an address is written as struct in_addr holds it
 guest.an image with no roots gets a bundle that holds the CA
 guest.an unknown or malformed user is not found
