@@ -62,3 +62,7 @@ test "a start that fails says the step it failed in, in the words its step was s
     assert again.step == "Getting the code: web, 2 of 3" && again.wait_ms == 5_000
     assert start_failed_words(broke("the lease is held")) == "the workspace could not be opened: the lease is held"
 }
+
+test "an agent that never became ready ends its turn naming the step, once, in the words that step was said with" {
+    assert agent_not_started_words("Codex", "writing Codex's settings: no space") == "Codex did not start, in its step \"Starting the agent\": writing Codex's settings: no space"
+}

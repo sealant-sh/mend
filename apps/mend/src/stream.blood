@@ -266,6 +266,8 @@ pub struct Follow {
     pub usage: Option<api.Usage> = .None
     /// That the server is newer than this mend was said already.
     pub told_newer: bool = false
+    /// The agent said something in the turn: a start's step after it shows nothing.
+    pub spoke: bool = false
 }
 
 /// Takes one event. Each sequence number counts once, however often the server sends it. A
@@ -300,14 +302,20 @@ pub fn Follow.take(mut f: Follow, e: SseEvent) -> Seen {
     if ev.turn_id() != f.turn_id { return .Other }
     match ev {
         .Running(_) => .Running,
-        .Step(st) => .Step { words: st.words.clone() },
-        .Text(t) => .Text { text: t.text.clone() },
+        .Step(st) => if f.spoke { .Other } else { .Step { words: st.words.clone() } },
+        .Text(t) => {
+            f.spoke = true
+            .Text { text: t.text.clone() }
+        },
         .Stopping(_) => .Stopping,
         .Settled(s) => {
             f.outcome = .Some(s.outcome.clone())
             .Settled { outcome: s.outcome.clone(), reason: s.reason.clone() }
         },
-        .Item(i) => .Item { item: i.item.clone() },
+        .Item(i) => {
+            f.spoke = true
+            .Item { item: i.item.clone() }
+        },
         .TurnUsageOf(u) => .Usage { usage: u.usage },
         .Request(r) => .Request { request: r.request.clone() },
         .Answer(a) => .Answer { by: a.by.clone(), decision: a.decision.clone(), reason: a.reason.clone() },

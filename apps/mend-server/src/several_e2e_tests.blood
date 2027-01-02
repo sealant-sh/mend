@@ -107,8 +107,9 @@ test "a session of several repositories brings each into its own directory with 
             let (o1, t1, steps1) = several_turn_steps(port, r.key, s1, mut failures)?
             check(mut failures, o1 == "completed", "the turn in a session of two completed: $o1 $t1")
             // Each step of the start said as it began, in a person's words, each repository by its
-            // name and place, all before the agent said anything.
-            check(mut failures, steps1 == "Preparing the workspace | Getting the code: api, 1 of 2 | Getting the code: web, 2 of 2 | Starting the agent | text", "the first start's steps, in order: $steps1")
+            // name and place, and that the agent works once it has the prompt, all before it said
+            // anything.
+            check(mut failures, steps1 == "Preparing the workspace | Getting the code: api, 1 of 2 | Getting the code: web, 2 of 2 | Starting the agent | The agent is working | text", "the first start's steps, in order: $steps1")
             check(mut failures, several_ws(r, s1, "git -C /workspace/repo/api rev-parse HEAD") == sh_out("git -C '$api' rev-parse HEAD"), "api is at /workspace/repo/api, at its commit")
             check(mut failures, several_ws(r, s1, "git -C /workspace/repo/web rev-parse HEAD") == sh_out("git -C '$web' rev-parse HEAD"), "web is at /workspace/repo/web, at its commit")
             check(mut failures, several_ws(r, s1, "test -d /workspace/repo/.git && echo git || echo plain") == "plain", "the top directory is no git repository")

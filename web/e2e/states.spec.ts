@@ -598,6 +598,41 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "session-start-step",
+    says: "A first turn's start, in its step: getting the second of three repositories",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Fix the cart total when a discount applies." })).body.id;
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "workspace", words: "Preparing the workspace" });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "code", words: "Getting the code: api, 1 of 3", name: "api", at: 1, of: 3 });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "code", words: "Getting the code: web, 2 of 3", name: "web", at: 2, of: 3 });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("status").filter({ hasText: "Getting the code: web, 2 of 3…" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-start-failed",
+    says: "A first turn whose start failed, naming the step it failed in",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Fix the cart total when a discount applies." })).body.id;
+      const reason = 'the workspace could not be opened, in its step "Getting the code: docs, 2 of 3": repository docs (/src/docs) couldn\'t be brought in: it is not there';
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "workspace", words: "Preparing the workspace" });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "code", words: "Getting the code: api, 1 of 3", name: "api", at: 1, of: 3 });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "code", words: "Getting the code: docs, 2 of 3", name: "docs", at: 2, of: 3 });
+      appendEvent(pg, server, sid, turn, "turn.settled", { turn_id: turn, outcome: "failed", reason });
+      pg.sql(server.db, `UPDATE turns SET phase = 'settled', outcome = 'failed', settled_at = now() WHERE id = '${turn}'`);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("article", { name: "Turn 1" })).toContainText('in its step "Getting the code: docs, 2 of 3"');
+    },
+  },
+  {
     name: "terminal-intro",
     says: "A session's terminal before any opens: the three things to know where it opens, and Open a terminal",
     terminals: true,

@@ -15,7 +15,8 @@ pub struct TurnOnly { pub turn_id: str }
 /// `turn.step`: a step of the start a turn waits for, said as it begins, for showing only:
 /// nothing decides anything by it, and a client that does not know `step` says `words` or nothing.
 /// `step` is `workspace` (preparing the workspace), `code` (getting the code: `name` and `at` of
-/// `of` when a project has several repositories) or `agent` (starting the agent).
+/// `of` when a project has several repositories), `agent` (starting the agent) or `working` (the
+/// agent has the prompt, and has said nothing yet).
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct TurnStep {
     pub turn_id: str
@@ -33,6 +34,7 @@ pub fn step_words(step: str, name: str, at: u32, of: u32) -> str {
         "workspace" => "Preparing the workspace",
         "code" => if of > 1 && !name.is_empty() { "Getting the code: $name, $at of $of" } else { "Getting the code" },
         "agent" => "Starting the agent",
+        "working" => "The agent is working",
         _ => "Starting",
     }
 }

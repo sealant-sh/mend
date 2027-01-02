@@ -324,7 +324,6 @@ priv fn reply_to(text: str, words: u64) -> str {
     r
 }
 
-/// The text of turn `turn` in `seen`, and how it settled ("" while it has not).
 /// The steps turn `turn`'s start said (`turn.step`), in order, each by its words, and `text` where
 /// the agent first said something: "Preparing the workspace | … | text".
 priv fn turn_steps(seen: [Seen], turn: str) -> str {
@@ -345,6 +344,7 @@ priv fn turn_steps(seen: [Seen], turn: str) -> str {
     std.text.join(said, " | ")
 }
 
+/// The text of turn `turn` in `seen`, and how it settled ("" while it has not).
 priv fn turn_text(seen: [Seen], turn: str) -> (str, str) {
     let text: str = ""
     let outcome: str = ""

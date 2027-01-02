@@ -189,4 +189,7 @@ test "a start's step is the followed turn's to show, in the server's words, what
     // Another turn's is not this one's.
     assert f.take(ev(3, "turn.step", r#"{"turn_id":"t0","step":"agent","words":"Starting the agent"}"#)) == Seen.Other
     assert f.take(ev(2, "turn.step", r#"{"turn_id":"t1","step":"warming","words":"Warming the caches"}"#)) == Seen.Old
+    // Once the agent said something, a step after it shows nothing.
+    assert f.take(ev(4, "turn.text", r#"{"turn_id":"t1","text":"hi"}"#)) == Seen.Text { text: "hi" }
+    assert f.take(ev(5, "turn.step", r#"{"turn_id":"t1","step":"working","words":"The agent is working"}"#)) == Seen.Other
 }
