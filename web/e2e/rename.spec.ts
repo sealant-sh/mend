@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { invite, type Session, signInAs } from "./api.ts";
+import { invite, type Session, settle, signInAs } from "./api.ts";
 import { expect, expectAccessible, test } from "./fixtures.ts";
 import { madeUpPassword, type Person, type Server } from "./rig.ts";
 
@@ -123,6 +123,35 @@ test("Rename… from the inbox row: a dialog, Enter saves, Escape leaves it, and
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Cart rounding");
   await expect(sidebar(page).getByRole("listitem").filter({ hasText: "Cart rounding" })).toBeVisible();
   expect(await titleOnServer(op, sid)).toBe("Cart rounding");
+});
+
+test("the inbox's dialog, and what was typed, outlive its session's turn ending and its row moving group; focus then goes to that group", async ({ page, server, ada, pg }) => {
+  const { op, sid } = await aSession(server, ada, "Fix the cart total");
+  const turn = (await op.get<{ turns: Array<{ id: string }> }>(`/sessions/${sid}`)).body.turns[0]?.id ?? "";
+  expect(turn).not.toBe("");
+  await signIn(page, server, ada);
+  await openRunning(page);
+  const row = sidebar(page).getByRole("listitem").filter({ hasText: "Fix the cart total" });
+  await row.hover();
+  await row.getByRole("button", { name: /more$/ }).click();
+  await page.getByRole("menuitem", { name: "Rename…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Rename the session" });
+  const field = dialog.getByLabel("Name", { exact: true });
+  await field.fill("Cart rounding");
+  // The turn ends while the name is typed: the row leaves Running for Done, which is folded.
+  settle(pg, server, sid, turn);
+  // The modal dialog hides the inbox from roles: its group triggers are read by their words.
+  await expect(sidebar(page).locator("button", { hasText: /^Running/ })).toHaveCount(0);
+  await expect(sidebar(page).locator("button", { hasText: /^Done/ })).toHaveCount(1);
+  await expect(dialog).toBeVisible();
+  await expect(field).toHaveValue("Cart rounding");
+  await field.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('[data-group="done"]')).toBeFocused();
+  expect(await titleOnServer(op, sid)).toBe("Cart rounding");
+  // The row keeps the turn's end, with the new name.
+  await page.locator('[data-group="done"]').click();
+  await expect(sidebar(page).getByRole("list", { name: "Done" }).getByRole("listitem").filter({ hasText: "Cart rounding" })).toBeVisible();
 });
 
 test("another member who sees the session is offered no rename, and sees its new name by the feed", async ({ page, server, ada }) => {

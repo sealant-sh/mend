@@ -22,7 +22,10 @@ import type { Words } from "#/lib/words.ts";
 
 type Saved = { readonly ok: true; readonly name: string } | { readonly ok: false; readonly words: Words } | { readonly ok: "same" };
 
-/** Sends the typed name for `s`: the row takes it at once when the server has it. */
+/**
+ * Sends the typed name for `s`: when the server has it, only the title of the row the list holds
+ * then changes, never the row as it was when Save was pressed (a turn may have ended meanwhile).
+ */
 function useRename(s: SessionSummary) {
   const inbox = useLiveInbox();
   return async (typed: string): Promise<Saved> => {
@@ -31,12 +34,12 @@ function useRename(s: SessionSummary) {
     if (check.kind === "refused") return { ok: false, words: check.words };
     const r = await renameSession(s.id, check.name);
     if (!r.ok) return { ok: false, words: renameSessionRefusal(r.failure) };
-    inbox.apply({ ...s, title: check.name });
+    inbox.retitle(s.id, check.name);
     return { ok: true, name: check.name };
   };
 }
 
-/** The page's heading, and for its owner the control that renames it in place. */
+/** The page's heading, and for its owner the control that renames it in place. Drawn with `key={s.id}`: another session's page starts anew. */
 export function SessionTitle({ s, mine, meta, onEditing }: { readonly s: SessionSummary; readonly mine: boolean; readonly meta: React.ReactNode; readonly onEditing: (editing: boolean) => void }) {
   const save = useRename(s);
   const [editing, setEditing] = useState(false);
@@ -51,14 +54,8 @@ export function SessionTitle({ s, mine, meta, onEditing }: { readonly s: Session
     if (editing) field.current?.select();
     onEditing(editing);
   }, [editing, onEditing]);
-  // Another session's page: nothing of this one's rename stays.
-  const [of, setOf] = useState(s.id);
-  if (of !== s.id) {
-    setOf(s.id);
-    setEditing(false);
-    setFailure(null);
-    setSaid("");
-  }
+  // Gone (another session's page): the header is its own again.
+  useEffect(() => () => onEditing(false), [onEditing]);
   const close = () => {
     back.back();
     setEditing(false);
@@ -147,8 +144,12 @@ export function SessionTitle({ s, mine, meta, onEditing }: { readonly s: Session
   );
 }
 
-/** The inbox row's Rename…: the same name, in a dialog a phone can use. */
-export function RenameDialog({ s, onClose, onRenamed }: { readonly s: SessionSummary; readonly onClose: () => void; readonly onRenamed: (said: string) => void }) {
+/**
+ * The inbox row's Rename…: the same name, in a dialog a phone can use. Drawn by the inbox, never by
+ * the row, so a row that moves group (its turn ended) keeps the dialog and what was typed; on
+ * close, focus goes where the inbox says (`focusAfter`), as the row is then.
+ */
+export function RenameDialog({ s, onClose, onRenamed, focusAfter }: { readonly s: SessionSummary; readonly onClose: () => void; readonly onRenamed: (said: string) => void; readonly focusAfter: () => HTMLElement | null }) {
   const save = useRename(s);
   const [typed, setTyped] = useState(s.title);
   const [failure, setFailure] = useState<Words | null>(null);
@@ -167,7 +168,7 @@ export function RenameDialog({ s, onClose, onRenamed }: { readonly s: SessionSum
   };
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent size="sm" initialFocus={field}>
+      <DialogContent size="sm" initialFocus={field} finalFocus={() => focusAfter() ?? true}>
         <form onSubmit={(e) => void submit(e)} noValidate aria-label="Rename the session">
           <DialogHeader>
             <DialogTitle>Rename the session</DialogTitle>

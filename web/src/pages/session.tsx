@@ -205,6 +205,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
         <PhoneBack to="/" label="Inbox" />
         <Lump status={lumpOf(s, me)} />
         <SessionTitle
+          key={s.id}
           s={s}
           mine={mine}
           onEditing={setRenaming}
