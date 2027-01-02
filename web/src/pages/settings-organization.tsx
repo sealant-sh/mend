@@ -7,9 +7,10 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import type { Failure } from "#/api/client.ts";
 import { renameOrg } from "#/api/routes.ts";
+import { OrgDeleteDialog } from "#/components/deletion-dialogs.tsx";
 import { useFocusBack } from "#/components/focus-back.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
-import { SettingRow, SettingsPage } from "#/components/settings/settings-page.tsx";
+import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { failureOf, orgQuery } from "#/lib/queries.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
 
@@ -35,7 +36,10 @@ export function OrganizationSettings() {
       ) : org.data === undefined ? (
         <QueryError failure={failureOf(org.error)} what="the organization" retry={() => void org.refetch()} retrying={org.isFetching} />
       ) : (
-        <OrgNameRow name={org.data.name} owner={org.data.role === "owner"} />
+        <>
+          <OrgNameRow name={org.data.name} owner={org.data.role === "owner"} />
+          {org.data.role === "owner" ? <OrgDeleteSection id={org.data.id} name={org.data.name} /> : null}
+        </>
       )}
     </SettingsPage>
   );
@@ -129,5 +133,30 @@ function OrgNameRow({ name: now, owner }: { readonly name: string; readonly owne
         </Button>
       </div>
     </form>
+  );
+}
+
+function OrgDeleteSection({ id, name }: { readonly id: string; readonly name: string }) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <SettingSection title="Deleting">
+      <div className="flex items-start gap-8 border-b py-3.5 max-lg:flex-col max-lg:gap-3 max-lg:px-4">
+        <p className="flex-1 text-row text-muted-foreground">Every project, session, machine, invitation, and key in it goes permanently. Repositories on Git hosts aren't touched. This can't be undone.</p>
+        <Button variant="outline" size="sm" className="text-destructive max-lg:h-11" onClick={() => setAsking(true)}>
+          Delete organization…
+        </Button>
+      </div>
+      {asking ? (
+        <OrgDeleteDialog
+          asOperator={false}
+          orgId={id}
+          orgName={name}
+          onClose={() => setAsking(false)}
+          onDeleted={() => {
+            window.location.assign("/sign-in?reason=deleted_org");
+          }}
+        />
+      ) : null}
+    </SettingSection>
   );
 }

@@ -50,3 +50,7 @@
     - text: Owner
     - paragraph: Server
     - text: You are this server's operator.
+  - region "Deleting":
+    - heading "Deleting" [level=2]
+    - paragraph: Your personal data, keys, logins, and private projects go permanently. Sessions in shared projects stay for their organizations. This can't be undone.
+    - button "Delete account…"

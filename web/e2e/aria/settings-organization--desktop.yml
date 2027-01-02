@@ -43,3 +43,7 @@
   - paragraph: Name
   - text: Ada Lovelace's team
   - button "Rename…"
+  - region "Deleting":
+    - heading "Deleting" [level=2]
+    - paragraph: Every project, session, machine, invitation, and key in it goes permanently. Repositories on Git hosts aren't touched. This can't be undone.
+    - button "Delete organization…"

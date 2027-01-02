@@ -24,7 +24,7 @@ const FIRST_TIME = (
 const BUSY_TRIES = 4;
 
 /** Why a page sent the person here, when it says. */
-export type Reason = "reset" | "ended";
+export type Reason = "reset" | "ended" | "deleted_account" | "deleted_org";
 
 /** What a refused sign-in says, by the server's code. */
 export const signInWords = (failure: Failure): Words => {
@@ -100,6 +100,14 @@ export function SignInPage({ reason, next }: { readonly reason: Reason | undefin
       ) : reason === "ended" ? (
         <InlineAlert tone="info" title="You were signed out." className="mb-6 max-lg:text-sm">
           You signed out in another tab, or the sign-in ended: after 7 days unused, when its password changes, or when an owner removes you. Sign in again to go on.
+        </InlineAlert>
+      ) : reason === "deleted_account" ? (
+        <InlineAlert tone="info" title="Your account was deleted." className="mb-6 max-lg:text-sm">
+          Your personal data, private projects, and keys are gone. Sign in with another account if you have one.
+        </InlineAlert>
+      ) : reason === "deleted_org" ? (
+        <InlineAlert tone="info" title="The organization was deleted." className="mb-6 max-lg:text-sm">
+          Your browser sign-in to it ended. Sign in again to open another organization you belong to.
         </InlineAlert>
       ) : null}
       <form aria-label="Sign in" onSubmit={(event) => void submit(event)}>

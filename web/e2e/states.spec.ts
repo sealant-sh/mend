@@ -229,6 +229,36 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "settings-organization-delete",
+    says: "Settings › Organization: Delete organization dialog with impacts, unsaved warning, confirmation, and password field",
+    reach: async ({ page, server, ada }) => {
+      await page.route(
+        (url) => url.pathname === "/org/deletion",
+        (r) =>
+          r.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              id: "org-2",
+              name: "Northwind",
+              projects: 3,
+              sessions: 5,
+              live_sessions: 0,
+              machines: 1,
+              members: 4,
+              unsaved: ["“Fix cart” on laptop has unsaved work after its last save."],
+              lost: "org",
+              code: "123456",
+            }),
+          }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/organization`);
+      await page.getByRole("button", { name: "Delete organization…" }).click();
+      await expect(page.getByRole("alertdialog", { name: "Delete “Northwind”?" })).toBeVisible();
+    },
+  },
+  {
     name: "sign-in-wrong",
     says: "Sign in: a wrong login or password",
     reach: async ({ page, server, ada }) => {
@@ -2255,6 +2285,17 @@ const STATES: ReadonlyArray<State> = [
       await signIn(page, server, ada);
       await page.goto(`${server.url}/settings/account`);
       await expect(page.getByRole("heading", { name: "Account" })).toBeVisible();
+    },
+  },
+  {
+    name: "settings-account-delete-blocked",
+    says: "Settings › Account: Delete account dialog blocked as last operator and sole owner",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/account`);
+      await page.getByRole("button", { name: "Delete account…" }).click();
+      await expect(page.getByRole("alertdialog", { name: "Delete your account?" })).toBeVisible();
+      await expect(page.getByText("You are this server's only operator.")).toBeVisible();
     },
   },
   {

@@ -50,7 +50,7 @@ const rootRoute = createRootRouteWithContext<Context>()({
   pendingComponent: PendingScreen,
 });
 
-const reasonOf = (v: unknown): Reason | undefined => (v === "reset" || v === "ended" ? v : undefined);
+const reasonOf = (v: unknown): Reason | undefined => (v === "reset" || v === "ended" || v === "deleted_account" || v === "deleted_org" ? v : undefined);
 
 const signInRoute = createRoute({
   getParentRoute: () => rootRoute,
