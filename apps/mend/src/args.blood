@@ -292,7 +292,7 @@ priv fn parse_nodes_cmd(args: Vec<str>) -> Cmd fails { Usage } {
             .NodesApprove { code: one(w, topic, "the code the machine shows")? }
         },
         "rename" | "drain" | "undrain" | "limit" | "remove" | "forget" => {
-            let w = words(args, 2, topic, ["--json", "--sessions", "--memory", "--disk", "--confirm"])?
+            let w = words(args, 2, topic, ["--json", "--sessions", "--memory", "--disk", "--standbys", "--confirm"])?
             if w.help { return .Help { topic: "nodes" } }
             let want = if sub == "rename" { 2 } else { 1 }
             if w.operands.len() != want { fail usage(if sub == "rename" { "nodes rename needs the machine and its new name." } else { "$topic needs the machine, as mend nodes names it." }, "nodes") }
@@ -302,7 +302,9 @@ priv fn parse_nodes_cmd(args: Vec<str>) -> Cmd fails { Usage } {
                 change.sessions = if s.is_empty() { -1 } else { (std.num.parse_u64(s) catch { _ => fail usage("--sessions takes a number, 0 for the machine's own.", "nodes") }).to_i64() }
                 change.memory_mib = mib_of(w.values.lookup("--memory") ?? "") ?? fail usage("--memory takes a size such as 4G or 512M, 0 for none.", "nodes")
                 change.disk_mib = mib_of(w.values.lookup("--disk") ?? "") ?? fail usage("--disk takes a size such as 20G, 0 for none.", "nodes")
-                if change.sessions < 0 && change.memory_mib < 0 && change.disk_mib < 0 { fail usage("nodes limit takes --sessions, --memory or --disk.", "nodes") }
+                let sb = w.values.lookup("--standbys") ?? ""
+                change.standbys = if sb.is_empty() { -1 } else { (std.num.parse_u64(sb) catch { _ => fail usage("--standbys takes a number, 0 for none.", "nodes") }).to_i64() }
+                if change.sessions < 0 && change.memory_mib < 0 && change.disk_mib < 0 && change.standbys < 0 { fail usage("nodes limit takes --sessions, --memory, --disk or --standbys.", "nodes") }
             }
             .NodesChange { machine: w.operands[0].clone(), change, json: w.json }
         },
@@ -790,7 +792,7 @@ pub fn help_for(topic: str) -> Option<str> {
                    mend nodes approve <code>
                    mend nodes rename <machine> <name>
                    mend nodes drain | undrain | remove <machine>
-                   mend nodes limit <machine> [--sessions N] [--memory 4G] [--disk 20G]
+                   mend nodes limit <machine> [--sessions N] [--memory 4G] [--disk 20G] [--standbys N]
                    mend nodes forget <machine> [--confirm CODE]
 
             Lists the machines you can see: the organization's and your own, with whose each is,

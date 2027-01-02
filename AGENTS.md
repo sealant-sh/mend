@@ -47,6 +47,9 @@ rules describe `main` and do not apply here.
   that asked); `relay.blood`: every terminal's bytes on one thread that never waits on the
   database, whose access the feeder decides again each second (`termbook.blood`, in `Hub`);
   `standin.blood`: the shell of the test hook `MEND_SERVER_TEST_TERMINALS`. `docs/blood-terminals.md`.
+  `standby.blood`: reconciles each connected machine's hot standby pool (`StandbyWarm`,
+  `StandbyRetire`, `Hello.standbys` orphan cleanup, `claim_standby` at turn dispatch, and
+  `/metrics` gauges/counters). `docs/blood-standbys.md`.
 - `apps/mend-node`: runs sessions on a machine and keeps their durable logs, and relays each
   workspace's saves to the store and the server (`ship.blood`), with its guest's statuses. A new
   workspace of a session that moved comes back from its registered saves (`restore.blood`); a stale
@@ -78,7 +81,10 @@ rules describe `main` and do not apply here.
   the session's person, fetched by id into a kept repository through the workspace's proxy and a
   bridge of its own that lets through one host's `CONNECT` with its token (`forge_fetch.blood`,
   `forge_keep.blood`, `mend-guest bridge`). `docs/blood-kept-packs.md`.
-  `docs/blood-starts.md`. `words.blood`: its codes that may leave; each of
+  `docs/blood-starts.md`. `standby.blood`: warms empty, closed-egress `b-*` standbys on a
+  dedicated worker, scans disk/runtime for `Hello.standbys`, fences late `StandbyRetire` with
+  `is_bound_on_disk`, and binds or cold-rebuilds under the same `b-...` name on `Run`.
+  `docs/blood-standbys.md`. `words.blood`: its codes that may leave; each of
   `serve`'s tasks provides its own export layer (`serve.blood` says why).
 - `apps/mend-guest`: the static daemon inside a workspace. It owns the processes and their output,
   and saves the workspace into a store on its own disk (`saver.blood`, `saves.blood`, `watch.blood`),
@@ -99,7 +105,9 @@ rules describe `main` and do not apply here.
   reads and a cursor that keeps a snapshot (`docs/blood-api.md`, "Session summaries").
 - `pkg/capture`: the capture queue and the server's chain, pure, with their model; what is kept
   (`retain.blood`: `retain` and `PackState`, with the guard's model in `guard_tests.blood`).
-  `pkg/removal`: when a workspace may be removed, the same way. `docs/blood-capture.md` is Phase 3's design, and
+  `pkg/removal`: when a workspace may be removed, the same way. `pkg/standby` and
+  `pkg/standby/model`: pure hot-standby pool state machine and exhaustive `verify` model, backed by
+  `pkg/store/src/standby.blood` (migration 38). `docs/blood-standbys.md`. `docs/blood-capture.md` is Phase 3's design, and
   `docs/blood-capture-step3.md`, `-step4.md` and `-step5.md` what steps 3 to 5 built.
 - `pkg/access`: who may do what to which thing, one pure function (`decide`) with its table, and
   the `Grant` that every store function acting for a person takes, which only `check` makes.

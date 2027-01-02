@@ -153,6 +153,16 @@ pub fn words() -> Vec<str> {
         "unread",
         "turn.give",
         "vm",
+        "node.standby",
+        "node.standby.warm",
+        "node.standby.retire",
+        "node.standby.health",
+        "standby.hit",
+        "standby.miss",
+        "standby.warmed",
+        "standby.lost",
+        "standby.retired",
+        "standby.bound",
     ]
 }
 

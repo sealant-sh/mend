@@ -116,6 +116,7 @@ node.records are changed on disk under their lock, and the serve's start unattac
 node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else
 node.room is made in what is kept together, least recently used first, and only a kept pack's own fault drops it
+node.scan_standbys finds ready, dead, half-booted, and orphan b-* dirs while excluding bound workspaces
 node.the agent starts with the project's variables and secrets, and starts again only for another revision
 node.the agents a session remembers survive a node restart, and records from before them still read
 node.the bridge's host and port come from an https address alone, with no login in it

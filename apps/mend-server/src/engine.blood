@@ -125,6 +125,11 @@ priv struct Link {
     /// What its node may keep, as it was last told (`tell_kept`), and whether it was told at all.
     kept: str = ""
     kept_told: bool = false
+    /// The workspace image and content id this node reported on this channel (`ToServer.Image`).
+    image: str = ""
+    image_id: str = ""
+    /// When `StandbyRetire` was last sent for each retiring standby on this channel (ms).
+    standby_retires_sent: Map<str, u64> = Map.new()
 }
 
 priv fn new_link(raw: i32, node: str, addr: str, now: u64) -> Link {
@@ -166,6 +171,10 @@ priv struct Engine {
     machines: Map<str, store.EngineMachine> = Map.new()
     /// When the nodes connected were last written as heard.
     next_seen_ms: u64 = 0
+    /// When the standby pools of connected nodes are next reconciled, and whether an event asked
+    /// for an immediate pass.
+    next_standbys_ms: u64 = 0
+    standbys_due: bool = true
     /// How long a machine being removed has before it is cut off, in seconds.
     leave_secs: i64 = store.OWNER_LEAVE_SECS
 }
@@ -573,19 +582,33 @@ priv fn on_know(mut e: Engine, i: u64, turn: str, known: bool) needs { sql.Db, H
 priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error, Broke } {
     if m.problem() is .Some(why) { fail Broke { why: "a message with a bad $why" } }
     match m {
-        .Hello { node, sessions, program, platform, slots, sentry, terminals, .. } => {
+        .Hello { node, sessions, program, platform, slots, sentry, terminals, standbys, .. } => {
             if e.links[i].hello { fail Broke { why: "a second hello" } }
             on_hello(mut e, i, node, sessions, program, platform, slots, sentry)?
             adopt_terminals(mut e, i, terminals)?
+            let sb_msgs = reconcile_hello_standbys(e.links[i].node.clone(), e.links[i].image_id.clone(), standbys)?
+            for msg in move sb_msgs { tell(mut e, i, msg) }
+            e.standbys_due = true
         },
         .Room { memory_mib, disk_mib } => {
             if !e.links[i].hello { fail Broke { why: "its room before its hello" } }
-            store.note_room(e.links[i].node, memory_mib, disk_mib)?
+            let node = e.links[i].node.clone()
+            store.note_room(node, memory_mib, disk_mib)?
+            if e.machines.get_view(node) is .Some(m) {
+                let changed: store.EngineMachine = m.to_owned()
+                changed.free_memory_mib = .Some(std.num.min(memory_mib, 1 << 40).to_i64())
+                changed.free_disk_mib = .Some(std.num.min(disk_mib, 1 << 40).to_i64())
+                e.machines.insert(node, changed)
+            }
+            e.standbys_due = true
         },
-        .Image { image, state, why } => {
+        .Image { image, state, why, image_id } => {
             if !e.links[i].hello { fail Broke { why: "its image before its hello" } }
             let node = e.links[i].node.clone()
-            if store.note_image(node, image, state, why)? {
+            let img_changed = e.links[i].image != image || e.links[i].image_id != image_id
+            e.links[i].image = image.clone()
+            e.links[i].image_id = image_id.clone()
+            if store.note_image(node, image, state, why)? || img_changed {
                 std.Log.log(.Info, "server.engine", "node $node's workspace image $image is $state${if why.is_empty() { "" } else { ": $why" }}", [.Str(telemetry.NODE_ID, node), .Str(telemetry.STATE, state)])
                 // Weighed at once: a session waiting for a machine with its image ready goes on.
                 if e.machines.get_view(node) is .Some(m) {
@@ -594,8 +617,27 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
                     changed.image_why = why.clone()
                     e.machines.insert(node.clone(), changed)
                 }
+                e.standbys_due = true
                 Hub.kick()
             }
+        },
+        .StandbyReady { name, image, image_id } => {
+            if !e.links[i].hello { fail Broke { why: "a standby before its hello" } }
+            let msgs = handle_standby_ready(e.links[i].node.clone(), e.links[i].image_id.clone(), name, image, image_id)?
+            for msg in move msgs { tell(mut e, i, msg) }
+            e.standbys_due = true
+        },
+        .StandbyLost { name, why } => {
+            if !e.links[i].hello { fail Broke { why: "a standby before its hello" } }
+            let msgs = handle_standby_lost(e.links[i].node.clone(), name, why)?
+            for msg in move msgs { tell(mut e, i, msg) }
+            e.standbys_due = true
+        },
+        .StandbyRetired { name, token, outcome } => {
+            if !e.links[i].hello { fail Broke { why: "a standby before its hello" } }
+            let _ = e.links[i].standby_retires_sent.remove(name)
+            handle_standby_retired(e.links[i].node.clone(), name, token, outcome)?
+            e.standbys_due = true
         },
         .Entries { session, entries } => {
             if !e.links[i].hello { fail Broke { why: "entries before its hello" } }
@@ -684,7 +726,7 @@ priv fn take_frames(mut e: Engine, i: u64) -> str needs { std.Log, sql.Db, Hub, 
 /// What the server knows of every node a decision about session `s` can weigh: the connected
 /// ones, and the node the session is on, connected or not, each with whether it may run the
 /// session (`session.fit`). Returns them and the session's index.
-priv fn seen_for(e: Engine, current: str, loads: Map<str, i64>, stale: Vec<str>, there: store.NotThere, need: session.Need) -> (Vec<str>, Vec<session.Seen>, u64) needs { std.sys.Clock } {
+priv fn seen_for(e: Engine, current: str, loads: Map<str, i64>, stale: Vec<str>, there: store.NotThere, need: session.Need, ready_standbys: Set<str>) -> (Vec<str>, Vec<session.Seen>, u64) needs { std.sys.Clock } {
     let ids: Vec<str> = []
     let seen: Vec<session.Seen> = []
     let now = now_ms()
@@ -695,7 +737,7 @@ priv fn seen_for(e: Engine, current: str, loads: Map<str, i64>, stale: Vec<str>,
         let load = (loads.lookup(l.node) ?? 0).to_u64()
         let f = fit_of(e, l.node, load, need)
         ids.push(l.node.clone())
-        seen.push(session.Seen { connected: true, away_ms: 0, ended: l.node == current && ended_there(there, l.node, f), load, fit: f })
+        seen.push(session.Seen { connected: true, away_ms: 0, ended: l.node == current && ended_there(there, l.node, f), load, fit: f, standby: ready_standbys.contains(l.node) })
     }
     let at = ids.find_index { x => x == current }
     let idx = match at {
@@ -758,7 +800,15 @@ priv fn placed(mut e: Engine, session_id: str, turn: str, current: str, mut load
     let there = store.not_there(session_id)?
     for b in there.blocked { if !stale.contains(b) { stale.push(b.clone()) } }
     let need = match (store.session_needs([session_id.clone()])?).get_cloned(0) { .Some(n) => n.need(), .None => return "" }
-    let (ids, seen, idx) = seen_for(e, current, loads.of, stale, there, need)
+    let ready_standbys: Set<str> = Set.new()
+    for rp in move store.ready_standby_nodes()? {
+        for l in e.links {
+            if l.hello && !l.replaced && l.node == rp.node_id && !l.image_id.is_empty() && l.image_id == rp.image_id {
+                let _ = ready_standbys.insert(l.node.clone())
+            }
+        }
+    }
+    let (ids, seen, idx) = seen_for(e, current, loads.of, stale, there, need, ready_standbys)
     match session.place(idx, seen) {
         .Stay => current.clone(),
         .To(j) => {
@@ -996,12 +1046,12 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
                     // The same ask as before, when it is still open: a new one when a status
                     // closed it, which the node refuses if its guest took a later one.
                     match store.open_ask(mine.session_id, mine.node, "turn", id)? {
-                        .Opened { inc, ask, .. } => {
+                        .Opened { workspace, inc, ask, .. } => {
                             mine.inc = inc
                             mine.ask = ask
                             std.Log.log(.Info, "server.engine", "turn $id sent again to node ${mine.node}", [.Str(telemetry.SESSION_ID, mine.session_id), .Str(telemetry.TURN_ID, id), .Str(telemetry.NODE_ID, mine.node)], telemetry.passed_parent(mine.trace))
                             ensure_env(mut e, i, mine.session_id)?
-                            tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone(), inc, ask, agent: mine.agent.clone(), approvals: mine.approvals, trace: mine.trace.clone(), repo_was: was_of(mine.repo_was), project: mine.project.clone(), repos: store.run_repositories(mine.session_id)?, model: mine.model.clone(), effort: mine.effort.clone(), named: mine.named })
+                            tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone(), inc, ask, agent: mine.agent.clone(), approvals: mine.approvals, trace: mine.trace.clone(), repo_was: was_of(mine.repo_was), project: mine.project.clone(), repos: store.run_repositories(mine.session_id)?, model: mine.model.clone(), effort: mine.effort.clone(), named: mine.named, workspace })
                         },
                         _ => {
                             e.active.insert(id.clone(), mine)
@@ -1041,10 +1091,25 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
             say_waiting(mut e, row.session_id, row.id, git_reason ?? api.Waiting.GitProbe, git_words)?
             continue
         }
+        // Atomically claim a hot standby on `node` if this session has no live workspace there yet.
+        if !e.links[i].image_id.is_empty() {
+            match store.claim_standby(row.session_id, node, e.links[i].image_id)? {
+                .Claimed { name, .. } => {
+                    Hub.note_standby_claim("hit")
+                    e.standbys_due = true
+                    std.Log.log(.Info, "server.standby", "session ${row.session_id} claimed hot standby $name on node $node", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.NODE_ID, node), .Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.OUTCOME, "standby.hit")])
+                },
+                .NoneReady => {
+                    if e.machines.get_view(node) is .Some(m) && m.standby_target > 0 { Hub.note_standby_claim("miss") }
+                },
+                .AlreadyHasWorkspace { .. } => {},
+                .NoSession => continue,
+            }
+        }
         // The turn's ask, opened on the workspace's row before anything is sent: a workspace being
         // removed takes none, and the turn waits for the next one, which comes back from the saves.
-        let (inc, ask) = match store.open_ask(row.session_id, node, "turn", row.id)? {
-            .Opened { inc, ask, .. } => (inc, ask),
+        let (workspace, inc, ask) = match store.open_ask(row.session_id, node, "turn", row.id)? {
+            .Opened { workspace, inc, ask, .. } => (workspace, inc, ask),
             .Waits { why } => {
                 say_waiting(mut e, row.session_id, row.id, .RemovalHolds, "the prompt waits: $why")?
                 continue
@@ -1068,13 +1133,34 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         tell_kept(mut e, i)?
         // The server's part of a start: from the prompt queued to its node told, on the database's clock.
         std.Log.log(.Info, "server.engine", "turn ${row.id} sent to node $node, ${row.queued_ms} ms after it was queued", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.TURN_ID, row.id), .Str(telemetry.NODE_ID, node), .Str(telemetry.STATE, "turn.queued"), .Uint(telemetry.DURATION_MS, row.queued_ms.to_u64())], telemetry.passed_parent(row.trace))
-        tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), repo_was: was_of(row.repo_was), project: row.project.clone(), repos: store.run_repositories(row.session_id)?, model: row.model.clone(), effort: row.effort.clone(), named: row.named })
+        tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), repo_was: was_of(row.repo_was), project: row.project.clone(), repos: store.run_repositories(row.session_id)?, model: row.model.clone(), effort: row.effort.clone(), named: row.named, workspace })
         e.active.insert(row.id.clone(), Active {
             session_id: row.session_id.clone(), epoch: c.epoch, phase: .Sending, stop: false,
             prompt: row.prompt.clone(), repo: row.repo.clone(), repo_was: row.repo_was.clone(), thread, node, told: true, interrupted: false, inc, ask,
             owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), project: row.project.clone(), model: row.model.clone(), effort: row.effort.clone(), named: row.named,
         })
         Hub.changed(row.session_id)
+    }
+    let now_sb = now_ms()
+    if connected && (e.standbys_due || now_sb >= e.next_standbys_ms) {
+        e.standbys_due = false
+        e.next_standbys_ms = now_sb + STANDBY_TICK_MS
+        if !loads.read {
+            for l in move store.loads()? { loads.of.insert(l.node_id.clone(), l.sessions) }
+            loads.read = true
+        }
+        for i in 0..e.links.len() {
+            if !e.links[i].hello || e.links[i].replaced { continue }
+            let node = e.links[i].node.clone()
+            let cur_image = e.links[i].image.clone()
+            let cur_image_id = e.links[i].image_id.clone()
+            let mach: Option<store.EngineMachine> = match e.machines.get_view(node) { .Some(m) => .Some(m.to_owned()), .None => .None }
+            let active_sessions = std.num.max(loads.of.lookup(node) ?? 0, 0).to_u64()
+            let sent = e.links[i].standby_retires_sent.clone()
+            let msgs = reconcile_node_standbys(node, cur_image, cur_image_id, mach, active_sessions, now_sb, mut sent)?
+            e.links[i].standby_retires_sent = sent
+            for msg in move msgs { tell(mut e, i, msg) }
+        }
     }
 }
 
@@ -1285,6 +1371,7 @@ pub fn run_engine(pool: sql.pg.Pool, mut control: store.Control, handle: http.Se
                 let m: Map<str, store.EngineMachine> = Map.new()
                 for x in list { m.insert(x.id.clone(), x.clone()) }
                 e.machines = m
+                e.standbys_due = true
             }
             let tokens = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try store.node_tokens() }
             if tokens is .Ok(list) {

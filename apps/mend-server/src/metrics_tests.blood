@@ -5,6 +5,8 @@ test "the metrics page counts by route code, status class and outcome, never an 
         requests: counted(counted(counted(counted([], "send_prompt 2xx"), "send_prompt 2xx"), "get_session 4xx"), "list_sessions aborted"),
         refreshes: counted([], "refreshed"),
         turns: counted(counted(counted([], "completed"), "completed"), "failed"),
+        standby_claims: counted(counted([], "hit"), "miss"),
+        standby_retires: counted([], "target_lowered"),
         durations: timed(timed([], "send_prompt", 4_000), "send_prompt", 1_500_000),
         retention_ms: 1_000_000,
         retention_dropped: 7,
@@ -12,7 +14,7 @@ test "the metrics page counts by route code, status class and outcome, never an 
         busy: 3,
         export: telemetry.export.Counts { queued_logs: 40, dropped_logs: 3, failed_spans: 2 },
     }
-    let f = store.MetricFacts { queued: 2, oldest_queued_s: 41, not_saved: 1, oldest_not_saved_s: 600 }
+    let f = store.MetricFacts { queued: 2, oldest_queued_s: 41, not_saved: 1, oldest_not_saved_s: 600, standbys_warming: 1, standbys_ready: 2, standbys_retiring: 0 }
     let page = metrics_page(Scrape { tallies: t, facts: f, pool_in_use: 2, pool_idle: 3, pool_max: 16, streams: 4, terminals: 3, viewers: 2, nodes: 1, slots: slot_rows([("diff", 2), ("hash", 0)]), workers: 18, now_ms: 1_090_000 })?
     let missing: Vec<str> = []
     for want in [
@@ -41,6 +43,12 @@ test "the metrics page counts by route code, status class and outcome, never an 
         "mend_server_nodes_connected 1",
         "mend_server_retention_last_look_seconds 90",
         "mend_server_retention_dropped_total 7",
+        "mend_server_standbys{state=\"warming\"} 1",
+        "mend_server_standbys{state=\"ready\"} 2",
+        "mend_server_standbys{state=\"retiring\"} 0",
+        "mend_server_standby_claims_total{outcome=\"hit\"} 1",
+        "mend_server_standby_claims_total{outcome=\"miss\"} 1",
+        "mend_server_standby_retires_total{reason=\"target_lowered\"} 1",
         "# TYPE mend_server_request_duration_seconds histogram",
         "mend_server_request_duration_seconds_bucket{route=\"send_prompt\",le=\"0.01\"} 1",
         "mend_server_request_duration_seconds_bucket{route=\"send_prompt\",le=\"1\"} 1",

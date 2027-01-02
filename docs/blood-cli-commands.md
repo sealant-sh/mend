@@ -85,7 +85,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `nodes approve` | | | M | | a laptop with a network of its own pairs through Caddy |
 | `nodes drain\|undrain\|remove` | | | S | object | cli rows S |
 | `nodes forget` | `--confirm` | | S | object | cli rows S |
-| `nodes limit` | `--sessions` `--memory` `--disk` | | S | object | cli rows S |
+| `nodes limit` | `--sessions` `--memory` `--disk` `--standbys` | | S | object | cli rows S |
 | `nodes rename` | | | S | object | cli rows S |
 | `operator disable` | | | S | | cli rows S |
 | `operator enable` | | | S | | cli rows S |

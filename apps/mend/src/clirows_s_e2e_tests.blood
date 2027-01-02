@@ -531,8 +531,8 @@ test "cli rows S: each command that needs only a server, run as built" {
             let dr = as(cli, ada, ["nodes", "drain", "boxy"], "")?
             let ud = as(cli, ada, ["nodes", "undrain", "boxy"], "")?
             check(mut failures, ok(dr) && ok(ud) && !api_get(root, port, ada_key, "/machines")?.contains("\"drained\":true"), "72: mend nodes drain, then undrain: $dr / $ud")
-            let lm = as(cli, ada, ["nodes", "limit", "boxy", "--sessions", "3", "--memory", "4G", "--disk", "20G"], "")?
-            check(mut failures, ok(lm), "73: mend nodes limit: $lm")
+            let lm = as(cli, ada, ["nodes", "limit", "boxy", "--sessions", "3", "--memory", "4G", "--disk", "20G", "--standbys", "2"], "")?
+            check(mut failures, ok(lm) && api_get(root, port, ada_key, "/machines")?.contains("\"standby_target\":2"), "73: mend nodes limit: $lm")
             let f1 = as(cli, ada, ["nodes", "forget", "boxy"], "")?
             let fcode = code_in("${f1.out} ${f1.err}", "")
             let f2 = as(cli, ada, ["nodes", "forget", "boxy", "--confirm", fcode.clone()], "")?

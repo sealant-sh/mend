@@ -271,4 +271,8 @@ test "placement, step by step" {
     assert away_ms(100_000, 0, 95_000) == 5_000
     assert away_ms(100_000, 98_000, 95_000) == 2_000
     assert away_ms(100_000, 0, 120_000) == 0
+    // Among fitting nodes, one with a ready standby wins; a drained node with a standby never does.
+    assert place(NO_NODE, [Seen { connected: true, load: 0 }, Seen { connected: true, load: 2, standby: true }]) == Place.To(1)
+    assert place(NO_NODE, [Seen { connected: true, load: 1, standby: true }, Seen { connected: true, load: 0, standby: true }]) == Place.To(1)
+    assert place(NO_NODE, [Seen { connected: true, load: 0 }, Seen { connected: true, load: 0, fit: .Drained, standby: true }]) == Place.To(0)
 }

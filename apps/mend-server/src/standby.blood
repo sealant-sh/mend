@@ -1,0 +1,274 @@
+namespace mend.server
+
+// Hot standby pool reconciliation on the server engine (Phase 4.3a).
+//
+// Each function delegates its state transitions to `store`'s Postgres transactions (which in turn
+// delegate to `pkg/standby`'s pure functions) and returns the `nodeproto.ToNode` messages for the
+// engine to queue on the node's channel.
+
+/// How often the engine reconciles each connected node's standby pool.
+pub const STANDBY_TICK_MS: u64 = 2_000
+/// How long a `warming` standby may wait before the server retires it (`Timeout`).
+pub const STANDBY_WARM_TIMEOUT_S: i64 = 120
+/// How often an unanswered `StandbyRetire` is re-sent on the same channel.
+pub const STANDBY_RETIRE_RETRY_MS: u64 = 5_000
+
+/// Reconciles `Hello.standbys` from `node` against Postgres. Retires half-booted or dead remnants
+/// (`!mark.ready`), DB standbys missing from the node, and unknown unbound `b-*` orphans on disk;
+/// re-sends `StandbyRetire` for any `retiring` rows; promotes `warming` standbys that finished
+/// warming while the link was down. Never retires a `claimed` standby or any `workspaces` row.
+pub fn reconcile_hello_standbys(node: str, cur_image_id: str, marks: Vec<nodeproto.StandbyMark>) -> Vec<nodeproto.ToNode> needs { std.Log, sql.Db, Hub } fails { sql.Error } {
+    let out: Vec<nodeproto.ToNode> = []
+    let rows = store.live_standbys(node)?
+    let by_name: Map<str, store.StandbyRow> = Map.new()
+    for r in rows { by_name.insert(r.name.clone(), r.clone()) }
+    let seen: Set<str> = Set.new()
+    for m in marks {
+        let _ = seen.insert(m.name.clone())
+        match by_name.get_view(m.name) {
+            .Some(rv) => {
+                let r = rv.to_owned()
+                if r.state == "warming" {
+                    if m.ready && !m.image_id.is_empty() && m.image == r.image {
+                        // If the node has not yet sent `Image` on this link, accept `m.image_id`
+                        // here; the imminent `Image` message will trigger `ImageChanged` if stale.
+                        let expected = if cur_image_id.is_empty() { m.image_id.clone() } else { cur_image_id.clone() }
+                        if store.standby_ready(store.StandbyReadyIn { id: r.id.clone(), node: node.clone(), image_id: m.image_id.clone(), current_image_id: expected })? is .Some(updated) {
+                            if updated.state == "retiring" {
+                                Hub.note_standby_retire("image_changed")
+                                out.push(.StandbyRetire { name: updated.name, token: updated.retire_token.to_u64() })
+                            }
+                        }
+                    } else if !m.ready {
+                        if store.standby_retire(r.id.clone(), .Lost)? is .Some((_, tok)) {
+                            Hub.note_standby_retire("lost")
+                            out.push(.StandbyRetire { name: r.name.clone(), token: tok.to_u64() })
+                        }
+                    }
+                } else if r.state == "ready" {
+                    if !m.ready {
+                        if store.standby_retire(r.id.clone(), .Lost)? is .Some((_, tok)) {
+                            Hub.note_standby_retire("lost")
+                            out.push(.StandbyRetire { name: r.name.clone(), token: tok.to_u64() })
+                        }
+                    }
+                } else if r.state == "retiring" {
+                    out.push(.StandbyRetire { name: r.name.clone(), token: r.retire_token.to_u64() })
+                }
+            },
+            .None => {
+                // Not a live standby row: only suppress retirement when it is `claimed` or
+                // already belongs to `workspaces`; a `retired` row or unknown disk remnant must
+                // still be retired so no unbound `b-*` leaks on disk.
+                let claimed = match store.standby_by_name(node, m.name)? {
+                    .Some(sb) => sb.state == "claimed",
+                    .None => false,
+                }
+                let bound = claimed || store.standby_is_workspace(node, m.name)?
+                if !bound {
+                    Hub.note_standby_retire("orphan")
+                    std.Log.log(.Info, "server.standby", "retiring unbound standby remnant ${m.name} reported by node $node", [.Str(telemetry.NODE_ID, node), .Str(telemetry.WORKSPACE_ID, m.name), .Str(telemetry.REASON, "orphan")])
+                    out.push(.StandbyRetire { name: m.name.clone(), token: 1 })
+                }
+            },
+        }
+    }
+    for r in rows {
+        if seen.contains(r.name) { continue }
+        if r.state == "warming" || r.state == "ready" {
+            if store.standby_retire(r.id.clone(), .Lost)? is .Some((_, tok)) {
+                Hub.note_standby_retire("lost")
+                out.push(.StandbyRetire { name: r.name.clone(), token: tok.to_u64() })
+            }
+        } else if r.state == "retiring" {
+            out.push(.StandbyRetire { name: r.name.clone(), token: r.retire_token.to_u64() })
+        }
+    }
+    out
+}
+
+/// Handles `ToServer.StandbyReady` from `node`.
+pub fn handle_standby_ready(node: str, cur_image_id: str, name: str, image: str, image_id: str) -> Vec<nodeproto.ToNode> needs { std.Log, sql.Db, Hub } fails { sql.Error } {
+    let .Some(s) = store.standby_by_name(node, name)? else {
+        if !store.standby_is_workspace(node, name)? {
+            Hub.note_standby_retire("orphan")
+            return [.StandbyRetire { name: name.clone(), token: 1 }]
+        }
+        return []
+    }
+    if s.state == "retiring" {
+        return [.StandbyRetire { name: s.name.clone(), token: s.retire_token.to_u64() }]
+    }
+    if s.state != "warming" { return [] }
+    let expected = if cur_image_id.is_empty() { image_id.clone() } else { cur_image_id.clone() }
+    let .Some(updated) = store.standby_ready(store.StandbyReadyIn { id: s.id.clone(), node: node.clone(), image_id: image_id.clone(), current_image_id: expected })? else { return [] }
+    if updated.state == "ready" {
+        std.Log.log(.Info, "server.standby", "standby $name on node $node is ready on $image", [.Str(telemetry.NODE_ID, node), .Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.OUTCOME, "standby.warmed")])
+        Hub.kick()
+        return []
+    }
+    if updated.state == "retiring" {
+        Hub.note_standby_retire("image_changed")
+        std.Log.log(.Info, "server.standby", "standby $name on node $node warmed a stale image; retiring", [.Str(telemetry.NODE_ID, node), .Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.REASON, "image_changed")])
+        return [.StandbyRetire { name: updated.name, token: updated.retire_token.to_u64() }]
+    }
+    []
+}
+
+/// Handles `ToServer.StandbyLost` from `node`.
+pub fn handle_standby_lost(node: str, name: str, why: str) -> Vec<nodeproto.ToNode> needs { std.Log, sql.Db, Hub } fails { sql.Error } {
+    let .Some(s) = store.standby_by_name(node, name)? else { return [] }
+    if s.state == "retiring" {
+        return [.StandbyRetire { name: s.name.clone(), token: s.retire_token.to_u64() }]
+    }
+    if store.standby_retire(s.id.clone(), .Lost)? is .Some((_, tok)) {
+        Hub.note_standby_retire("lost")
+        std.Log.log(.Warn, "server.standby", "standby $name on node $node lost: $why", [.Str(telemetry.NODE_ID, node), .Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.OUTCOME, "standby.lost")])
+        return [.StandbyRetire { name: s.name.clone(), token: tok.to_u64() }]
+    }
+    []
+}
+
+/// Handles `ToServer.StandbyRetired` from `node`.
+pub fn handle_standby_retired(node: str, name: str, token: u64, outcome: str) needs { std.Log, sql.Db } fails { sql.Error } {
+    if outcome == "bound" {
+        std.Log.log(.Error, "server.standby", "node $node refused StandbyRetire for $name (token $token): workspace is bound to a session", [.Str(telemetry.NODE_ID, node), .Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.OUTCOME, "standby.bound"), .Str(telemetry.ERROR_KIND, "refused"), .Str(telemetry.ERROR_PLACE, "server.standby.retired")])
+        return
+    }
+    let parsed: standby.RetireOutcome = if outcome == "removed" { .Removed } else { .Gone }
+    let .Some(s) = store.standby_by_name(node, name)? else { return }
+    if store.standby_complete_retire(s.id.clone(), node, token.to_u32(), parsed)? is .Some(done) {
+        if done.state == "retired" {
+            std.Log.log(.Info, "server.standby", "standby $name on node $node retired ($outcome)", [.Str(telemetry.NODE_ID, node), .Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.OUTCOME, "standby.retired")])
+        }
+    }
+}
+
+/// Periodic reconciliation for one connected node: retries retiring standbys, retires timed-out,
+/// drained, stale-image, or excess standbys, and warms new standbys up to `standby.warm_count`.
+pub fn reconcile_node_standbys(
+    node: str,
+    cur_image: str,
+    cur_image_id: str,
+    machine: Option<store.EngineMachine>,
+    active_sessions: u64,
+    now: u64,
+    mut retires_sent: Map<str, u64>,
+) -> Vec<nodeproto.ToNode> needs { std.Log, sql.Db, Hub } fails { sql.Error } {
+    let out: Vec<nodeproto.ToNode> = []
+    let rows = store.live_standbys(node)?
+    let retiring_names: Set<str> = Set.new()
+    let warming: Vec<store.StandbyRow> = []
+    let ready: Vec<store.StandbyRow> = []
+    let retiring_count: u64 = 0
+
+    let drained = match machine { .Some(m) => m.drained, .None => true }
+    let image_ready = match machine { .Some(m) => m.image_state == "ready", .None => false } && !cur_image.is_empty() && !cur_image_id.is_empty()
+
+    for r in rows {
+        if r.state == "retiring" {
+            retiring_count += 1
+            let _ = retiring_names.insert(r.name.clone())
+            let last = retires_sent.lookup(r.name) ?? 0
+            if last == 0 || now >= last + STANDBY_RETIRE_RETRY_MS {
+                retires_sent.insert(r.name.clone(), now)
+                out.push(.StandbyRetire { name: r.name.clone(), token: r.retire_token.to_u64() })
+            }
+            continue
+        }
+        if drained {
+            if store.standby_retire(r.id.clone(), .Drained)? is .Some((_, tok)) {
+                Hub.note_standby_retire("drained")
+                retiring_count += 1
+                let _ = retiring_names.insert(r.name.clone())
+                retires_sent.insert(r.name.clone(), now)
+                out.push(.StandbyRetire { name: r.name.clone(), token: tok.to_u64() })
+            }
+            continue
+        }
+        if r.state == "warming" && r.age_secs >= STANDBY_WARM_TIMEOUT_S {
+            if store.standby_retire(r.id.clone(), .Timeout)? is .Some((_, tok)) {
+                Hub.note_standby_retire("timeout")
+                std.Log.log(.Warn, "server.standby", "standby ${r.name} on node $node timed out warming after ${r.age_secs} s; retiring", [.Str(telemetry.NODE_ID, node), .Str(telemetry.WORKSPACE_ID, r.name), .Str(telemetry.REASON, "timeout")])
+                retiring_count += 1
+                let _ = retiring_names.insert(r.name.clone())
+                retires_sent.insert(r.name.clone(), now)
+                out.push(.StandbyRetire { name: r.name.clone(), token: tok.to_u64() })
+            }
+            continue
+        }
+        if image_ready && (r.image != cur_image || (r.state == "ready" && r.image_id != cur_image_id)) {
+            if store.standby_retire(r.id.clone(), .ImageChanged)? is .Some((_, tok)) {
+                Hub.note_standby_retire("image_changed")
+                std.Log.log(.Info, "server.standby", "retiring standby ${r.name} on node $node: image changed", [.Str(telemetry.NODE_ID, node), .Str(telemetry.WORKSPACE_ID, r.name), .Str(telemetry.REASON, "image_changed")])
+                retiring_count += 1
+                let _ = retiring_names.insert(r.name.clone())
+                retires_sent.insert(r.name.clone(), now)
+                out.push(.StandbyRetire { name: r.name.clone(), token: tok.to_u64() })
+            }
+            continue
+        }
+        if r.state == "warming" { warming.push(r.clone()) } else if r.state == "ready" { ready.push(r.clone()) }
+    }
+
+    // Prune `retires_sent` entries for standbys no longer retiring.
+    let stale_keys: Vec<str> = []
+    for k in retires_sent.keys_view() { if !retiring_names.contains(k) { stale_keys.push(k.clone()) } }
+    for k in stale_keys { let _ = retires_sent.remove(k) }
+
+    let .Some(m) = machine else { return out }
+    let target = std.num.max(m.standby_target, 0).to_u64()
+
+    // Retire excess standbys when `standby_target` is lowered: newest warming first, then oldest ready.
+    let active = warming.len() + ready.len()
+    if active > target {
+        let drop = active - target
+        while drop > 0 && !warming.is_empty() {
+            let w = warming.pop() ?? break
+            if store.standby_retire(w.id.clone(), .TargetLowered)? is .Some((_, tok)) {
+                Hub.note_standby_retire("target_lowered")
+                retiring_count += 1
+                retires_sent.insert(w.name.clone(), now)
+                out.push(.StandbyRetire { name: w.name.clone(), token: tok.to_u64() })
+            }
+            drop -= 1
+        }
+        let ri: u64 = 0
+        while drop > 0 && ri < ready.len() {
+            let r = ready[ri].clone()
+            ri += 1
+            if store.standby_retire(r.id.clone(), .TargetLowered)? is .Some((_, tok)) {
+                Hub.note_standby_retire("target_lowered")
+                retiring_count += 1
+                retires_sent.insert(r.name.clone(), now)
+                out.push(.StandbyRetire { name: r.name.clone(), token: tok.to_u64() })
+            }
+            drop -= 1
+        }
+        return out
+    }
+
+    if drained || !image_ready || target == 0 { return out }
+    let pm = m.machine(active_sessions)
+    let want = standby.warm_count(standby.PoolRoom {
+        target,
+        active_sessions,
+        active_standbys: active,
+        retiring_standbys: retiring_count,
+        max_sessions: pm.max_sessions,
+        connected: true,
+        drained: false,
+        image_ready: true,
+        reported: pm.reported,
+        free_memory_mib: pm.free_memory_mib,
+        min_memory_mib: pm.min_memory_mib,
+        free_disk_mib: pm.free_disk_mib,
+        min_disk_mib: pm.min_disk_mib,
+    })
+    for _ in 0..want {
+        let sb = store.warm_standby(node, cur_image)?
+        std.Log.log(.Info, "server.standby", "warming standby ${sb.name} on node $node for $cur_image", [.Str(telemetry.NODE_ID, node), .Str(telemetry.WORKSPACE_ID, sb.name), .Str(telemetry.STATE, "warming")])
+        out.push(.StandbyWarm { name: sb.name, image: sb.image })
+    }
+    out
+}

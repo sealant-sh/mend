@@ -20,6 +20,10 @@ pub struct MetricFacts {
     /// since: work at risk. A session idle with its work captured, or saving, is not one.
     pub not_saved: i64 = 0
     pub oldest_not_saved_s: i64 = 0
+    /// Live hot standbys across connected/non-revoked machines, by state.
+    pub standbys_warming: i64 = 0
+    pub standbys_ready: i64 = 0
+    pub standbys_retiring: i64 = 0
 }
 
 pub fn metric_facts() -> MetricFacts needs { sql.Db } fails { sql.Error } {
@@ -29,5 +33,6 @@ pub fn metric_facts() -> MetricFacts needs { sql.Db } fails { sql.Error } {
     // Aged from when it became so: its last `save.settled` of `not_saved`, which a node that keeps
     // failing and saying so does not write again (`save_reported_at` moves with every report).
     let oldest_not_saved_s = sql"SELECT coalesce(max(extract(epoch FROM now() - coalesce((SELECT max(e.created_at) FROM session_events e WHERE e.session_id = s.id AND e.kind = 'save.settled' AND e.data->>'state' = 'not_saved'), s.save_asked_at, s.active_at)))::bigint, 0) FROM sessions s WHERE s.deleted_at IS NULL AND s.save_state = 'not_saved'".scalar<i64>()?
-    MetricFacts { queued, oldest_queued_s, not_saved, oldest_not_saved_s }
+    let sb = standby_counts_all()?
+    MetricFacts { queued, oldest_queued_s, not_saved, oldest_not_saved_s, standbys_warming: sb.warming, standbys_ready: sb.ready, standbys_retiring: sb.retiring }
 }

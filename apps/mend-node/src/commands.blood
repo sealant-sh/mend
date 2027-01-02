@@ -184,19 +184,44 @@ pub fn open_workspace_saying(ctx: Ctx, wanted: Want, up: std.sync.Channel<Up>) -
         },
         .None => WorkspaceRecord { id: w.id.clone(), image: w.image.clone(), repo: w.repo.clone(), user: w.user.clone(), base: "", runtime: ctx.runtime.clone() },
     }
-    // Recorded before the launch, so a node that crashes during it still knows the workspace.
+    // Recorded before the launch, so a node that crashes during it still knows the workspace (and
+    // fences out any late StandbyRetire when binding a claimed standby under the workspace lock).
     save_workspace(dir, rec)?
     let parent = telemetry.passed_parent(w.trace)
     say_step(up, w, "workspace")
-    let made = try {
-        start_image(w, ctx.runtime, parent)?
-        let ws = start_runtime(ctx, w, parent)?
-        if ws.open_network { say_open_network(dir, w.id) }
-        start_guest(w, ctx.runtime, parent)?
-    }
-    let c = match move made {
-        .Ok(c) => c,
-        .Err(b) => fail at_step(b, api.step_words("workspace", "", 0, 0)),
+    let c = if standby.is_standby_name(w.id) && found is .None {
+        remove_standby_record(ctx.root, w.id)
+        match try_bind_standby(ctx, w, parent) {
+            .Some(conn) => conn,
+            .None => {
+                // StandbyLost crossed Run (or the standby died before bind): tear down any broken
+                // runtime under the same workspace lock and cold-boot fresh under the SAME `b-...`
+                // name, never falling back to `s-<session>`.
+                std.Log.log(.Warn, "node.standby", "standby ${w.id} unavailable on bind; cold-booting under the same workspace name", [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.WORKSPACE_ID, w.id), .Str(telemetry.OUTCOME, "standby.miss")])
+                let _ = try runtime.Runtime.remove(w.id) // discard: broken standby may already be absent before fresh cold launch
+                let made = try {
+                    start_image(w, ctx.runtime, parent)?
+                    let ws = start_runtime(ctx, w, parent)?
+                    if ws.open_network { say_open_network(dir, w.id) }
+                    start_guest(w, ctx.runtime, parent)?
+                }
+                match move made {
+                    .Ok(conn) => conn,
+                    .Err(b) => fail at_step(b, api.step_words("workspace", "", 0, 0)),
+                }
+            },
+        }
+    } else {
+        let made = try {
+            start_image(w, ctx.runtime, parent)?
+            let ws = start_runtime(ctx, w, parent)?
+            if ws.open_network { say_open_network(dir, w.id) }
+            start_guest(w, ctx.runtime, parent)?
+        }
+        match move made {
+            .Ok(conn) => conn,
+            .Err(b) => fail at_step(b, api.step_words("workspace", "", 0, 0)),
+        }
     }
     if !rec.base.is_empty() {
         // Its code is in it already: nothing is cloned or restored.

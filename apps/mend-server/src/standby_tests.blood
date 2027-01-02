@@ -1,0 +1,129 @@
+namespace mend.server
+
+// Postgres unit tests for server-side standby reconciliation (`standby.blood`) and
+// `limit_machine(..., standbys)` / `forget_node` integration.
+
+@tag("db")
+test "server standby reconciliation handles hello orphans, half-booted warm crash, target scaling, image change, drain, and bound refusal" {
+    provide { std.sys.Host } {
+        let name = "server standby reconciliation handles hello orphans, half-booted warm crash, target scaling, image change, drain, and bound refusal"
+        let .Some(url) = server_database_url(name) else {
+            assert server_database_unset()
+            return
+        }
+        let base = store.pg_config(url) catch { _ => { assert false; return } }
+        let db_name = store.scratch_name()?
+        let db_url = url_with_database(url, db_name)
+        let _ = store.create_scratch(base, db_name) catch { _ => { assert false; return } }
+        let cfg = store.pg_config(db_url) catch { _ => { let _ = try store.drop_scratch(base, db_name); assert false; return } }
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg)) catch { _ => { let _ = try store.drop_scratch(base, db_name); assert false; return } }
+        let buf = log.Ring.Buffer.new(64)
+        let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool), Hub.Memory, std.Log.Null, log.Ring(buf) } {
+            let r = try {
+                store.migrate()?
+                let node = make_test_node("box-1", 2, 2)?
+        let mach = store.engine_machines()?.find { m => m.id == node }
+        let sent: Map<str, u64> = Map.new()
+
+        // 1. Reconcile warms up to target=2 when 0 sessions are active and max_sessions=2.
+        let m1 = reconcile_node_standbys(node, "mend-base:v1", "sha256:img1", mach.clone(), 0, 1_000, mut sent)?
+        assert m1.len() == 2
+        let sb1 = match m1[0] { .StandbyWarm { name, .. } => name.clone(), _ => "" }
+        let sb2 = match m1[1] { .StandbyWarm { name, .. } => name.clone(), _ => "" }
+        assert standby.is_standby_name(sb1) && standby.is_standby_name(sb2) && sb1 != sb2
+
+        // 2. Node reports sb1 ready; sb2 is still warming.
+        let r1 = handle_standby_ready(node, "sha256:img1", sb1, "mend-base:v1", "sha256:img1")?
+        assert r1.is_empty()
+        let c1 = store.standby_counts(node)?
+        assert c1.ready == 1 && c1.warming == 1
+
+        // 3. max_sessions=2 accounting: with 1 active session + 1 ready standby, session.fit STILL
+        //    accepts a 2nd session (ready standby is claimable capacity), while warming stops at 0
+        //    additional standbys (active_sessions 1 + active_standbys 1 == max_sessions 2).
+        let .Some(sb2_0) = store.standby_by_name(node, sb2)? else { assert false; return }
+        let _ = store.standby_retire(sb2_0.id, .Lost)?
+        let .Some(sb2_row) = store.standby_by_name(node, sb2)? else { assert false; return }
+        let _ = store.standby_complete_retire(sb2_row.id, node, sb2_row.retire_token.to_u32(), .Gone)?
+        let m_cap = reconcile_node_standbys(node, "mend-base:v1", "sha256:img1", mach.clone(), 1, 5_000, mut sent)?
+        assert m_cap.is_empty()
+        let .Some(mach_v) = mach.clone() else { assert false; return }
+        let pm = mach_v.machine(1)
+        assert session.fit(pm, session.Need {}) == session.Fit.Fits
+
+        // 4. Crash mid-StandbyWarm & unknown disk orphan on reconnect (`reconcile_hello_standbys`):
+        //    plant one warming row (reported ready:false) + one unknown orphan b-* on disk.
+        let half = store.warm_standby(node, "mend-base:v1")?
+        let orphan = "b-deadbeefdeadbeefdeadbeefdeadbeef"
+        let h_msgs = reconcile_hello_standbys(node, "sha256:img1", [
+            nodeproto.StandbyMark { name: sb1.clone(), image: "mend-base:v1", image_id: "sha256:img1", ready: true },
+            nodeproto.StandbyMark { name: half.name.clone(), image: "mend-base:v1", image_id: "", ready: false },
+            nodeproto.StandbyMark { name: orphan.clone(), image: "", image_id: "", ready: false },
+        ])?
+        assert h_msgs.len() == 2
+        let retired_names: Set<str> = Set.new()
+        for msg in h_msgs {
+            if msg is .StandbyRetire { name, .. } { let _ = retired_names.insert(name.clone()) }
+        }
+        assert retired_names.contains(half.name) && retired_names.contains(orphan) && !retired_names.contains(sb1)
+
+        // Complete retirement of `half` so only `sb1` remains ready.
+        let .Some(half_now) = store.standby_by_name(node, half.name)? else { assert false; return }
+        handle_standby_retired(node, half.name, half_now.retire_token.to_u64(), "removed")?
+        assert (store.standby_by_name(node, half.name)?).map({ move x => x.state }) == .Some("retired")
+
+        // 4b. A disk remnant for an already-`retired` standby row MUST still be retired on Hello
+        //     so it never leaks on disk.
+        let h_remnant = reconcile_hello_standbys(node, "sha256:img1", [
+            nodeproto.StandbyMark { name: sb1.clone(), image: "mend-base:v1", image_id: "sha256:img1", ready: true },
+            nodeproto.StandbyMark { name: half.name.clone(), image: "mend-base:v1", image_id: "", ready: false },
+        ])?
+        assert h_remnant.len() == 1
+        assert h_remnant[0] == nodeproto.ToNode.StandbyRetire { name: half.name.clone(), token: 1 }
+
+        // 5. Image change retires `sb1` (`image_changed`).
+        let m_img = reconcile_node_standbys(node, "mend-base:v1", "sha256:img2", mach.clone(), 0, 10_000, mut sent)?
+        assert m_img.any({ x => x is .StandbyRetire { name, .. } && name == sb1 })
+        let .Some(sb1_ret) = store.standby_by_name(node, sb1)? else { assert false; return }
+        assert sb1_ret.state == "retiring" && sb1_ret.retire_reason == "image_changed"
+
+        // 6. Defense in depth: `StandbyRetired { outcome: "bound" }` logs an Error record and
+        //    NEVER transitions the row to `retired`.
+        handle_standby_retired(node, sb1, sb1_ret.retire_token.to_u64(), "bound")?
+        let recs = buf.snapshot()
+        assert recs.any({ r => r.level == std.log.Level.Error && r.target == "server.standby" })
+        assert (store.standby_by_name(node, sb1)?).map({ move x => x.state }) == .Some("retiring")
+
+        // 7. Lowering target to 0 retires newest warming first, then oldest ready.
+        let .Some(sb1_done) = store.standby_by_name(node, sb1)? else { assert false; return }
+        handle_standby_retired(node, sb1, sb1_done.retire_token.to_u64(), "removed")?
+        let m_zero = mach_v.clone()
+        m_zero.standby_target = 0
+        let w_extra = store.warm_standby(node, "mend-base:v1")?
+        let m_drop = reconcile_node_standbys(node, "mend-base:v1", "sha256:img2", .Some(m_zero), 0, 20_000, mut sent)?
+        assert m_drop.any({ x => x is .StandbyRetire { name, .. } && name == w_extra.name })
+        assert (store.standby_by_name(node, w_extra.name)?).map({ move x => x.retire_reason }) == .Some("target_lowered")
+
+        // 8. Drained node retires any remaining standbys.
+        let w_dr = store.warm_standby(node, "mend-base:v1")?
+        let m_dr = mach_v.clone()
+        m_dr.drained = true
+        let m_drain = reconcile_node_standbys(node, "mend-base:v1", "sha256:img2", .Some(m_dr), 0, 30_000, mut sent)?
+        assert m_drain.any({ x => x is .StandbyRetire { name, .. } && name == w_dr.name })
+        assert (store.standby_by_name(node, w_dr.name)?).map({ move x => x.retire_reason }) == .Some("drained")
+            }
+            pool.close()
+            r
+        }
+        buf.close()
+        let dropped = try store.drop_scratch(base, db_name)
+        assert dropped.is_ok()
+        if ran is .Err(e) { std.sys.Stdio.eprintln("standby_tests failed: ${std.text.show(e)}") }
+        assert ran.is_ok()
+    }
+}
+
+priv fn make_test_node(name: str, max_sessions: i64, standby_target: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let tok: Vec<u8> = std.crypto.sha256(std.bytes.of_str(name).view_of()).to_vec()
+    sql"INSERT INTO nodes (name, token_sha256, max_sessions, standby_target, slots, free_memory_mib, free_disk_mib, image, image_state, platform) VALUES ($name, $tok, $max_sessions::integer, $standby_target::integer, 8, 8192, 40960, 'mend-base:v1', 'ready', 'linux/amd64') RETURNING id::text".scalar<str>()?
+}

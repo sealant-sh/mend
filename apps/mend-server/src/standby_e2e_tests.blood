@@ -1,0 +1,290 @@
+namespace mend.server
+
+// Real Docker end-to-end and fault tests for hot standbys (Phase 4.3a, ADR 0001):
+// 1. Cold vs hot start latency, hot claim (`b-...` workspace), zero egress before claim,
+//    zero reuse after stop/removal, pool refill, `/metrics` counters, and target lowered to 0.
+// 2. Faults: `StandbyLost` crossing `Run` (dead standby rebuilt cold under the SAME `b-...` name),
+//    crash mid-`StandbyWarm` orphan cleanup on reconnect, and node freeze (`SIGSTOP`) recovery.
+
+priv fn wait_machine_standbys(port: u16, key: str, ready: i64, target: i64, ms: u64) -> Option<api.Machine> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if (try call(port, "GET", "/machines", key, "")).ok() is .Some(res) {
+            if (try std.json.decode<api.MachineList>(res.body)).ok() is .Some(list) {
+                if list.machines.get_cloned(0) is .Some(m) {
+                    if m.standby_target == target && m.standbys_ready == ready && m.standbys_warming == 0 {
+                        return .Some(m)
+                    }
+                }
+            }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(250)
+    }
+}
+
+priv fn first_machine(port: u16, key: str, ms: u64) -> Option<api.Machine> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if (try call(port, "GET", "/machines", key, "")).ok() is .Some(res) {
+            if (try std.json.decode<api.MachineList>(res.body)).ok() is .Some(list) {
+                if list.machines.get_cloned(0) is .Some(m) && m.state == "connected" && m.image_state == "ready" {
+                    return .Some(m)
+                }
+            }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(250)
+    }
+}
+
+priv fn query_session_workspace(db_url: str, sid: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let .Ok(cfg) = try store.pg_config(db_url) else { return "" }
+    provide { tls.Disabled, crypto.Unaudited } {
+        let .Ok(pool) = try sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg)) else { return "" }
+        let res = provide { sql.pg.Pooled(pool) } {
+            try sql"SELECT name FROM workspaces WHERE session_id = $sid::uuid ORDER BY inc DESC LIMIT 1".scalar_opt<str>()
+        }
+        pool.close()
+        match res { .Ok(.Some(n)) => n, _ => "" }
+    }
+}
+
+priv fn query_ready_standbys(db_url: str, node: str) -> Vec<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let .Ok(cfg) = try store.pg_config(db_url) else { return [] }
+    provide { tls.Disabled, crypto.Unaudited } {
+        let .Ok(pool) = try sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(cfg)) else { return [] }
+        let res = provide { sql.pg.Pooled(pool) } {
+            try store.live_standbys(node)
+        }
+        pool.close()
+        let out: Vec<str> = []
+        if res is .Ok(rows) {
+            for r in rows { if r.state == "ready" { out.push(r.name.clone()) } }
+        }
+        out
+    }
+}
+
+priv fn scrape_metrics(port: u16) -> str needs { std.sys.Net, std.sys.Clock } {
+    match try call(port, "GET", "/metrics", "", "") {
+        .Ok(r) if r.status == 200 => r.body,
+        _ => "",
+    }
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "hot standbys warm locked-down, speed up session starts, refill, never reuse, and retire cleanly when lowered to zero" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "hot standbys warm locked-down, speed up session starts, refill, never reuse, and retire cleanly when lowered to zero"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let repo = rig_path(r, "repo")
+        let _ = try std.sys.Fs.make_dir_all(repo)
+        let _ = try make_repo(repo, "normal", 3)
+        let port = free_port(r) catch { _ => { end_rig(r); assert false; return } }
+        let mport = free_port(r) catch { _ => { end_rig(r); assert false; return } }
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--metrics-port", "$mport", "--database-url", r.db_url.clone()], [], server_log) catch { _ => { end_rig(r); assert false; return } }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "server listens")
+        let node = try bg_node_with(r, port, node_log, [], [])
+        let ran = try {
+            let .Some(m0) = first_machine(port, r.key, 60_000) else {
+                failures.push("machine did not connect with ready image")
+                return
+            }
+            let mid = m0.id.clone()
+            check(mut failures, m0.standby_target == 0 && m0.standbys_ready == 0, "default standby_target is 0")
+
+            // 1. Cold start baseline (`standby_target = 0`).
+            let cold_sid = session_on(port, r.key, repo, mut failures)?
+            let t_cold0 = now_ns()
+            let cold_turn = prompt(port, r.key, cold_sid, "cold", mut failures)?
+            let cold_seen = read_until_settled(port, r.key, cold_sid, cold_turn, 180_000)?
+            let cold_ms = (now_ns() - t_cold0) / 1_000_000
+            let (_, cold_out) = turn_text(cold_seen.view_of(), cold_turn)
+            check(mut failures, cold_out == "completed", "cold turn completed: $cold_out")
+            let cold_ws = query_session_workspace(r.db_url, cold_sid)
+            check(mut failures, cold_ws.starts_with("s-"), "cold session uses s-... workspace: $cold_ws")
+
+            // 2. Enable standbys (`standby_target = 2`) and wait for 2 ready standbys.
+            let lim = call(port, "POST", "/machines/$mid", r.key, std.json.encode(api.MachineChange { action: "limit", standbys: 2 }))?
+            check(mut failures, lim.status == 200, "set standby_target=2: ${lim.status} ${lim.body}")
+            let warmed = wait_machine_standbys(port, r.key, 2, 2, 120_000)
+            check(mut failures, warmed.is_some(), "2 standbys warmed and ready")
+
+            // 3. Zero egress before claim: verify on-disk network policy is restricted with empty
+            //    rules, no workspace.json exists yet, and the container has no external network.
+            let ready_list = query_ready_standbys(r.db_url, mid)
+            check(mut failures, ready_list.len() == 2, "2 ready standby rows in Postgres: ${ready_list.len()}")
+            let first_sb = ready_list.get_cloned(0) ?? ""
+            let net_root = std.path.join(rig_path(r, "state"), "${r.kit.runtime}/workspaces/$first_sb")
+            let ws_root = std.path.join(rig_path(r, "state"), "workspaces/$first_sb")
+            let access_json = std.sys.Fs.read_text(std.path.join(net_root, "access.json")) ?? ""
+            check(mut failures, access_json.contains("\"restricted\":true") && access_json.contains("\"rules\":[]"), "unbound standby access.json is closed: $access_json")
+            check(mut failures, !(std.sys.Fs.exists(std.path.join(net_root, "network.json")) ?? true), "unbound standby has no project network.json yet")
+            check(mut failures, !(std.sys.Fs.exists(std.path.join(ws_root, "workspace.json")) ?? true), "unbound standby has no workspace.json yet")
+            let owner = node_owner(r)
+            if r.kit.runtime == "docker" && !owner.is_empty() && !first_sb.is_empty() {
+                let cname = "mend-$owner-$first_sb"
+                let net_mode = sh_out("'${r.kit.docker}' inspect --format '{{.HostConfig.NetworkMode}}' '$cname' 2>/dev/null")
+                check(mut failures, net_mode == "none", "unbound standby container uses --network none: $net_mode")
+            }
+
+            // 4. Hot claim on a new session + latency measurement.
+            let hot_sid = session_on(port, r.key, repo, mut failures)?
+            let t_hot0 = now_ns()
+            let hot_turn = prompt(port, r.key, hot_sid, "hot", mut failures)?
+            let hot_seen = read_until_settled(port, r.key, hot_sid, hot_turn, 180_000)?
+            let hot_ms = (now_ns() - t_hot0) / 1_000_000
+            let (_, hot_out) = turn_text(hot_seen.view_of(), hot_turn)
+            check(mut failures, hot_out == "completed", "hot turn completed: $hot_out")
+            let hot_ws = query_session_workspace(r.db_url, hot_sid)
+            check(mut failures, standby.is_standby_name(hot_ws), "hot session claimed a b-... standby: $hot_ws")
+            std.sys.Stdio.eprintln("standby: cold=${cold_ms}ms hot=${hot_ms}ms workspace=$hot_ws")
+
+            // After claim, its network.json reflects the project policy (Standard -> restricted:false)
+            // and workspace.json is persisted on disk.
+            let bound_net_root = std.path.join(rig_path(r, "state"), "${r.kit.runtime}/workspaces/$hot_ws")
+            let bound_ws_root = std.path.join(rig_path(r, "state"), "workspaces/$hot_ws")
+            check(mut failures, std.sys.Fs.exists(std.path.join(bound_ws_root, "workspace.json")) ?? false, "claimed standby has workspace.json on disk")
+            let bound_net = std.sys.Fs.read_text(std.path.join(bound_net_root, "network.json")) ?? ""
+            check(mut failures, bound_net.contains("\"restricted\":false"), "claimed standby switched to project Standard policy: $bound_net")
+
+            // Pool refills back to 2 ready standbys with fresh names (never reusing `hot_ws`).
+            let refilled = wait_machine_standbys(port, r.key, 2, 2, 120_000)
+            check(mut failures, refilled.is_some(), "pool refilled back to 2 ready standbys")
+            let after_refill = query_ready_standbys(r.db_url, mid)
+            check(mut failures, !after_refill.contains(hot_ws), "claimed standby $hot_ws is never returned to ready pool")
+
+            // 5. Metrics report standby hit and gauge counts.
+            let mtext = scrape_metrics(mport)
+            check(mut failures, mtext.contains("mend_server_standby_claims_total{outcome=\"hit\"} 1"), "metrics report 1 standby hit")
+            check(mut failures, mtext.contains("mend_server_standbys{state=\"ready\"} 2"), "metrics report 2 ready standbys")
+
+            // 6. Lower standby_target to 0 and verify all unbound standbys are retired and removed.
+            let lim0 = call(port, "POST", "/machines/$mid", r.key, std.json.encode(api.MachineChange { action: "limit", standbys: 0 }))?
+            check(mut failures, lim0.status == 200, "set standby_target=0: ${lim0.status}")
+            let zeroed = wait_machine_standbys(port, r.key, 0, 0, 120_000)
+            check(mut failures, zeroed.is_some(), "standby pool drained to 0 ready")
+            let mtext0 = scrape_metrics(mport)
+            check(mut failures, mtext0.contains("mend_server_standby_retires_total{reason=\"target_lowered\"}"), "metrics report target_lowered retires")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran cleanly: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("server said:\n${std.sys.Fs.read_text(server_log) ?? ""}")
+            std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}")
+        }
+        end_rig(r)
+        assert report(failures)
+    }
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "standby faults: StandbyLost crossing Run rebuilds under the same b-... name, mid-warm orphans retire on reconnect, and SIGSTOP recovers" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "standby faults: StandbyLost crossing Run rebuilds under the same b-... name, mid-warm orphans retire on reconnect, and SIGSTOP recovers"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let repo = rig_path(r, "repo")
+        let _ = try std.sys.Fs.make_dir_all(repo)
+        let _ = try make_repo(repo, "normal", 3)
+        let port = free_port(r) catch { _ => { end_rig(r); assert false; return } }
+        let server_log = rig_path(r, "server.log")
+        let node1_log = rig_path(r, "node1.log")
+        let node2_log = rig_path(r, "node2.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log) catch { _ => { end_rig(r); assert false; return } }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "server listens")
+        let node1 = try bg_node_with(r, port, node1_log, [], [])
+        let node2: Option<Bg> = .None
+        let ran = try {
+            let .Some(m0) = first_machine(port, r.key, 60_000) else {
+                failures.push("machine did not connect")
+                return
+            }
+            let mid = m0.id.clone()
+            let lim = call(port, "POST", "/machines/$mid", r.key, std.json.encode(api.MachineChange { action: "limit", standbys: 1 }))?
+            check(mut failures, lim.status == 200, "set standby_target=1")
+            check(mut failures, wait_machine_standbys(port, r.key, 1, 1, 120_000).is_some(), "1 standby ready")
+
+            // 1. Fault: StandbyLost crossing Run — force-remove the standby's container behind the
+            //    node's back right before claiming, then start a session immediately.
+            //    The node MUST bind and cold-boot under the SAME `b-...` workspace name.
+            let ready_before = query_ready_standbys(r.db_url, mid)
+            check(mut failures, ready_before.len() == 1, "1 ready standby before kill")
+            let doomed_sb = ready_before.get_cloned(0) ?? ""
+            let owner = node_owner(r)
+            if r.kit.runtime == "docker" && !owner.is_empty() && !doomed_sb.is_empty() {
+                let _ = sh_out("'${r.kit.docker}' rm --force --volumes 'mend-$owner-$doomed_sb' >/dev/null 2>&1; true")
+            }
+            let sid = session_on(port, r.key, repo, mut failures)?
+            let turn = prompt(port, r.key, sid, "after-killed-standby", mut failures)?
+            let seen = read_until_settled(port, r.key, sid, turn, 180_000)?
+            let (_, out) = turn_text(seen.view_of(), turn)
+            check(mut failures, out == "completed", "turn completed even though standby container died before Run: $out")
+            let actual_ws = query_session_workspace(r.db_url, sid)
+            check(mut failures, actual_ws == doomed_sb, "workspace kept the exact claimed name $doomed_sb (got $actual_ws)")
+
+            // Wait for pool to refill to 1 ready standby.
+            check(mut failures, wait_machine_standbys(port, r.key, 1, 1, 120_000).is_some(), "pool refilled to 1 ready")
+
+            // 2. Fault: freeze node (`SIGSTOP`) while standby is ready, then unfreeze (`SIGCONT`)
+            //    and confirm the pool still serves and retires cleanly.
+            if node1 is .Ok(n) {
+                let _ = signal_bg(n, 19)
+                sleep_ms(1_500) // wait: hold node frozen briefly before SIGCONT
+                let _ = signal_bg(n, 18)
+                check(mut failures, wait_machine_standbys(port, r.key, 1, 1, 60_000).is_some(), "pool stays healthy after SIGSTOP/SIGCONT")
+                kill_bg(n)
+            }
+
+            // 3. Fault: crash mid-StandbyWarm orphan cleanup on reconnect.
+            //    Plant a half-booted standby record (`ready: false`) and an orphan `workspaces/b-*`
+            //    dir on disk while the node is down, then restart the node and verify the server
+            //    retires and deletes both via `Hello.standbys` -> `StandbyRetire`.
+            let rt_root = rig_path(r, "state")
+            let orphan_a = "b-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            let orphan_b = "b-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            std.sys.Fs.make_dir_all(std.path.join(rt_root, "standbys"))?
+            std.sys.Fs.write_atomic(
+                std.path.join(rt_root, "standbys/$orphan_a.json"),
+                std.bytes.of_str("{\"name\":\"$orphan_a\",\"image\":\"${r.kit.image}\",\"image_id\":\"\",\"ready\":false}").view_of(),
+            )?
+            std.sys.Fs.make_dir_all(std.path.join(rt_root, "workspaces/$orphan_b"))?
+
+            node2 = .Some(bg_node_with(r, port, node2_log, [], [])?)
+            let deadline = now_ns() + 60_000_000_000
+            while ((std.sys.Fs.exists(std.path.join(rt_root, "standbys/$orphan_a.json")) ?? true)
+                || (std.sys.Fs.exists(std.path.join(rt_root, "workspaces/$orphan_b")) ?? true))
+                && now_ns() < deadline {
+                sleep_ms(250)
+            }
+            check(mut failures, !(std.sys.Fs.exists(std.path.join(rt_root, "standbys/$orphan_a.json")) ?? true), "half-booted standby record $orphan_a cleaned up on reconnect")
+            check(mut failures, !(std.sys.Fs.exists(std.path.join(rt_root, "workspaces/$orphan_b")) ?? true), "orphan standby dir $orphan_b cleaned up on reconnect")
+            check(mut failures, wait_machine_standbys(port, r.key, 1, 1, 120_000).is_some(), "restarted node warmed 1 fresh standby")
+        }
+        check(mut failures, ran.is_ok() && node1.is_ok(), "faults ran cleanly: ${std.text.show(ran)}")
+        if node2 is .Some(n2) { kill_bg(n2) } else if node1 is .Ok(n1) { kill_bg(n1) }
+        kill_bg(srv)
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("server said:\n${std.sys.Fs.read_text(server_log) ?? ""}")
+            std.sys.Stdio.eprintln("node1 said:\n${std.sys.Fs.read_text(node1_log) ?? ""}")
+            std.sys.Stdio.eprintln("node2 said:\n${std.sys.Fs.read_text(node2_log) ?? ""}")
+        }
+        end_rig(r)
+        assert report(failures)
+    }
+}

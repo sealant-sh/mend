@@ -16,6 +16,8 @@ pub struct ImageState {
     pub image: str
     /// `preparing`, `ready` or `failed`.
     pub state: str
+    /// The prepared image's content id (Docker digest / VM root-disk image id) when `ready`.
+    pub image_id: str = ""
     /// The `serve` start that wrote it (`Serve.start`).
     pub start: str = ""
     /// What it does now, or why it failed, in a person's words.
@@ -64,7 +66,7 @@ pub fn prepare_image_loop(cfg: Serve, stop: std.sync.Channel<u8>) needs { std.Lo
     loop {
         let since = now_ms()
         let done = try prepare_image(cfg, tries)
-        if done is .Ok(true) && cfg.prepare_hold_ms > 0 {
+        if done is .Ok((true, _)) && cfg.prepare_hold_ms > 0 {
             std.Log.log(.Warn, "node.image", "MEND_NODE_TEST_PREPARE_HOLD_MS: the preparation holds ${cfg.prepare_hold_ms} ms")
             match move stop.recv_timeout(cfg.prepare_hold_ms * 1_000_000) {
                 .Err(.Timeout) => {},
@@ -72,8 +74,8 @@ pub fn prepare_image_loop(cfg: Serve, stop: std.sync.Channel<u8>) needs { std.Lo
             }
         }
         match done {
-            .Ok(made) => {
-                save_image_state(root, ImageState { image: cfg.image.clone(), state: "ready", start: cfg.start.clone(), since_ms: since, tries })
+            .Ok((made, image_id)) => {
+                save_image_state(root, ImageState { image: cfg.image.clone(), state: "ready", image_id, start: cfg.start.clone(), since_ms: since, tries })
                 if made { std.Log.log(.Info, "node.image", "the workspace image ${cfg.image} is ready, ${now_ms() - since} ms after its preparation began", [.Str(telemetry.STATE, "ready"), .Uint(telemetry.DURATION_MS, now_ms() - since), .Uint(telemetry.ATTEMPT, tries + 1)]) }
                 return
             },
@@ -94,9 +96,12 @@ pub fn prepare_image_loop(cfg: Serve, stop: std.sync.Channel<u8>) needs { std.Lo
 /// One try: a look first, and if the image is not ready, a disk check, then this version's base
 /// built when the image is it, then the runtime's own `prepare` (a pull of any other image, and for
 /// microVMs the root disk). Whether it made anything.
-priv fn prepare_image(cfg: Serve, tries: u64) -> bool needs { std.Log, runtime.Runtime, std.sys.Fs, std.sys.Clock, linux.Sys } fails { Broke } {
+priv fn prepare_image(cfg: Serve, tries: u64) -> (bool, str) needs { std.Log, runtime.Runtime, std.sys.Fs, std.sys.Clock, linux.Sys } fails { Broke } {
     let here = runtime.Runtime.ready(cfg.image) catch { e => fail broke("looking for ${cfg.image}: ${show_runtime(e)}") }
-    if here { return false }
+    if here {
+        let img = runtime.Runtime.prepare(cfg.image) catch { e => fail broke("image ${cfg.image}: ${show_runtime(e)}") }
+        return (false, img.id)
+    }
     let root = cfg.ctx.root
     let base = cfg.image == runtime.base_tag()
     save_image_state(root, ImageState { image: cfg.image.clone(), state: "preparing", start: cfg.start.clone(), why: if base { "building the workspace image" } else { "getting the workspace image" }, since_ms: now_ms(), tries })
@@ -121,8 +126,11 @@ priv fn prepare_image(cfg: Serve, tries: u64) -> bool needs { std.Log, runtime.R
     let m = std.Log.span_at(.Info, "node.image", sp.context(), "image.make", [.Str(telemetry.RUNTIME, cfg.ctx.runtime)])
     let made = try runtime.Runtime.prepare(cfg.image)
     m.end_with(if made.is_ok() { .Ok } else { .Error }, [])
-    if made is .Err(e) { fail broke("image ${cfg.image}: ${show_runtime(e)}") }
-    true
+    let img = match move made {
+        .Ok(i) => i,
+        .Err(e) => fail broke("image ${cfg.image}: ${show_runtime(e)}"),
+    }
+    (true, img.id)
 }
 
 /// What a slot does about the node's image before it makes a workspace.
