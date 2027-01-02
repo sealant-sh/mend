@@ -201,9 +201,10 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   }
   await tap(bea, /^Change\b/);
   // The landing done: a pull request can be asked for.
-  await bea.getByRole("button", { name: "Open a pull request…" }).waitFor({ timeout: 240_000 }).catch(() => {});
+  await bea.getByRole("button", { name: /^Open a pull/ }).waitFor({ timeout: 240_000 }).catch(() => {});
   await look(bea, "bea-landed");
-  await tap(bea, "Open a pull request…");
+  // A forge Mend can't name (the stand-in's host) is asked "a pull or merge request".
+  await tap(bea, /^Open a pull/);
   await look(bea, "bea-pull-request-form");
   await tap(bea, "Ask for it");
   await expect(bea.getByText(/Pull request|#\d+/).first()).toBeVisible({ timeout: 180_000 });
