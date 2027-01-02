@@ -107,7 +107,7 @@ pub fn stop_answer(actor: access.Actor, id: str) -> http.Outcome needs { sql.Db,
 }
 
 /// A landing's answer again: the landing as it is now.
-pub fn landing_again(m: OpMade, repo: str) -> http.Outcome needs { sql.Db } fails { sql.Error } {
+pub fn landing_again(m: OpMade, repo: str, several: bool = false) -> http.Outcome needs { sql.Db } fails { sql.Error } {
     let .Some(l) = store.landing(m.landing)? else { return not_found() }
-    json_reply(202, landing_view(l, repo))
+    json_reply(202, landing_view_of(l, repo, several)?)
 }

@@ -88,6 +88,7 @@ const LANDINGS: ReadonlyMap<string, Landing> = new Map([
   ["asking", { words: "Asks to push", landed: false, going: true }],
   ["pushing", { words: "Landing", landed: false, going: true }],
   ["pushed", { words: "Landed", landed: true, going: false }],
+  ["partial", { words: "Partially landed", landed: false, going: false }],
   ["nothing", { words: "Nothing new to land", landed: true, going: false }],
   ["refused", { words: "Not landed", landed: false, going: false }],
   ["failed", { words: "Landing failed", landed: false, going: false }],

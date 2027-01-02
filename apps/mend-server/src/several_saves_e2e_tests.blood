@@ -272,17 +272,27 @@ priv fn several_moved(name: str, first: str) -> bool needs { linux.Sys, std.sys.
         several_checkpoints_checked(r, s, first, mut failures)?
         if first == "unborn" { several_refused_checked(r, b, s, mut failures)? }
         if first == "unborn" {
-            // A landing ends refused within seconds, in words.
+            // Turn 5 refused web's checkpoint (`git~1`) while api's succeeded: landing all ends
+            // refused (nothing pushed anywhere), naming web and suggesting `--repository api`;
+            // landing api alone pushes api's branch.
             let t0 = now_ns()
             let landed = land_now(s, "trio")?
             if landing_of(landed) is .Some(l) {
                 let done = wait_landing(s, l.id, 120_000)
                 let ms = (now_ns() - t0) / 1_000_000
-                check(mut failures, done is .Some(d) && d.state == "refused" && d.why == store.SEVERAL_LANDING, "the landing ended refused in words: ${std.text.show(done)}")
-                check(mut failures, ms < 60_000, "within seconds: $ms ms")
-                std.sys.Stdio.eprintln("several: a landing of a session of several ended refused in $ms ms")
+                check(mut failures, done is .Some(d) && d.state == "refused" && d.why.contains("web's checkpoint") && d.why.contains("--repository api"), "the landing of all ended refused because web's checkpoint is refused: ${std.text.show(done)}")
+                check(mut failures, !git_ok(rig_path(r, "api"), "rev-parse --verify refs/heads/mend/trio"), "nothing was pushed to api when web's checkpoint was refused")
+                std.sys.Stdio.eprintln("several: a landing with one refused checkpoint ended refused in $ms ms")
             } else {
                 failures.push("the landing was not taken: ${landed.status} ${landed.body}")
+            }
+            let alone = call(port, "POST", "/sessions/${s.sid}/land", r.key, "{\"name\":\"trio\",\"repository\":\"api\"}")?
+            if landing_of(alone) is .Some(l) {
+                let done = wait_landing(s, l.id, 120_000)
+                check(mut failures, done is .Some(d) && d.state == "pushed" && d.parts.len() == 1 && d.parts[0].repository == "api" && d.parts[0].state == "pushed", "landing api alone succeeded: ${std.text.show(done)}")
+                check(mut failures, git_in(rig_path(r, "api"), "show refs/heads/mend/trio:five.txt") == "five", "api's branch has five.txt")
+            } else {
+                failures.push("the api-only landing was not taken: ${alone.status} ${alone.body}")
             }
             // An export is refused, saying when the code was last saved and that the workspace is
             // left as it is.

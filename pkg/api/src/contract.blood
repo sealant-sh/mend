@@ -173,7 +173,7 @@ priv fn route_contract(r: Route) -> Contract {
         .Recover => on_id([ok(200, .RecoverAnswer)], .Json(.RecoverDraft), [f(409, "conflict"), f(503, "no_store")]),
         .ProjectStore => on_id([ok(200, .StoreBytes)], .None, []),
         .Checkpoints => on_id([ok(200, .CheckpointList)], .None, store_faults()),
-        .Land => with_op(on_id([ok(202, .Landing)], .Json(.LandDraft), join([store_faults(), [f(409, "no_repository"), f(409, "no_change"), f(409, "branch"), f(409, "running"), f(409, "busy"), f(409, "git_login"), f(409, "git_consent"), f(409, "git_without")]]))),
+        .Land => with_op(on_id([ok(202, .Landing)], .Json(.LandDraft), join([store_faults(), [f(404, "no_repository"), f(409, "no_repository"), f(409, "no_change"), f(409, "branch"), f(409, "running"), f(409, "busy"), f(409, "git_login"), f(409, "git_consent"), f(409, "git_without")]]))),
         .Landings => on_id([ok(200, .LandingList)], .None, store_faults()),
         .SignIn => by_secret([ok(200, .Me)], .SignInDraft, [f(401, "wrong"), f(403, "no_organization")]),
         .SignOut => plain([ok(200, .Done)], .None, []),
@@ -244,11 +244,12 @@ priv fn route_contract(r: Route) -> Contract {
         .ConnectGitLogin => plain([ok(201, .GitLoginView)], .Json(.GitLoginDraft), [f(400, "refused"), f(400, "sso"), f(502, "unchecked"), f(503, "busy"), f(503, "no_logins")]),
         .RemoveGitLogin => on_id([ok(200, .GitLoginList)], .None, []),
         .AnswerGit => on_id([ok(200, .GitAnswered)], .Json(.GitAnswerDraft), [f(503, "no_logins")]),
-        .AskPullRequest => with_op(on_id([ok(202, .PullRequest)], .Json(.PullRequestDraft), join([store_faults(), [f(409, "no_landing"), f(409, "not_github"), f(409, "git_login"), f(409, "git_consent"), f(409, "git_without"), f(400, "invalid")]]))),
+        .AskPullRequest => with_op(on_id([ok(202, .PullRequest)], .Json(.PullRequestDraft), join([store_faults(), [f(404, "no_repository"), f(409, "several"), f(409, "no_landing"), f(409, "not_github"), f(409, "git_login"), f(409, "git_consent"), f(409, "git_without"), f(400, "invalid")]]))),
         .PullRequests => on_id([ok(200, .PullRequestList)], .None, store_faults()),
         .PullRequestPreview => {
-            let c = on_id([ok(200, .PullRequestPreview)], .None, join([store_faults(), [f(409, "no_landing"), f(409, "not_github"), f(409, "git_login"), f(409, "git_consent"), f(409, "git_without"), f(400, "invalid"), f(503, "busy")]]))
+            let c = on_id([ok(200, .PullRequestPreview)], .None, join([store_faults(), [f(404, "no_repository"), f(409, "several"), f(409, "no_landing"), f(409, "not_github"), f(409, "git_login"), f(409, "git_consent"), f(409, "git_without"), f(400, "invalid"), f(503, "busy")]]))
             c.query.push(Query { name: "landing", required: false, kind: "string", description: "The landing a pull request would be from; without it, the session's last that pushed." })
+            c.query.push(Query { name: "repository", required: false, kind: "string", description: "Of a session of several, the repository to preview a pull request for, by its name." })
             c.query.push(Query { name: "base", required: false, kind: "string", description: "The branch it would be into; without it, the repository's default branch." })
             c
         },

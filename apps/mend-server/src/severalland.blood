@@ -1,0 +1,714 @@
+namespace mend.server
+
+// Landing of a session of several repositories (docs/blood-repositories.md, PR 5a):
+// one mark, one checkpoint, and one `mend/<name>` across the session's repositories, with a row in
+// `landing_parts` for each repository in scope.
+//
+// Rules held here:
+// 1. A repository with no change plans `nothing` before any look at a login, consent, branch rule
+//    or forge.
+// 2. Files at the top in no repository are in no part, and are named on the landing and the ask.
+// 3. Everything the server can know (refused checkpoint, foreign files, default/session branch,
+//    Git login, consent, secret search, unsearchable push) is checked for every part before the
+//    first push. Only what the forge alone can say may still leave the landing `partial`.
+// 4. Each part's push records its outcome on its own row before the next begins, and checks the
+//    branch first when resuming, so a server killed between parts goes on and pushes none twice.
+
+/// What a person reads of one part of a landing of several repositories.
+pub fn part_view(p: store.LandingPartRow, branch: str) -> api.LandingPart {
+    let words = match p.state {
+        "pending" => "waiting",
+        "ready" => "ready to push ${short(p.commit_id)} to $branch",
+        "pushing" => "putting ${short(p.commit_id)} on $branch",
+        "pushed" => if p.mend_commit { "pushed · $branch · ${short(p.commit_id)} · Mend's commit, for the work left uncommitted" } else { "pushed · $branch · ${short(p.commit_id)} · the agent's own commit" },
+        "nothing" => "nothing new · ${p.why}",
+        "gone" => "removed · ${p.why}",
+        "refused" => "not landed · ${p.why}",
+        "declined" => "not landed · ${p.why}",
+        _ => "failed · ${p.why}",
+    }
+    api.LandingPart {
+        repository: p.name.clone(), url: p.repo_url.clone(), state: p.state.clone(), words,
+        why: p.why.clone(), commit: p.commit_id.clone(), mend_commit: p.mend_commit,
+    }
+}
+
+/// What a person reads of a landing of a session of several repositories, with its parts and what
+/// was beside the repositories. Leads with what was pushed.
+pub fn several_landing_view(l: store.LandingRow, parts: Vec<store.LandingPartRow>, beside: store.Beside) -> api.Landing {
+    let api_parts: Vec<api.LandingPart> = []
+    let pushed_names: Vec<str> = []
+    let ready_names: Vec<str> = []
+    let bad_notes: Vec<str> = []
+    let skipped_notes: Vec<str> = []
+    for p in parts {
+        api_parts.push(part_view(p, l.branch))
+        if p.state == "pushed" { pushed_names.push(p.name.clone()) }
+        else if p.state == "ready" || p.state == "pushing" { ready_names.push(p.name.clone()) }
+        else if p.state == "refused" || p.state == "failed" { bad_notes.push("${p.name} ${p.state}: ${p.why}") }
+        else if p.state == "gone" { skipped_notes.push("${p.name} removed") }
+    }
+    let words = match l.state {
+        "marking" => "waiting for the workspace to save its work",
+        "deriving" => "making checkpoint ${l.checkpoint_n} into a commit for each repository",
+        "committing" => "committing what the session left uncommitted",
+        "asking" => "waiting for the person's answer to the agent's call: ${l.branch} (${std.text.join(ready_names, ", ")})",
+        "pushing" => "putting ${l.branch} on ${std.text.join(if !ready_names.is_empty() { ready_names } else { pushed_names }, ", ")}",
+        "pushed" => {
+            let tail = if skipped_notes.is_empty() { "" } else { " (${std.text.join(skipped_notes, ", ")})" }
+            "pushed · ${l.branch} · ${std.text.join(pushed_names, ", ")}$tail"
+        },
+        "partial" => "partially landed · ${l.branch} · pushed ${std.text.join(pushed_names, ", ")}; ${std.text.join(bad_notes, "; ")} · land again to push the rest",
+        "nothing" => "nothing new · ${l.why}",
+        "refused" => "not landed · ${l.why}",
+        "declined" => "not landed · ${l.why}",
+        _ => "landing failed · ${l.why} · land again to try again",
+    }
+    let named: Vec<str> = []
+    if l.only_repository == 0 {
+        for line in beside.named.lines() { if !line.is_empty() { named.push(line.clone()) } }
+    }
+    api.Landing {
+        id: l.id.clone(), branch: l.branch.clone(), state: l.state.clone(), words, why: l.why.clone(),
+        checkpoint: if l.checkpoint_n > 0 { l.checkpoint_n.to_u64() } else { 0 },
+        commit: l.commit_id.clone(), mend_commit: l.mend_commit, repository: "",
+        asked_at: l.asked_at.clone(), done_at: l.done_at.clone(),
+        by: if l.by_tool { "tool" } else { "person" },
+        parts: api_parts,
+        beside: named,
+        beside_more: if l.only_repository == 0 && beside.more > 0 { .Some(beside.more.to_u64()) } else { .None },
+        beside_cut: if l.only_repository == 0 && beside.cut { .Some(true) } else { .None },
+    }
+}
+
+/// Loads `l`'s view, with its parts and `beside` when `several` is true.
+pub fn landing_view_of(l: store.LandingRow, repo: str, several: bool) -> api.Landing needs { sql.Db } fails { sql.Error } {
+    if !several { return landing_view(l, repo) }
+    let parts = store.landing_parts_of(l.id)?
+    let beside = if l.only_repository == 0 && l.checkpoint_n > 0 { store.checkpoint_beside(l.session_id, l.checkpoint_n)? } else { store.Beside {} }
+    several_landing_view(l, parts, beside)
+}
+
+/// Whether landing `l` of a session of several has any pushing part whose target is a URL: if so,
+/// a pusher handles it so a slow forge never blocks the lander.
+pub fn several_needs_pusher(l: store.LandingRow) -> bool needs { sql.Db } fails { sql.Error } {
+    for p in store.landing_parts_of(l.id)? {
+        if p.state == "pushing" && gitrepo.is_url(p.repo_url) { return true }
+    }
+    false
+}
+
+/// Moves a landing of several out of `deriving`: refuses the whole landing if any repository in
+/// scope has a refused checkpoint; waits while any is still deriving; moves to `committing` once
+/// every repository in scope is `made` or `gone`.
+pub fn step_several_deriving(l: store.LandingRow) -> str needs { sql.Db, Hub } fails { sql.Error } {
+    let all = store.checkpoint_rows(l.session_id, l.checkpoint_n)?
+    let rows: Vec<store.CheckpointRow> = []
+    for row in all {
+        if l.only_repository == 0 || row.repository == l.only_repository { rows.push(row.clone()) }
+    }
+    if rows.is_empty() { return "deriving" }
+    for row in rows {
+        if row.state == "refused" {
+            let bad_name = row.repository_name.clone()
+            let bad_why = row.why.clone()
+            let others: Vec<str> = []
+            if l.only_repository == 0 {
+                for q in rows.view_of() {
+                    if q.state == "made" { others.push("`${api.land_repository_command(l.session_id, q.repository_name)}` lands ${q.repository_name} alone") }
+                }
+            }
+            let rest = if others.is_empty() { "" } else { "; ${std.text.join(others, ", ")}" }
+            let why = "$bad_name's checkpoint ${l.checkpoint_n} could not be made: $bad_why. Nothing was pushed$rest"
+            let _ = store.landing_step(l.id, "deriving", "refused", why, l.mark_n, l.checkpoint_n, "", false)?
+            Hub.changed(l.session_id)
+            return "refused"
+        }
+    }
+    for row in rows {
+        if row.state != "made" && row.state != "gone" {
+            if row.why.len() > 0 && l.age_secs > 600 {
+                let _ = store.landing_step(l.id, "deriving", "failed", "${row.repository_name}'s checkpoint is still not made: ${row.why}", l.mark_n, l.checkpoint_n, "", false)?
+                Hub.changed(l.session_id)
+                return "failed"
+            }
+            return "deriving"
+        }
+    }
+    if !store.landing_step(l.id, "deriving", "committing", "", l.mark_n, l.checkpoint_n, "", false)? { return "deriving" }
+    "committing"
+}
+
+/// Plans, pre-checks and commits each repository in scope of landing `l` of a session of several.
+/// No repository with no change is checked for logins or consents; every repository with a change
+/// is checked before any push begins.
+pub fn commit_several_landing(r: Repos, cfg: LandCfg, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let all_repos = store.session_repositories_of(l.session_id)?
+    let repos: Vec<store.SessionRepoRow> = []
+    for repo in all_repos {
+        if l.only_repository == 0 || repo.position == l.only_repository { repos.push(repo.clone()) }
+    }
+    if repos.is_empty() {
+        let _ = store.landing_step(l.id, "committing", "refused", "the session has no repository to land into", l.mark_n, l.checkpoint_n, "", false)?
+        Hub.changed(l.session_id)
+        return
+    }
+    let init: Vec<(i64, str, str)> = []
+    for repo in repos { init.push((repo.position, repo.name.clone(), repo.url.clone())) }
+    store.ensure_landing_parts(l.id, init)?
+
+    let g = r.git
+    let refusals: Vec<(i64, str, str)> = []
+    let failures: Vec<(i64, str, str)> = []
+    let ready_pos: Vec<i64> = []
+    let ready_names: Vec<str> = []
+    let nothing_whys: Vec<str> = []
+    let single_commit = ""
+    let single_mend = false
+    let pull_existing = false
+
+    for repo in repos {
+        let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n, repo.position)? else {
+            failures.push((repo.position, repo.name.clone(), "its checkpoint ${l.checkpoint_n} is missing"))
+            continue
+        }
+        if cp.state == "gone" {
+            store.landing_part_set(l.id, repo.position, "gone", cp.why, "", "", false, repo.url)?
+            nothing_whys.push("${repo.name} is not in the workspace")
+            continue
+        }
+        if cp.state != "made" {
+            refusals.push((repo.position, repo.name.clone(), "its checkpoint ${l.checkpoint_n} is ${cp.state}: ${cp.why}"))
+            continue
+        }
+        let dir = repo_of_checkpoint(r, c.project_id, cp)
+        let last = store.last_pushed_part(l.session_id, l.branch, repo.position)?
+        let tree_l = if last.is_empty() { "" } else { tree_of(g, dir, last) }
+        if !last.is_empty() && tree_l.is_empty() {
+            failures.push((repo.position, repo.name.clone(), "the commit the last landing to ${l.branch} pushed is not in the server's repository"))
+            continue
+        }
+        let h = cp.head_id.clone()
+        let tree_h = if h.is_empty() { "" } else { tree_of(g, dir, h) }
+        let base = start_of(l.session_id, repo.position)?
+        let tree_base = if base.is_empty() { "" } else { tree_of(g, dir, base) }
+        let h_in_l = !last.is_empty() && !h.is_empty() && is_ancestor(g, dir, h, last)
+        let l_in_h = !last.is_empty() && !h.is_empty() && is_ancestor(g, dir, last, h)
+        // Rule 1: plan first. A repository with no change asks for nothing (no login, consent or
+        // branch rule checked). Foreign files are checked only when there is a change to commit.
+        let planned = plan_landing(cp.tree_id, h, last, tree_h, tree_l, h_in_l, l_in_h, base, tree_base)
+        if planned is .Nothing(why) {
+            if !l.pull_ask.is_empty() && !last.is_empty() {
+                // An agent's `pull_request` on one repository whose branch already holds this work:
+                // still asks to open the pull request from `last`.
+                store.landing_part_set(l.id, repo.position, "ready", "", last, cp.tree_id, false, repo.url)?
+                ready_pos.push(repo.position)
+                ready_names.push(repo.name.clone())
+                single_commit = last.clone()
+                single_mend = false
+                pull_existing = true
+            } else {
+                store.landing_part_set(l.id, repo.position, "nothing", why, last, cp.tree_id, false, repo.url)?
+                nothing_whys.push("${repo.name}: $why")
+            }
+            continue
+        }
+        if cp.foreign_count > 0 {
+            let paths = std.text.join(lines_of(cp.foreign_paths), ", ")
+            refusals.push((repo.position, repo.name.clone(), "${cp.foreign_count} files need the workspace's own clean filter or encoding, which the server does not run: $paths. Commit them in the session (git add runs the filter there), then land again"))
+            continue
+        }
+        // Rule 3: check branch rules, login and consent for every repository with a change before
+        // any push starts.
+        let default = gitrepo.default_branch(g, repo.url)
+        if !default.is_empty() && default == l.branch {
+            refusals.push((repo.position, repo.name.clone(), "${l.branch} is ${repo.name}'s default branch: name another with --as"))
+            continue
+        }
+        if cp.branch == "refs/heads/${l.branch}" {
+            refusals.push((repo.position, repo.name.clone(), "${l.branch} is ${repo.name}'s own branch in the workspace: name another with --as"))
+            continue
+        }
+        if gitrepo.is_url(repo.url) {
+            let d = push_decision(l.by_id, l.session_id, repo.url)?
+            if d.plan != .Push {
+                refusals.push((repo.position, repo.name.clone(), d.words.clone()))
+                continue
+            }
+            if logins.is_none() {
+                refusals.push((repo.position, repo.name.clone(), "this server has no key for Git logins, so it pushes to no URL: its operator must start it with one. Nothing was pushed"))
+                continue
+            }
+        }
+        let (commit, mine) = match planned {
+            .Push(h2) => (h2, false),
+            .Commit(parents) => {
+                let msg = "${landing_subject(store.session_title(l.session_id)?, l.session_id)}\n\nWhat the session left uncommitted at checkpoint ${l.checkpoint_n} (${repo.name}), landed by Mend as the session's owner.\n\nMend-Session: ${l.session_id}\n"
+                let file = gitrepo.input_file(g, std.bytes.of_str(msg).view_of()) catch { e => {
+                    failures.push((repo.position, repo.name.clone(), "cannot write the commit's message: ${std.text.show(e.kind)}"))
+                    continue
+                } }
+                let args: Vec<str> = ["commit-tree", cp.tree_id.clone()]
+                for p in parents {
+                    args.push("-p")
+                    args.push(p.clone())
+                }
+                args.push("-F")
+                args.push(file.clone())
+                let who = if c.owner_name.trim().is_empty() { "Mend user" } else { c.owner_name.trim() }
+                let email = "${c.owner_id}@users.mend.invalid"
+                let date = "@${l.when_secs} +0000"
+                let made = gitrepo.run(g, dir, args.view_of(), "", 4_096, ["GIT_AUTHOR_NAME=$who", "GIT_AUTHOR_EMAIL=$email", "GIT_AUTHOR_DATE=$date", "GIT_COMMITTER_NAME=$who", "GIT_COMMITTER_EMAIL=$email", "GIT_COMMITTER_DATE=$date"])
+                let _ = try std.sys.Fs.remove(file) // discard: scratch message file, whose text is in the commit
+                if !made.ok() {
+                    failures.push((repo.position, repo.name.clone(), "the server's git could not write the commit: ${made.why()}"))
+                    continue
+                }
+                (std.text.from_utf8_lossy(made.out.view_of()).trim(), true)
+            },
+            .Nothing(_) => ("", false),
+        }
+        let refname = "refs/mend/landed/${l.session_id}/${l.seq}"
+        let at = gitrepo.read_ref(g, dir, refname)
+        if at != commit {
+            let u = gitrepo.update_ref(g, dir, refname, commit, at)
+            if !u.ok() {
+                failures.push((repo.position, repo.name.clone(), "${refname} moved while landing: another landing ran at once (${u.why()})"))
+                continue
+            }
+        }
+        store.landing_part_set(l.id, repo.position, "ready", "", commit, cp.tree_id, mine, repo.url)?
+        ready_pos.push(repo.position)
+        ready_names.push(repo.name.clone())
+        single_commit = commit.clone()
+        single_mend = mine
+    }
+
+    if !refusals.is_empty() {
+        let bad_names: Vec<str> = []
+        let reasons: Vec<str> = []
+        for (pos, name, why) in refusals {
+            bad_names.push(name.clone())
+            reasons.push("$name: $why")
+            store.landing_part_set(l.id, pos, "refused", why, "", "", false)?
+        }
+        let held = "not pushed because ${std.text.join(bad_names, ", ")} could not be landed"
+        for pos in ready_pos { let _ = store.landing_part_step(l.id, pos, "ready", "refused", held)? }
+        let others: Vec<str> = []
+        if l.only_repository == 0 {
+            for name in ready_names { others.push("`${api.land_repository_command(l.session_id, name)}` lands $name alone") }
+        }
+        let rest = if others.is_empty() { "" } else { "; ${std.text.join(others, ", ")}" }
+        let _ = store.landing_step(l.id, "committing", "refused", "${std.text.join(reasons, "; ")}. Nothing was pushed$rest", l.mark_n, l.checkpoint_n, "", false)?
+        Hub.changed(l.session_id)
+        return
+    }
+    if !failures.is_empty() {
+        let reasons: Vec<str> = []
+        for (pos, name, why) in failures {
+            reasons.push("$name: $why")
+            store.landing_part_set(l.id, pos, "failed", why, "", "", false)?
+        }
+        for pos in ready_pos { let _ = store.landing_part_step(l.id, pos, "ready", "failed", "not pushed because another repository failed before pushing")? }
+        let _ = store.landing_step(l.id, "committing", "failed", "${std.text.join(reasons, "; ")}. Nothing was pushed", l.mark_n, l.checkpoint_n, "", false)?
+        Hub.changed(l.session_id)
+        return
+    }
+    if ready_pos.is_empty() && !pull_existing {
+        let why = if nothing_whys.len() == 1 { nothing_whys[0].clone() } else { "nothing new to land in any repository" }
+        let _ = store.landing_step(l.id, "committing", "nothing", why, l.mark_n, l.checkpoint_n, "", false)?
+        Hub.changed(l.session_id)
+        return
+    }
+    die_here(cfg, "committed")
+    let top_commit = if ready_pos.len() == 1 { single_commit.clone() } else { "" }
+    let top_mend = ready_pos.len() == 1 && single_mend
+    if l.by_tool {
+        let _ = store.landing_step(l.id, "committing", "asking", "", l.mark_n, l.checkpoint_n, top_commit, top_mend)?
+    } else {
+        store.landing_parts_move(l.id, "ready", "pushing")?
+        let _ = store.landing_step(l.id, "committing", "pushing", "", l.mark_n, l.checkpoint_n, top_commit, top_mend)?
+    }
+}
+
+/// Pushes each `pushing` part of landing `l` of a session of several repositories.
+/// Before the very first push, every pushing part's login, consent and ask bindings are checked;
+/// any failure there refuses the whole landing with nothing pushed. Once pushing starts, each
+/// part's outcome is committed on its own row before the next begins, and resuming checks whether
+/// the branch already holds the commit so a server killed between parts pushes none twice.
+pub fn push_several_landing(r: Repos, cfg: LandCfg, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    hold_push(cfg, l)
+    let parts = store.landing_parts_of(l.id)?
+    let any_pushed = parts.any { p => p.state == "pushed" }
+    // Rule 3: before the first push, re-check every pushing part's login, consent and ask bindings.
+    if !any_pushed {
+        let bad: Vec<(i64, str, str)> = []
+        let ok_pos: Vec<i64> = []
+        for p in parts {
+            if p.state != "pushing" { continue }
+            if !gitrepo.is_url(p.repo_url) {
+                ok_pos.push(p.repository)
+                continue
+            }
+            let current_url = store.session_repo_url(l.session_id, p.name)?
+            let url_now = if current_url.is_empty() { p.repo_url.clone() } else { current_url }
+            let d = push_decision(l.by_id, l.session_id, url_now)?
+            if l.by_tool {
+                let now_login = match d.login { .Some(gl) => gl.account.clone(), .None => "" }
+                match shown_now(p.asked_login, p.repo_url, now_login, url_now) {
+                    .RepositoryChanged => {
+                        bad.push((p.repository, p.name.clone(), REPOSITORY_CHANGED))
+                        continue
+                    },
+                    .LoginChanged => {
+                        bad.push((p.repository, p.name.clone(), LOGIN_CHANGED))
+                        continue
+                    },
+                    .Holds => {},
+                }
+            }
+            if d.plan != .Push {
+                bad.push((p.repository, p.name.clone(), d.words.clone()))
+                continue
+            }
+            if logins.is_none() {
+                bad.push((p.repository, p.name.clone(), "this server has no key for Git logins, so it pushes to no URL: its operator must start it with one. Nothing was pushed"))
+                continue
+            }
+            ok_pos.push(p.repository)
+        }
+        if !bad.is_empty() {
+            let bad_names: Vec<str> = []
+            let reasons: Vec<str> = []
+            for (pos, name, why) in bad {
+                bad_names.push(name.clone())
+                reasons.push("$name: $why")
+                let _ = store.landing_part_step(l.id, pos, "pushing", "refused", why)?
+            }
+            let held = "not pushed because ${std.text.join(bad_names, ", ")} could not be pushed"
+            for pos in ok_pos { let _ = store.landing_part_step(l.id, pos, "pushing", "refused", held)? }
+            let _ = store.landing_step(l.id, "pushing", "refused", "${std.text.join(reasons, "; ")}. Nothing was pushed", l.mark_n, l.checkpoint_n, "", false)?
+            std.Log.log(.Warn, "server.landing", "landing ${l.id} of session ${l.session_id}: refused before first push: ${std.text.join(reasons, "; ")}", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "refused")])
+            Hub.changed(l.session_id)
+            return
+        }
+    }
+
+    // Count remaining parts to push so `between_parts` dies right between two pushes.
+    let left: u64 = 0
+    for p in parts { if p.state == "pushing" { left += 1 } }
+    let refname = "refs/mend/landed/${l.session_id}/${l.seq}"
+
+    for p in parts {
+        if p.state != "pushing" { continue }
+        if !may_still_land(l.by_id, l.session_id)? {
+            let why = "the person who asked for it can no longer land this session: not pushed"
+            store.landing_parts_move(l.id, "pushing", "failed", why)?
+            break
+        }
+        let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n, p.repository)? else {
+            let _ = store.landing_part_step(l.id, p.repository, "pushing", "failed", "its checkpoint is gone")?
+            left -= 1
+            continue
+        }
+        let dir = repo_of_checkpoint(r, c.project_id, cp)
+        let by_url = gitrepo.is_url(p.repo_url)
+        let (target, login, early_refuse): (str, Result<gitrepo.Login, str>, str) = if !by_url {
+            (p.repo_url.clone(), .Ok(gitrepo.Login {}), "")
+        } else {
+            let current_url = store.session_repo_url(l.session_id, p.name)?
+            let url_now = if current_url.is_empty() { p.repo_url.clone() } else { current_url }
+            let d = push_decision(l.by_id, l.session_id, url_now)?
+            let refused_why = ""
+            if l.by_tool {
+                let now_login = match d.login { .Some(gl) => gl.account.clone(), .None => "" }
+                match shown_now(p.asked_login, p.repo_url, now_login, url_now) {
+                    .RepositoryChanged => { refused_why = REPOSITORY_CHANGED },
+                    .LoginChanged => { refused_why = LOGIN_CHANGED },
+                    .Holds => {},
+                }
+            }
+            if refused_why.is_empty() && d.plan != .Push { refused_why = d.words.clone() }
+            let t = match d.url { .Some(u) => u.text(), .None => url_now.clone() }
+            let lg: Result<gitrepo.Login, str> = if !refused_why.is_empty() { .Err(refused_why.clone()) } else {
+                match logins {
+                    .Some(k) => push_login(k, r.git, d, l.session_id),
+                    .None => .Err("this server has no key for Git logins, so it pushes to no URL: its operator must start it with one. Nothing was pushed"),
+                }
+            }
+            (t, lg, refused_why)
+        }
+        let (to, why) = if !early_refuse.is_empty() {
+            ("refused", early_refuse)
+        } else {
+            // Check whether this commit is already on the branch (crash recovery after push, or
+            // `pull_request` on an unchanged already-pushed branch): never pushes twice.
+            let there = if by_url {
+                login is .Ok(_) && gitrepo.branch_at(r.git, target, l.branch, login) == p.commit_id
+            } else {
+                gitrepo.read_ref(r.git, target, "refs/heads/${l.branch}") == p.commit_id
+            }
+            if there { ("pushed", "") } else {
+                match gitrepo.push(r.git, target, dir, refname, l.branch, login) {
+                    .Pushed => ("pushed", ""),
+                    .Diverged { why } => ("refused", "${l.branch} in ${p.name} has commits this landing does not have, and is never forced: land under another name (${api.land_as_command(l.session_id)}). git: ${forge.scrub(why, [])}"),
+                    .Refused { why } => ("refused", why.clone()),
+                    .Failed { why } => if !by_url { ("failed", why.clone()) } else if gitrepo.branch_at(r.git, target, l.branch, login) == p.commit_id { ("pushed", "") } else { push_failed_words(why, l.branch) },
+                }
+            }
+        }
+        die_here(cfg, "pushed")
+        let _ = store.landing_part_step(l.id, p.repository, "pushing", to, why)?
+        left -= 1
+        if to == "pushed" && left > 0 { die_here(cfg, "between_parts") }
+    }
+
+    // Finalize the landing from its parts' outcomes.
+    let done = store.landing_parts_of(l.id)?
+    if done.any({ p => p.state == "pushing" }) { return }
+    let pushed_names: Vec<str> = []
+    let pushed_commits: Vec<(str, bool)> = []
+    let refused_notes: Vec<str> = []
+    let failed_notes: Vec<str> = []
+    for p in done {
+        if p.state == "pushed" {
+            pushed_names.push(p.name.clone())
+            pushed_commits.push((p.commit_id.clone(), p.mend_commit))
+        } else if p.state == "refused" {
+            refused_notes.push("${p.name} refused: ${p.why}")
+        } else if p.state == "failed" {
+            failed_notes.push("${p.name} failed: ${p.why}")
+        }
+    }
+    let bad: Vec<str> = []
+    for x in refused_notes { bad.push(x.clone()) }
+    for x in failed_notes { bad.push(x.clone()) }
+    let (to, why) = if !pushed_names.is_empty() && bad.is_empty() {
+        ("pushed", "")
+    } else if !pushed_names.is_empty() {
+        ("partial", "pushed ${std.text.join(pushed_names, ", ")}; ${std.text.join(bad, "; ")}")
+    } else if !refused_notes.is_empty() && failed_notes.is_empty() {
+        ("refused", std.text.join(refused_notes, "; "))
+    } else if !failed_notes.is_empty() {
+        ("failed", std.text.join(bad, "; "))
+    } else {
+        ("nothing", "nothing new to land in any repository")
+    }
+    let top_commit = if pushed_commits.len() == 1 { pushed_commits[0].0.clone() } else { "" }
+    let top_mend = pushed_commits.len() == 1 && pushed_commits[0].1
+    let _ = store.landing_step(l.id, "pushing", to, why, l.mark_n, l.checkpoint_n, top_commit, top_mend)?
+    std.Log.log(.Info, "server.landing", "landing ${l.id} of session ${l.session_id}: $to ${l.branch} $why", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, to)])
+    Hub.changed(l.session_id)
+}
+
+/// Asks the person about landing `l` of a session of several repositories (an agent's call of
+/// `land` or `pull_request`): searches every ready repository for secrets before asking, refuses
+/// all if any repository holds a secret or cannot be searched, and names files beside the
+/// repositories that won't land.
+pub fn ask_publish_several(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let parts = store.landing_parts_of(l.id)?
+    let ready: Vec<store.LandingPartRow> = []
+    let skipped: Vec<str> = []
+    let trees: Vec<(i64, str)> = []
+    for p in parts {
+        if p.state == "ready" {
+            ready.push(p.clone())
+            trees.push((p.repository, p.tree_id.clone()))
+        } else if p.state == "gone" {
+            skipped.push("${p.name} (removed from workspace)")
+        } else if p.state == "nothing" {
+            skipped.push("${p.name} (no changes)")
+        }
+    }
+    if ready.is_empty() { return end_asking_several(l, "nothing", "nothing new to land in any repository")? }
+    if store.declined_in_turn_parts(l.session_id, l.turn_id, l.branch, trees)? {
+        return end_asking_several(l, "refused", DECLINED_AGAIN)?
+    }
+    let needles = match needles_for(logins, c, l)? {
+        .Ok(n) => n,
+        .Err(why) => return end_asking_several(l, "refused", "nothing was pushed: $why")?,
+    }
+    let g = r.git
+    g.timeout_ms = DIFF_TIMEOUT_MS
+    let pull = l.pull()
+    let ask_parts: Vec<api.PublishPart> = []
+    let all_files: Vec<api.ChangedFile> = []
+    let all_files_cut = false
+    let total_files: u64 = 0
+    let all_forge_runs: Vec<api.ChangedFile> = []
+    let any_unknown = false
+    let total_commits: u64 = 0
+    let all_earlier: Vec<str> = []
+    let any_earlier_cut = false
+    let all_notifies: Vec<str> = []
+    let all_links: Vec<api.AskLink> = []
+    let shown = BaseShown {}
+    let saved_at = ""
+    let first_login = ""
+    let first_repo = ""
+    let first_commit = ""
+
+    for p in ready {
+        let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n, p.repository)? else {
+            return end_asking_several(l, "failed", "${p.name}'s checkpoint is gone")?
+        }
+        if saved_at.is_empty() { saved_at = cp.registered_at.clone() }
+        let dir = repo_of_checkpoint(r, c.project_id, cp)
+        let start = start_of(l.session_id, p.repository)?
+        let algo = algo_named(cp.algo)
+        let base = if start.is_empty() { gitdata.hex(gitdata.object_id(algo, .Tree, []).view_of()) } else { start.clone() }
+        let one_ends = Ends { dir: dir.clone(), base: base.clone(), to: cp.clone(), behind: "" }
+        let (part_files, part_cut) = match change_files_of(g, one_ends) {
+            .Ok(x) => x,
+            .Err(_) => return end_asking_several(l, "failed", "${p.name}'s files could not be listed")?,
+        }
+        let all = match all_changed(g, dir, base, p.commit_id) {
+            .Ok(a) => a,
+            .Err(why) => return end_asking_several(l, "refused", "nothing was pushed: ${p.name}: $why")?,
+        }
+        let links = commit_links(g, dir, p.commit_id)
+        let unknown = links.is_none()
+        if unknown { any_unknown = true }
+        let runs: Vec<str> = match links {
+            .Some(ls) => {
+                let by_path: Map<str, str> = Map.new()
+                for x in ls { by_path.insert(x.path.clone(), x.link.clone()) }
+                let changed: Vec<tools.Changed> = []
+                for path in all { changed.push(tools.Changed { path: path.clone(), link: by_path.lookup(path) ?? "" }) }
+                tools.forge_runs(changed, ls, [], gitlab_includes(g, dir, p.commit_id))
+            },
+            .None => all.clone(),
+        }
+        let pushed = match pushed_objects(g, dir, base, p.commit_id) {
+            .Ok(x) => x,
+            .Err(why) => return end_asking_several(l, "refused", "nothing was pushed: ${p.name}: $why")?,
+        }
+        let places: Vec<(str, Vec<u8>)> = [("the branch's name", std.bytes.of_str(l.branch))]
+        if pull is .Some(pa) {
+            places.push(("the pull request's title", std.bytes.of_str(pa.title)))
+            places.push(("the pull request's description", std.bytes.of_str(pa.body)))
+        }
+        for (what, bytes) in pushed.places { places.push(("${p.name}: $what", bytes.clone())) }
+        let found = tools.find_secrets(places, needles)
+        std.Log.log(if found.is_empty() { .Info } else { .Warn }, "server.tools", "landing ${l.id} (${p.name}): searched ${pushed.objects} objects for ${needles.len()} secrets and logins before asking: ${found.len()} found", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Uint(telemetry.COUNT, found.len()), .Str(telemetry.OUTCOME, if found.is_empty() { "clean" } else { "refused" })])
+        if !found.is_empty() {
+            return end_asking_several(l, "refused", "${p.name}: ${tools.found_words(found)}")?
+        }
+        let (forge_runs, earlier, earlier_cut) = ask_lists(all, runs, part_files, pushed.paths)
+        let login = ""
+        let kind = tools.Forge.Unknown
+        let decision: Option<PushDecision> = if gitrepo.is_url(p.repo_url) { .Some(push_decision(l.by_id, l.session_id, p.repo_url)?) } else { .None }
+        if decision is .Some(d) {
+            if d.plan != .Push { return end_asking_several(l, "refused", "nothing was pushed: ${p.name}: ${d.words}")? }
+            if d.login is .Some(gl) {
+                login = gl.account.clone()
+                kind = match forge.Kind.parse(gl.forge) { .Some(k) => if k == forge.Kind.GitLab { tools.Forge.GitLab } else { tools.Forge.GitHub }, .None => tools.Forge.Unknown }
+            }
+        }
+        store.landing_part_asked_login(l.id, p.repository, login)?
+        if first_repo.is_empty() {
+            first_repo = p.repo_url.clone()
+            first_login = login.clone()
+            first_commit = p.commit_id.clone()
+        }
+        if pull is .Some(pa) {
+            let read: Result<str, str> = match decision { .Some(d) => default_branch_of(logins, d, l.session_id), .None => .Err("${p.name} is not reached over HTTPS") }
+            match ask_base(pa.base, read) {
+                .Shown(b) => { shown = b },
+                .Unread(why) => return end_asking_several(l, "refused", base_unread_words(p.repo_url, why))?,
+            }
+        }
+        let markdown: Vec<str> = []
+        let plain: Vec<str> = []
+        if pull is .Some(pa) {
+            markdown.push(pa.body.clone())
+            plain.push(pa.title.clone())
+            for t in [pa.title.clone(), pa.body.clone()] {
+                for x in tools.links_in(t) { all_links.push(api.AskLink { words: x.words.clone(), address: x.address.clone(), image: x.image }) }
+            }
+        }
+        for m in pushed.messages { plain.push(m.clone()) }
+        let part_notifies = tools.notifies(markdown, kind, plain)
+        for n in part_notifies { if !all_notifies.contains(n) { all_notifies.push(n.clone()) } }
+
+        let prefixed_files: Vec<api.ChangedFile> = []
+        for f in part_files {
+            let x = f.clone()
+            x.repository = p.name.clone()
+            prefixed_files.push(x.clone())
+            let y = x.clone()
+            if ready.len() > 1 {
+                y.path = "${p.name}/${f.path}"
+                if !f.old_path.is_empty() { y.old_path = "${p.name}/${f.old_path}" }
+            }
+            all_files.push(y)
+        }
+        if part_cut { all_files_cut = true }
+        total_files += all.len()
+        total_commits += pushed.commits
+        for f in forge_runs {
+            let y = f.clone()
+            y.repository = p.name.clone()
+            if ready.len() > 1 { y.path = "${p.name}/${f.path}" }
+            all_forge_runs.push(y)
+        }
+        for e in earlier {
+            if all_earlier.len() < ASK_EARLIER_MAX { all_earlier.push(if ready.len() > 1 { "${p.name}/$e" } else { e.clone() }) } else { any_earlier_cut = true }
+        }
+        if earlier_cut { any_earlier_cut = true }
+
+        ask_parts.push(api.PublishPart {
+            name: p.name.clone(), repository: p.repo_url.clone(), login, commit: p.commit_id.clone(),
+            files: prefixed_files, cut: part_cut, files_count: all.len(),
+            forge_runs_count: forge_runs.len(), forge_runs, forge_runs_unknown: unknown,
+            commits: pushed.commits, earlier, earlier_cut,
+            notifies_count: part_notifies.len(), notifies: part_notifies,
+        })
+    }
+
+    let beside = if l.only_repository == 0 { store.checkpoint_beside(l.session_id, l.checkpoint_n)? } else { store.Beside {} }
+    let beside_named: Vec<str> = []
+    for line in beside.named.lines() { if !line.is_empty() { beside_named.push(line.clone()) } }
+
+    let ask = api.PublishAsk {
+        tool: if pull.is_some() { "pull_request" } else { "land" },
+        landing: l.id.clone(), branch: l.branch.clone(),
+        repository: if ready.len() == 1 { first_repo.clone() } else { "" },
+        login: if ready.len() == 1 { first_login.clone() } else { "" },
+        checkpoint: if l.checkpoint_n > 0 { l.checkpoint_n.to_u64() } else { 0 },
+        commit: if ready.len() == 1 { first_commit.clone() } else { "" },
+        saved_at,
+        files: all_files, cut: all_files_cut, files_count: total_files,
+        forge_runs_count: all_forge_runs.len(), forge_runs: all_forge_runs, forge_runs_unknown: any_unknown,
+        commits: total_commits, earlier: all_earlier, earlier_cut: any_earlier_cut,
+        base: shown.base.clone(), base_default: shown.base_default.clone(), base_default_unread: shown.unread,
+        title: match pull { .Some(pa) => pa.title.clone(), .None => "" },
+        body: match pull { .Some(pa) => pa.body.clone(), .None => "" },
+        notifies: all_notifies, links: all_links,
+        parts: ask_parts, skipped,
+        beside: beside_named,
+        beside_more: if l.only_repository == 0 && beside.more > 0 { .Some(beside.more.to_u64()) } else { .None },
+        beside_cut: if l.only_repository == 0 && beside.cut { .Some(true) } else { .None },
+    }
+    let data = bounded_ask(bounded_lists(ask))
+    let names: Vec<str> = []
+    for p in ready { names.push(p.name.clone()) }
+    let title = match pull {
+        .Some(_) => "The agent wants to open a pull request from ${l.branch} into ${shown.base} of ${names[0]} ($first_repo)",
+        .None => if names.len() == 1 { "The agent wants to push ${l.branch} to ${names[0]} ($first_repo)" } else { "The agent wants to push ${l.branch} to ${std.text.join(names, ", ")}" },
+    }
+    if !store.open_publish_request(l.session_id, l.turn_id, l.id, "publish-${l.id}", title, data, store.REQUEST_WAIT_S)? {
+        return end_asking_several(l, "declined", DECLINED_TURN_OVER)?
+    }
+    std.Log.log(.Info, "server.tools", "session ${l.session_id}: landing ${l.id} asks the person across ${names.len()} repositories, $total_files files, $total_commits commits", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, "asked")])
+    Hub.changed(l.session_id)
+    Hub.kick()
+}
+
+priv fn end_asking_several(l: store.LandingRow, to: str, why: str) needs { std.Log, sql.Db, Hub } fails { sql.Error } {
+    store.landing_parts_move(l.id, "ready", to, why)?
+    if store.landing_step(l.id, "asking", to, why, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit)? {
+        std.Log.log(.Info, "server.tools", "landing ${l.id} of session ${l.session_id} ends $to without asking: $why", [.Str(telemetry.SESSION_ID, l.session_id), .Str(telemetry.LANDING_ID, l.id), .Str(telemetry.OUTCOME, to)])
+        Hub.changed(l.session_id)
+    }
+}

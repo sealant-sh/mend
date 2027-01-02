@@ -52,6 +52,7 @@ priv fn end_asking(l: store.LandingRow, to: str, why: str) needs { std.Log, sql.
 /// Asks the person about landing `l`, or refuses it without asking: one the search finds a secret
 /// in, or cannot search, or that the person declined before in the turn.
 pub fn ask_publish(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, l: store.LandingRow) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    if c.several { return ask_publish_several(r, logins, c, l)? }
     let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return end_asking(l, "failed", "its checkpoint is gone")? }
     if store.declined_in_turn(l.session_id, l.turn_id, l.branch, cp.tree_id)? { return end_asking(l, "refused", DECLINED_AGAIN)? }
     let ends = match move ask_ends(c, r, l.checkpoint_n)? {
@@ -239,6 +240,16 @@ pub fn bounded_lists(ask: api.PublishAsk) -> api.PublishAsk {
     let l: Vec<api.AskLink> = []
     for x in a.links { if l.len() < ASK_LINKS_SHOWN { l.push(api.AskLink { words: ask_entry(x.words), address: ask_entry(x.address), image: x.image }) } }
     a.links = l
+    let bounded_parts: Vec<api.PublishPart> = []
+    for p0 in a.parts {
+        let p = p0.clone()
+        p.notifies_count = p.notifies.len()
+        let pn: Vec<str> = []
+        for x in p.notifies { if pn.len() < ASK_NOTIFIED_SHOWN { pn.push(ask_entry(x)) } }
+        p.notifies = pn
+        bounded_parts.push(p)
+    }
+    a.parts = bounded_parts
     a
 }
 
@@ -258,14 +269,43 @@ pub fn bounded_ask(ask: api.PublishAsk) -> str {
         a.cut = true
         text = std.json.encode(a)
     }
+    while text.len() > ASK_BYTES_MAX && a.parts.any({ p => !p.files.is_empty() }) {
+        for i in 0u64..a.parts.len() {
+            if a.parts[i].files.is_empty() { continue }
+            let drop = std.num.max(1, a.parts[i].files.len() / 4)
+            for _ in 0..drop { let _ = try a.parts[i].files.pop() } // discard: said by `cut` and `files_count`
+            a.parts[i].cut = true
+        }
+        text = std.json.encode(a)
+    }
     while text.len() > ASK_BYTES_MAX && !a.forge_runs.is_empty() {
         let _ = try a.forge_runs.pop() // discard: said by `forge_runs_cut` and `forge_runs_count`
         a.forge_runs_cut = true
         text = std.json.encode(a)
     }
+    while text.len() > ASK_BYTES_MAX && a.parts.any({ p => !p.forge_runs.is_empty() }) {
+        for i in 0u64..a.parts.len() {
+            if a.parts[i].forge_runs.is_empty() { continue }
+            let _ = try a.parts[i].forge_runs.pop() // discard: said by `forge_runs_cut` and `forge_runs_count`
+            a.parts[i].forge_runs_cut = true
+        }
+        text = std.json.encode(a)
+    }
     while text.len() > ASK_BYTES_MAX && !a.earlier.is_empty() {
         let _ = try a.earlier.pop() // discard: said by `earlier_cut`
         a.earlier_cut = true
+        text = std.json.encode(a)
+    }
+    while text.len() > ASK_BYTES_MAX && a.parts.any({ p => !p.earlier.is_empty() || !p.notifies.is_empty() }) {
+        for i in 0u64..a.parts.len() {
+            if !a.parts[i].earlier.is_empty() {
+                let _ = try a.parts[i].earlier.pop() // discard: said by `earlier_cut`
+                a.parts[i].earlier_cut = true
+            }
+            if !a.parts[i].notifies.is_empty() {
+                let _ = try a.parts[i].notifies.pop() // discard: said by `notifies_count`
+            }
+        }
         text = std.json.encode(a)
     }
     text

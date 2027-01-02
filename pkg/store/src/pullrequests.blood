@@ -14,6 +14,8 @@ pub struct PullRow {
     pub session_id: str
     pub landing_id: str
     pub repository: str
+    /// Of a session of several, the repository's name (`api`, `web`); "" for a session of one.
+    pub repository_name: str = ""
     pub head: str
     pub base: str
     pub title: str
@@ -50,7 +52,7 @@ pub struct PullRow {
 priv fn pull_select() -> str {
     let asked = iso("p.asked_at")
     let read = iso("p.read_at")
-    "SELECT p.id::text AS id, p.forge, p.session_id::text AS session_id, coalesce(p.landing_id::text, '') AS landing_id, p.repository, p.head, p.base, p.title, p.body, coalesce(p.by_id::text, '') AS by_id, p.number, p.url, p.state, p.why, $asked AS asked_at, coalesce($read, '') AS read_at, extract(epoch FROM now() - p.asked_at)::bigint AS asked_secs, p.head_sha, p.methods, p.merge_method, p.merge_head, coalesce(p.merge_by::text, '') AS merge_by, p.merged_sha, p.merge_why, coalesce(extract(epoch FROM now() - p.merge_asked_at)::bigint, 0) AS merge_secs, coalesce((SELECT CASE WHEN p.head_read_at >= l.done_at THEN l.commit_id ELSE '' END FROM landings l WHERE l.session_id = p.session_id AND l.branch = p.head AND l.state = 'pushed' ORDER BY l.done_at DESC, l.seq DESC LIMIT 1), '') AS landed_commit FROM pull_requests p"
+    "SELECT p.id::text AS id, p.forge, p.session_id::text AS session_id, coalesce(p.landing_id::text, '') AS landing_id, p.repository, p.repository_name, p.head, p.base, p.title, p.body, coalesce(p.by_id::text, '') AS by_id, p.number, p.url, p.state, p.why, $asked AS asked_at, coalesce($read, '') AS read_at, extract(epoch FROM now() - p.asked_at)::bigint AS asked_secs, p.head_sha, p.methods, p.merge_method, p.merge_head, coalesce(p.merge_by::text, '') AS merge_by, p.merged_sha, p.merge_why, coalesce(extract(epoch FROM now() - p.merge_asked_at)::bigint, 0) AS merge_secs, CASE WHEN p.repository_name <> '' THEN coalesce((SELECT CASE WHEN p.head_read_at >= coalesce(pt.done_at, l.done_at) THEN pt.commit_id ELSE '' END FROM landing_parts pt JOIN landings l ON l.id = pt.landing_id WHERE l.session_id = p.session_id AND l.branch = p.head AND pt.name = p.repository_name AND pt.state = 'pushed' ORDER BY pt.done_at DESC NULLS LAST, l.seq DESC LIMIT 1), '') ELSE coalesce((SELECT CASE WHEN p.head_read_at >= l.done_at THEN l.commit_id ELSE '' END FROM landings l WHERE l.session_id = p.session_id AND l.branch = p.head AND l.state = 'pushed' ORDER BY l.done_at DESC, l.seq DESC LIMIT 1), '') END AS landed_commit FROM pull_requests p"
 }
 
 /// What asking for a pull request came to.
@@ -65,7 +67,7 @@ pub enum PullAsked {
 
 /// Asks for a pull request of session `g.subject()`'s landing `landing` (pushed to `head`), into
 /// `base` ("" for the repository's default branch), titled `title` with `body`.
-pub fn ask_pull(g: access.Grant, landing: str, repository: str, head: str, base: str, title: str, body: str, op: Option<Op> = .None, forge: str = "github") -> PullAsked needs { sql.Db } fails { sql.Error } {
+pub fn ask_pull(g: access.Grant, landing: str, repository: str, head: str, base: str, title: str, body: str, op: Option<Op> = .None, forge: str = "github", repository_name: str = "") -> PullAsked needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.Land { return .Gone }
     let sid = g.subject()
     if !is_uuid_text(landing) { return .Gone }
@@ -73,12 +75,17 @@ pub fn ask_pull(g: access.Grant, landing: str, repository: str, head: str, base:
     sql.tx({ mut tx =>
         let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")? else { return .Gone }
         if !hold(tx, g)? { return .Gone }
-        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM landings WHERE id = $landing::uuid AND session_id = $sid::uuid AND state = 'pushed'")? else { return .Gone }
+        let ok_landing = if repository_name.is_empty() {
+            tx.scalar_opt<str>(sql"SELECT id::text FROM landings WHERE id = $landing::uuid AND session_id = $sid::uuid AND state = 'pushed'")?.is_some()
+        } else {
+            tx.scalar_opt<str>(sql"SELECT l.id::text FROM landings l JOIN landing_parts pt ON pt.landing_id = l.id WHERE l.id = $landing::uuid AND l.session_id = $sid::uuid AND l.state IN ('pushed', 'partial') AND pt.name = $repository_name AND pt.state = 'pushed'")?.is_some()
+        }
+        if !ok_landing { return .Gone }
         let ps = pull_select()
-        if tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.session_id = $sid::uuid AND p.head = $head AND (p.base = $base OR $base = '' OR (p.base = '' AND p.state = 'asked')) AND p.state IN ('asked', 'open', 'merging') ORDER BY p.asked_at DESC LIMIT 1")? is .Some(there) { return .There(there) }
+        if tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.session_id = $sid::uuid AND p.repository = $repository AND p.head = $head AND (p.base = $base OR $base = '' OR (p.base = '' AND p.state = 'asked')) AND p.state IN ('asked', 'open', 'merging') ORDER BY p.asked_at DESC LIMIT 1")? is .Some(there) { return .There(there) }
         if !claim_op(tx, by, op, sid)? { return .Gone }
-        let .Some(id) = tx.scalar_opt<str>(sql"INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id, forge) VALUES ($sid::uuid, $landing::uuid, $repository, $head, $base, $title, $body, $by::uuid, $forge) ON CONFLICT DO NOTHING RETURNING id::text")? else {
-            let .Some(there) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.session_id = $sid::uuid AND p.head = $head AND p.base = $base AND p.state IN ('asked', 'open', 'merging') LIMIT 1")? else { return .Gone }
+        let .Some(id) = tx.scalar_opt<str>(sql"INSERT INTO pull_requests (session_id, landing_id, repository, repository_name, head, base, title, body, by_id, forge) VALUES ($sid::uuid, $landing::uuid, $repository, $repository_name, $head, $base, $title, $body, $by::uuid, $forge) ON CONFLICT DO NOTHING RETURNING id::text")? else {
+            let .Some(there) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.session_id = $sid::uuid AND p.repository = $repository AND p.head = $head AND p.base = $base AND p.state IN ('asked', 'open', 'merging') LIMIT 1")? else { return .Gone }
             return .There(there)
         }
         keep_op(tx, by, op, sid, sql"jsonb_build_object('pull', $id::text)")?
@@ -112,12 +119,14 @@ pub fn pull_step(id: str, from: str, to: str, number: i64, url: str, base: str, 
         let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM pull_requests WHERE id = $id::uuid")? else { return false }
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
         let .Some(head) = tx.scalar_opt<str>(sql"SELECT head FROM pull_requests WHERE id = $id::uuid AND state = $from FOR UPDATE")? else { return false }
+        let repo = tx.scalar<str>(sql"SELECT repository FROM pull_requests WHERE id = $id::uuid")?
+        let repo_name = tx.scalar<str>(sql"SELECT repository_name FROM pull_requests WHERE id = $id::uuid")?
         let forge = tx.scalar<str>(sql"SELECT forge FROM pull_requests WHERE id = $id::uuid")?
         let (noun, sign) = if forge == "gitlab" { ("merge request", "!") } else { ("pull request", "#") }
-        // Another live one into the same base: never a second live row (which the index refuses).
-        // An open one is the one there, and this one is settled as it; one only asked is settled
-        // as this one, which GitHub has made.
-        let other: Option<SameAs> = if to == "open" { tx.query_opt<SameAs>(sql"SELECT id::text AS id, number, url, state FROM pull_requests WHERE session_id = $sid::uuid AND head = $head AND base = $base AND state IN ('asked', 'open', 'merging') AND id <> $id::uuid LIMIT 1")? } else { .None }
+        // Another live one into the same base of the same repository: never a second live row
+        // (which the index refuses). An open one is the one there, and this one is settled as it;
+        // one only asked is settled as this one, which the forge has made.
+        let other: Option<SameAs> = if to == "open" { tx.query_opt<SameAs>(sql"SELECT id::text AS id, number, url, state FROM pull_requests WHERE session_id = $sid::uuid AND repository = $repo AND head = $head AND base = $base AND state IN ('asked', 'open', 'merging') AND id <> $id::uuid LIMIT 1")? } else { .None }
         let (to2, n2, url2, w2, r2) = match other {
             .Some(o) => if o.state == "open" {
                 let said = "a $noun from $head into $base is there already: $sign${o.number}"
@@ -126,14 +135,14 @@ pub fn pull_step(id: str, from: str, to: str, number: i64, url: str, base: str, 
                 let said = "a $noun from $head into $base is there already: $sign$number"
                 let oid = o.id.clone()
                 let _ = tx.exec(sql"UPDATE pull_requests SET state = 'refused', number = $number, url = $url, why = $said, read_at = now(), not_before = NULL, updated_at = now() WHERE id = $oid::uuid")?
-                let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $oid::text, 'forge', $forge::text, 'state', 'refused', 'head', $head::text, 'base', $base::text, 'number', $number::bigint, 'url', $url::text, 'reason', $said::text)")?
+                let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $oid::text, 'forge', $forge::text, 'repository_name', $repo_name::text, 'state', 'refused', 'head', $head::text, 'base', $base::text, 'number', $number::bigint, 'url', $url::text, 'reason', $said::text)")?
                 (to.clone(), number, url.clone(), w.clone(), reason.clone())
             },
             .None => (to.clone(), number, url.clone(), w.clone(), reason.clone()),
         }
         let _ = tx.exec(sql"UPDATE pull_requests SET state = $to2, number = $n2, url = $url2, base = $base, why = $w2, merge_why = CASE WHEN $from = 'merging' AND $to2 = 'open' THEN $w2 WHEN $to2 IN ('merged', 'closed') THEN '' ELSE merge_why END, read_at = now(), not_before = NULL, updated_at = now() WHERE id = $id::uuid")?
         if to2 != from {
-            let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $id::text, 'forge', $forge::text, 'state', $to2::text, 'head', $head::text, 'base', $base::text, 'number', $n2::bigint, 'url', $url2::text, 'reason', $r2::text)")?
+            let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $id::text, 'forge', $forge::text, 'repository_name', $repo_name::text, 'state', $to2::text, 'head', $head::text, 'base', $base::text, 'number', $n2::bigint, 'url', $url2::text, 'reason', $r2::text)")?
         }
         true
     })?
@@ -186,7 +195,7 @@ pub fn ask_merge(g: access.Grant, pull: str, method: str, head: str, op: Option<
         if !claim_op(tx, by, op, sid)? { return .Gone }
         let _ = tx.exec(sql"UPDATE pull_requests SET state = 'merging', merge_method = $method, merge_head = $head, merge_by = $by::uuid, merge_asked_at = now(), merged_sha = '', merge_why = '', why = '', not_before = NULL, updated_at = now() WHERE id = $pull::uuid")?
         let n = row.number
-        let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $pull::text, 'forge', ${row.forge}::text, 'state', 'merging', 'head', ${row.head}::text, 'base', ${row.base}::text, 'number', $n::bigint, 'url', ${row.url}::text, 'reason', 'asked to merge')")?
+        let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $pull::text, 'forge', ${row.forge}::text, 'repository_name', ${row.repository_name}::text, 'state', 'merging', 'head', ${row.head}::text, 'base', ${row.base}::text, 'number', $n::bigint, 'url', ${row.url}::text, 'reason', 'asked to merge')")?
         keep_op(tx, by, op, sid, sql"jsonb_build_object('pull', $pull::text)")?
         let .Some(now) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.id = $pull::uuid")? else { return .Gone }
         .Asked(now)
@@ -198,20 +207,19 @@ pub fn pull_merged_as(id: str, sha: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE pull_requests SET merged_sha = $sha WHERE id = $id::uuid AND state = 'merging'".exec()?
 }
 
-/// Pull request `pull` of session `id`.
-/// Session `id`'s pull request from `head` that is asked, open or being merged, the newest: the
-/// one an agent's call of `pull_request` for that branch answers with.
-pub fn live_pull_of(id: str, head: str) -> Option<PullRow> needs { sql.Db } fails { sql.Error } {
+/// Session `id`'s pull request from `head` (and `repository` when given) that is asked, open or
+/// being merged, the newest: the one an agent's call of `pull_request` answers with.
+pub fn live_pull_of(id: str, head: str, repository: str = "") -> Option<PullRow> needs { sql.Db } fails { sql.Error } {
     if !is_uuid_text(id) { return .None }
     let ps = pull_select()
-    sql"${sql.frag(ps)} WHERE p.session_id = $id::uuid AND p.head = $head AND p.state IN ('asked', 'open', 'merging') ORDER BY p.asked_at DESC LIMIT 1".query_opt<PullRow>()?
+    sql"${sql.frag(ps)} WHERE p.session_id = $id::uuid AND p.head = $head AND ($repository = '' OR p.repository = $repository) AND p.state IN ('asked', 'open', 'merging') ORDER BY p.asked_at DESC LIMIT 1".query_opt<PullRow>()?
 }
 
-/// Session `id`'s newest pull request from `head`, in any state.
-pub fn newest_pull_of(id: str, head: str) -> Option<PullRow> needs { sql.Db } fails { sql.Error } {
+/// Session `id`'s newest pull request from `head` (and `repository` when given), in any state.
+pub fn newest_pull_of(id: str, head: str, repository: str = "") -> Option<PullRow> needs { sql.Db } fails { sql.Error } {
     if !is_uuid_text(id) { return .None }
     let ps = pull_select()
-    sql"${sql.frag(ps)} WHERE p.session_id = $id::uuid AND p.head = $head ORDER BY p.asked_at DESC LIMIT 1".query_opt<PullRow>()?
+    sql"${sql.frag(ps)} WHERE p.session_id = $id::uuid AND p.head = $head AND ($repository = '' OR p.repository = $repository) ORDER BY p.asked_at DESC LIMIT 1".query_opt<PullRow>()?
 }
 
 /// The pull request landing `landing` asked for, if it asked for one.
@@ -256,7 +264,7 @@ pub fn merge_gave_up(id: str, why: str) -> bool needs { sql.Db } fails { sql.Err
         let .Some(row) = tx.query_opt<PullRow>(sql"${sql.frag(ps)} WHERE p.id = $id::uuid AND p.state = 'merging' FOR UPDATE")? else { return false }
         let _ = tx.exec(sql"UPDATE pull_requests SET state = 'open', why = $why, merge_why = $why, read_at = NULL, looked_at = now(), updated_at = now() WHERE id = $id::uuid")?
         let n = row.number
-        let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $id::text, 'forge', ${row.forge}::text, 'state', 'open', 'head', ${row.head}::text, 'base', ${row.base}::text, 'number', $n::bigint, 'url', ${row.url}::text, 'reason', $why::text)")?
+        let _ = append_event(tx, sid, "", "pull_request.changed", sql"jsonb_build_object('pull_request', $id::text, 'forge', ${row.forge}::text, 'repository_name', ${row.repository_name}::text, 'state', 'open', 'head', ${row.head}::text, 'base', ${row.base}::text, 'number', $n::bigint, 'url', ${row.url}::text, 'reason', $why::text)")?
         true
     })?
 }
@@ -272,7 +280,7 @@ pub fn held_merges(secs: i64) -> Vec<PullRow> needs { sql.Db } fails { sql.Error
 /// another live one of the branch is into it already.
 pub fn pull_rebased(id: str, base: str) needs { sql.Db } fails { sql.Error } {
     if base.is_empty() { return }
-    let _ = sql"UPDATE pull_requests p SET base = $base WHERE p.id = $id::uuid AND p.base <> $base AND NOT EXISTS (SELECT 1 FROM pull_requests o WHERE o.session_id = p.session_id AND o.head = p.head AND o.base = $base AND o.state IN ('asked', 'open', 'merging') AND o.id <> p.id)".exec()?
+    let _ = sql"UPDATE pull_requests p SET base = $base WHERE p.id = $id::uuid AND p.base <> $base AND NOT EXISTS (SELECT 1 FROM pull_requests o WHERE o.session_id = p.session_id AND o.repository = p.repository AND o.head = p.head AND o.base = $base AND o.state IN ('asked', 'open', 'merging') AND o.id <> p.id)".exec()?
 }
 
 /// GitHub was read for open pull request `id` and said nothing new, or could not be asked
@@ -287,14 +295,43 @@ pub struct PushedLanding {
     pub id: str
     pub branch: str
     pub commit_id: str
+    pub checkpoint_n: i64 = 0
+    pub repository_pos: i64 = 1
+    pub repository_name: str = ""
+    pub repo_url: str = ""
 }
 
 /// Landing `landing` of session `id`, or its last that pushed when `landing` is "".
 pub fn pushed_landing(id: str, landing: str) -> Option<PushedLanding> needs { sql.Db } fails { sql.Error } {
     if !is_uuid_text(id) { return .None }
     if landing.is_empty() {
-        return sql"SELECT id::text AS id, branch, commit_id FROM landings WHERE session_id = $id::uuid AND state = 'pushed' ORDER BY done_at DESC, seq DESC LIMIT 1".query_opt<PushedLanding>()?
+        return sql"SELECT id::text AS id, branch, commit_id, checkpoint_n, repository::bigint AS repository_pos, '' AS repository_name, '' AS repo_url FROM landings WHERE session_id = $id::uuid AND state = 'pushed' ORDER BY done_at DESC, seq DESC LIMIT 1".query_opt<PushedLanding>()?
     }
     if !is_uuid_text(landing) { return .None }
-    sql"SELECT id::text AS id, branch, commit_id FROM landings WHERE id = $landing::uuid AND session_id = $id::uuid AND state = 'pushed'".query_opt<PushedLanding>()?
+    sql"SELECT id::text AS id, branch, commit_id, checkpoint_n, repository::bigint AS repository_pos, '' AS repository_name, '' AS repo_url FROM landings WHERE id = $landing::uuid AND session_id = $id::uuid AND state = 'pushed'".query_opt<PushedLanding>()?
+}
+
+/// For a session of several: the pushed part of repository `repository_name` in landing `landing`
+/// (or in the session's newest landing that pushed `repository_name`, when `landing` is "").
+pub fn pushed_landing_part(id: str, landing: str, repository_name: str) -> Option<PushedLanding> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) || repository_name.is_empty() { return .None }
+    if landing.is_empty() {
+        return sql"SELECT l.id::text AS id, l.branch, pt.commit_id, l.checkpoint_n, pt.repository::bigint AS repository_pos, pt.name AS repository_name, coalesce(nullif(r.url, ''), pt.repo_url) AS repo_url FROM landing_parts pt JOIN landings l ON l.id = pt.landing_id LEFT JOIN session_repositories sr ON sr.session_id = l.session_id AND sr.position = pt.repository LEFT JOIN repositories r ON r.id = sr.repository_id WHERE l.session_id = $id::uuid AND l.state IN ('pushed', 'partial') AND pt.name = $repository_name AND pt.state = 'pushed' ORDER BY pt.done_at DESC NULLS LAST, l.seq DESC LIMIT 1".query_opt<PushedLanding>()?
+    }
+    if !is_uuid_text(landing) { return .None }
+    sql"SELECT l.id::text AS id, l.branch, pt.commit_id, l.checkpoint_n, pt.repository::bigint AS repository_pos, pt.name AS repository_name, coalesce(nullif(r.url, ''), pt.repo_url) AS repo_url FROM landing_parts pt JOIN landings l ON l.id = pt.landing_id LEFT JOIN session_repositories sr ON sr.session_id = l.session_id AND sr.position = pt.repository LEFT JOIN repositories r ON r.id = sr.repository_id WHERE l.id = $landing::uuid AND l.session_id = $id::uuid AND l.state IN ('pushed', 'partial') AND pt.name = $repository_name AND pt.state = 'pushed' LIMIT 1".query_opt<PushedLanding>()?
+}
+
+/// For a session of several: every pushed part of landing `landing`, or of the session's newest
+/// landing that pushed at least one repository when `landing` is "".
+pub fn pushed_parts_of(id: str, landing: str) -> Vec<PushedLanding> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return [] }
+    let lid = if !landing.is_empty() {
+        if !is_uuid_text(landing) { return [] }
+        landing.clone()
+    } else {
+        sql"SELECT coalesce((SELECT l.id::text FROM landings l WHERE l.session_id = $id::uuid AND l.state IN ('pushed', 'partial') AND EXISTS (SELECT 1 FROM landing_parts pt WHERE pt.landing_id = l.id AND pt.state = 'pushed') ORDER BY l.done_at DESC NULLS LAST, l.seq DESC LIMIT 1), '')".scalar<str>()?
+    }
+    if lid.is_empty() { return [] }
+    sql"SELECT l.id::text AS id, l.branch, pt.commit_id, l.checkpoint_n, pt.repository::bigint AS repository_pos, pt.name AS repository_name, coalesce(nullif(r.url, ''), pt.repo_url) AS repo_url FROM landing_parts pt JOIN landings l ON l.id = pt.landing_id LEFT JOIN session_repositories sr ON sr.session_id = l.session_id AND sr.position = pt.repository LEFT JOIN repositories r ON r.id = sr.repository_id WHERE l.id = $lid::uuid AND l.session_id = $id::uuid AND pt.state = 'pushed' ORDER BY pt.repository".query_as<PushedLanding>()?
 }

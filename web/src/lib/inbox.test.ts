@@ -96,6 +96,8 @@ describe("the inbox's groups", () => {
     const landedOnly = { ...s({ state: "completed", files: 3, landing: "pushed" }), since_landing: false };
     expect(groupOf(landedOnly, ME, NOW)).toBe("done");
     // A landing that did not land leaves the change to review; one under way is running.
+    expect(groupOf(s({ state: "completed", files: 2, landing: "partial" }), ME, NOW)).toBe("review");
+    expect(rowLine(s({ state: "completed", files: 2, added: 4, removed: 1, landing: "partial" }), ME)).toBe("Partially landed · checkout · +4 −1");
     expect(groupOf(s({ state: "completed", files: 2, landing: "failed" }), ME, NOW)).toBe("review");
     expect(groupOf(s({ state: "completed", files: 2, landing: "refused" }), ME, NOW)).toBe("review");
     expect(groupOf(s({ state: "completed", files: 2, landing: "pushing" }), ME, NOW)).toBe("running");

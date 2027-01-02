@@ -429,3 +429,61 @@ the machine, 2b, or two at a time, is worth building then.
   session's counts the change's, the whole diff opening with its lines and taken by
   `git apply --check` at the top of the workspace as it started, one repository's alone, a turn's
   own, a name the session has none of refused.
+
+## 5a. As built: landing, pull requests and the agent's tools
+
+- **One landing, a part for each repository** (migration 37: `landing_parts`, `landings.only_repository`,
+  `partial` in `landings.state`, `pull_requests.repository_name`, and `pull_requests_live` unique per
+  `(session_id, repository, head, base)`). One `POST /sessions/{id}/land` takes one mark and one
+  checkpoint, and lands to the same `mend/<name>` in every changed repository (`--repository NAME`
+  lands that repository alone). Each repository gets a row in `landing_parts` with its own commit,
+  state (`pending`, `ready`, `pushing`, `pushed`, `nothing`, `gone`, `refused`, `declined`, `failed`),
+  reason and `asked_login`. Sessions of one write no rows to `landing_parts`.
+- **Unchanged repositories ask for nothing.** `plan_landing` runs first for every repository; one
+  with nothing new to land records `nothing` before any look at a Git login, consent, branch rule
+  or forge. Changing only `api` never blocks on a missing login for `web`'s host.
+- **Check everything the server knows before the first push.** Every repository with a change is
+  checked before pushing starts: refused checkpoints, files needing a workspace filter, default or
+  workspace branch collisions, Git login and consent, ask bindings (account and address unchanged
+  since asked), and for an agent's ask, secret search across every ready repository (failing closed).
+  Any refusal there ends the landing `refused` with nothing pushed anywhere, and suggests
+  `mend land <session> --repository <name>` for repositories that could have landed.
+- **`partial`, and resuming between parts.** Once pushing begins, only what a forge or target alone
+  can say (such as a diverged branch or branch protection) can fail one repository after another
+  pushed. That ends the landing `partial`, leading with what was pushed and naming what failed;
+  landing again skips already-pushed repositories (`nothing`) and pushes only the rest. Each part's
+  outcome is committed on its own row before the next push begins, and restarting after a crash
+  checks whether the target branch already holds the part's commit so nothing is pushed twice.
+- **What won't land is named.** Files in no repository (`beside`, `beside_more`, `beside_cut`) are
+  in no part and are named on the landing response, the agent's publish ask and result, and
+  `mend land`'s output.
+- **What reads landings reads the parts.** `since_landing` (`summaries.blood`, with triggers on
+  `landing_parts`), `session_unlanded` (`projects_delete.blood`), `declined_in_turn_parts`
+  (`checkpoints.blood`), and the console's inbox (`web/src/lib/inbox.ts`: `partial` stays in
+  To review as `"Partially landed"`, never Done) all read `landing_parts`.
+- **Pull requests.** Each pull request belongs to one repository (`repository_name` on
+  `PullRequest`, `PullRequestPreview`, `PullRequestChanged`, and `repository` on
+  `PullRequestDraft` and `GET .../pull-request-preview`). `POST .../pull-requests` requires
+  `repository` on a session of several (`409 several` otherwise). In the CLI, `mend pr <session>`
+  with no `--repository` previews every repository pushed by the last landing, prints every
+  repository and title before asking the forge, and opens one for each; `mend pr --show` shows
+  them all, `mend pr --list` prefixes each with `[<repository>]`, and `mend pr --merge` takes
+  `--repository` and refuses ambiguity.
+- **Agent tools.** `land` takes an optional `repository` and sends one publish ask covering every
+  changed repository (`PublishAsk.parts`, `skipped`, `beside`). `pull_request` requires `repository`
+  on a session of several and opens a pull request for that repository alone (skipping a second push
+  if the branch already holds the commit).
+- **Not in 5a**: the console's multi-repository views and multi-repository Add project (5b), and
+  export of a stale workspace of several (5c).
+- **Tests.** Plain: `tools_tests` (`repository` on `land` and `pull_request`), `args_tests` and
+  `command_tests`, `publish_tests` (multi-repo publish ask text with parts, skipped and beside),
+  `severalland_tests` (`several_landing_view`, `several_tool_result`), `web/src/lib/inbox.test.ts`
+  (`partial` in To review). Store, db: migration 37, `landing_parts`, `partial`, `since_landing`
+  trigger coverage (`summaries_tests`), `session_unlanded`, `declined_in_turn_parts`, concurrent
+  multi-repo pull requests. CI, `landing` and `db`: `several_landing_e2e_tests` (local trio with
+  pre-push refusal, kill between parts via `MEND_SERVER_TEST_LANDING_DIE=between_parts`, `partial`
+  on diverged branch and retry pushing only the rest; stand-in GitHub forge with unchanged
+  unauthenticated repository, missing login stopping all pushes before the first, `mend pr --show`
+  and `mend pr` opening PRs for all pushed repos, agent `land` with secret refusal and `beside`,
+  and agent `pull_request` requiring `repository`), plus `several_saves_e2e_tests` turn-5 landing
+  all refused vs `--repository api` pushed.

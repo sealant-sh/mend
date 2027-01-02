@@ -15,6 +15,9 @@ pub fn words() -> Vec<str> {
         // A stored event of a session's record that is not JSON (`GET /sessions/{id}/record`).
         "event.broken",
         "failed",
+        "partial",
+        "pushed",
+        "nothing",
         "forge.unchecked",
         "git.failed",
         "git.too_old",

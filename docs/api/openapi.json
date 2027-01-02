@@ -2455,7 +2455,7 @@
             ]
           },
           "404": {
-            "description": "Not Found: not_found",
+            "description": "Not Found: not_found, no_repository",
             "content": {
               "application/json": {
                 "schema": {
@@ -2464,7 +2464,8 @@
               }
             },
             "x-mend-codes": [
-              "not_found"
+              "not_found",
+              "no_repository"
             ]
           },
           "409": {
@@ -10370,7 +10371,7 @@
             ]
           },
           "404": {
-            "description": "Not Found: not_found",
+            "description": "Not Found: not_found, no_repository",
             "content": {
               "application/json": {
                 "schema": {
@@ -10379,11 +10380,12 @@
               }
             },
             "x-mend-codes": [
-              "not_found"
+              "not_found",
+              "no_repository"
             ]
           },
           "409": {
-            "description": "Conflict: no_landing, not_github, git_login, git_consent, git_without, operation_reused",
+            "description": "Conflict: several, no_landing, not_github, git_login, git_consent, git_without, operation_reused",
             "content": {
               "application/json": {
                 "schema": {
@@ -10392,6 +10394,7 @@
               }
             },
             "x-mend-codes": [
+              "several",
               "no_landing",
               "not_github",
               "git_login",
@@ -10580,6 +10583,15 @@
             }
           },
           {
+            "name": "repository",
+            "in": "query",
+            "required": false,
+            "description": "Of a session of several, the repository to preview a pull request for, by its name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "base",
             "in": "query",
             "required": false,
@@ -10648,7 +10660,7 @@
             ]
           },
           "404": {
-            "description": "Not Found: not_found",
+            "description": "Not Found: not_found, no_repository",
             "content": {
               "application/json": {
                 "schema": {
@@ -10657,11 +10669,12 @@
               }
             },
             "x-mend-codes": [
-              "not_found"
+              "not_found",
+              "no_repository"
             ]
           },
           "409": {
-            "description": "Conflict: no_landing, not_github, git_login, git_consent, git_without",
+            "description": "Conflict: several, no_landing, not_github, git_login, git_consent, git_without",
             "content": {
               "application/json": {
                 "schema": {
@@ -10670,6 +10683,7 @@
               }
             },
             "x-mend-codes": [
+              "several",
               "no_landing",
               "not_github",
               "git_login",
@@ -12699,6 +12713,217 @@
                       "type": "integer",
                       "minimum": 0,
                       "default": 0
+                    },
+                    "parts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "repository": {
+                            "type": "string"
+                          },
+                          "login": {
+                            "type": "string",
+                            "default": ""
+                          },
+                          "commit": {
+                            "type": "string",
+                            "default": ""
+                          },
+                          "files": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "path": {
+                                  "type": "string",
+                                  "description": "Its path, as text. A path that is not UTF-8 is shown with its bad bytes replaced, and its\nbytes in `path_hex`; its diff is in the whole one."
+                                },
+                                "path_hex": {
+                                  "type": "string",
+                                  "default": ""
+                                },
+                                "old_path": {
+                                  "type": "string",
+                                  "default": "",
+                                  "description": "Where it came from, when it was renamed or copied."
+                                },
+                                "old_path_hex": {
+                                  "type": "string",
+                                  "default": ""
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "description": "`added`, `modified`, `deleted`, `renamed`, `copied` or `type_changed`."
+                                },
+                                "added": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "removed": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "binary": {
+                                  "type": "boolean",
+                                  "description": "Its contents are not text: no lines are counted, and its diff says only that it changed."
+                                },
+                                "repository": {
+                                  "type": "string",
+                                  "default": "",
+                                  "description": "Of a session of several, the repository it is in. With no repository asked for, `path`\nstarts with its name, as the workspace lays it out."
+                                }
+                              },
+                              "required": [
+                                "path",
+                                "status",
+                                "added",
+                                "removed",
+                                "binary"
+                              ],
+                              "description": "A file a session's change touched."
+                            }
+                          },
+                          "cut": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "files_count": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "default": 0
+                          },
+                          "forge_runs": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "path": {
+                                  "type": "string",
+                                  "description": "Its path, as text. A path that is not UTF-8 is shown with its bad bytes replaced, and its\nbytes in `path_hex`; its diff is in the whole one."
+                                },
+                                "path_hex": {
+                                  "type": "string",
+                                  "default": ""
+                                },
+                                "old_path": {
+                                  "type": "string",
+                                  "default": "",
+                                  "description": "Where it came from, when it was renamed or copied."
+                                },
+                                "old_path_hex": {
+                                  "type": "string",
+                                  "default": ""
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "description": "`added`, `modified`, `deleted`, `renamed`, `copied` or `type_changed`."
+                                },
+                                "added": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "removed": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "binary": {
+                                  "type": "boolean",
+                                  "description": "Its contents are not text: no lines are counted, and its diff says only that it changed."
+                                },
+                                "repository": {
+                                  "type": "string",
+                                  "default": "",
+                                  "description": "Of a session of several, the repository it is in. With no repository asked for, `path`\nstarts with its name, as the workspace lays it out."
+                                }
+                              },
+                              "required": [
+                                "path",
+                                "status",
+                                "added",
+                                "removed",
+                                "binary"
+                              ],
+                              "description": "A file a session's change touched."
+                            }
+                          },
+                          "forge_runs_cut": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "forge_runs_count": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "default": 0
+                          },
+                          "forge_runs_unknown": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "commits": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "default": 0
+                          },
+                          "earlier": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "earlier_cut": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "notifies": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "notifies_count": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "default": 0
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "repository"
+                        ],
+                        "description": "One repository's part of a `PublishAsk` for a session of several repositories."
+                      },
+                      "description": "Of a session of several repositories: one entry per repository that has a change to push,\nin the session's order. Empty for a session of one."
+                    },
+                    "skipped": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Of a session of several: repositories left out of the push (unchanged or removed), in words."
+                    },
+                    "beside": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Of a session of several: files at the top of the workspace in no repository, which no\nlanding takes; the first of them, how many more, and whether there may be more than that."
+                    },
+                    "beside_more": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "beside_cut": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -13508,6 +13733,11 @@
           "name": {
             "type": "string",
             "default": ""
+          },
+          "repository": {
+            "type": "string",
+            "default": "",
+            "description": "Of a session of several, land only this repository, by its name."
           }
         },
         "description": "`POST /sessions/{id}/land`: to `mend/<name>`; with no name, the branch the last landing went\nto, or `mend/s-` and the session's first eight hex digits."
@@ -13523,7 +13753,7 @@
           },
           "state": {
             "type": "string",
-            "description": "`marking`, `deriving`, `committing`, `asking` (an agent's call waits for the person's\nanswer), `pushing` while it goes on; then `pushed`, `nothing`, `refused`, `declined` (the\nperson said no, or nobody answered in time, or the turn ended first) or `failed`."
+            "description": "`marking`, `deriving`, `committing`, `asking` (an agent's call waits for the person's\nanswer), `pushing` while it goes on; then `pushed`, `partial` (some repositories of a\nsession of several pushed and others did not), `nothing`, `refused`, `declined` (the\nperson said no, or nobody answered in time, or the turn ended first) or `failed`."
           },
           "words": {
             "type": "string",
@@ -13563,6 +13793,69 @@
             "type": "string",
             "default": "person",
             "description": "`person` (`POST /sessions/{id}/land`) or `tool` (the agent's call of `land`, asked)."
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string",
+                  "default": "",
+                  "description": "The repository's URL or path."
+                },
+                "state": {
+                  "type": "string",
+                  "description": "`pending`, `ready`, `pushing`, `pushed`, `nothing`, `gone`, `refused`, `declined` or `failed`."
+                },
+                "words": {
+                  "type": "string",
+                  "description": "What happened to this repository, in a person's words."
+                },
+                "why": {
+                  "type": "string",
+                  "default": ""
+                },
+                "commit": {
+                  "type": "string",
+                  "default": ""
+                },
+                "mend_commit": {
+                  "type": "boolean",
+                  "default": false
+                }
+              },
+              "required": [
+                "repository",
+                "state",
+                "words"
+              ],
+              "description": "One repository's part of a landing of a session of several."
+            },
+            "description": "Of a session of several: each repository's part, in the session's order."
+          },
+          "beside": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Of a session of several: files at the top of the workspace in no repository, which no\nlanding takes; the first of them, how many more, and whether there may be more than that."
+          },
+          "beside_more": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "beside_cut": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -13590,7 +13883,7 @@
                 },
                 "state": {
                   "type": "string",
-                  "description": "`marking`, `deriving`, `committing`, `asking` (an agent's call waits for the person's\nanswer), `pushing` while it goes on; then `pushed`, `nothing`, `refused`, `declined` (the\nperson said no, or nobody answered in time, or the turn ended first) or `failed`."
+                  "description": "`marking`, `deriving`, `committing`, `asking` (an agent's call waits for the person's\nanswer), `pushing` while it goes on; then `pushed`, `partial` (some repositories of a\nsession of several pushed and others did not), `nothing`, `refused`, `declined` (the\nperson said no, or nobody answered in time, or the turn ended first) or `failed`."
                 },
                 "words": {
                   "type": "string",
@@ -13630,6 +13923,69 @@
                   "type": "string",
                   "default": "person",
                   "description": "`person` (`POST /sessions/{id}/land`) or `tool` (the agent's call of `land`, asked)."
+                },
+                "parts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "repository": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string",
+                        "default": "",
+                        "description": "The repository's URL or path."
+                      },
+                      "state": {
+                        "type": "string",
+                        "description": "`pending`, `ready`, `pushing`, `pushed`, `nothing`, `gone`, `refused`, `declined` or `failed`."
+                      },
+                      "words": {
+                        "type": "string",
+                        "description": "What happened to this repository, in a person's words."
+                      },
+                      "why": {
+                        "type": "string",
+                        "default": ""
+                      },
+                      "commit": {
+                        "type": "string",
+                        "default": ""
+                      },
+                      "mend_commit": {
+                        "type": "boolean",
+                        "default": false
+                      }
+                    },
+                    "required": [
+                      "repository",
+                      "state",
+                      "words"
+                    ],
+                    "description": "One repository's part of a landing of a session of several."
+                  },
+                  "description": "Of a session of several: each repository's part, in the session's order."
+                },
+                "beside": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Of a session of several: files at the top of the workspace in no repository, which no\nlanding takes; the first of them, how many more, and whether there may be more than that."
+                },
+                "beside_more": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "beside_cut": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -15306,6 +15662,11 @@
             "type": "string",
             "default": ""
           },
+          "repository": {
+            "type": "string",
+            "default": "",
+            "description": "Of a session of several, which repository to open the pull request in, by its name."
+          },
           "base": {
             "type": "string",
             "default": ""
@@ -15340,6 +15701,11 @@
           },
           "repository": {
             "type": "string"
+          },
+          "repository_name": {
+            "type": "string",
+            "default": "",
+            "description": "Of a session of several, the repository's name (`api`, `web`)."
           },
           "head": {
             "type": "string"
@@ -15459,6 +15825,11 @@
                 },
                 "repository": {
                   "type": "string"
+                },
+                "repository_name": {
+                  "type": "string",
+                  "default": "",
+                  "description": "Of a session of several, the repository's name (`api`, `web`)."
                 },
                 "head": {
                   "type": "string"
@@ -15590,6 +15961,15 @@
             "type": "string",
             "default": "github",
             "description": "The forge an ask would go to, as the Git login that would make it decides: `github` (a\npull request) or `gitlab` (a merge request)."
+          },
+          "repository_name": {
+            "type": "string",
+            "default": "",
+            "description": "Of a session of several, the repository's name and address."
+          },
+          "repository": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
@@ -17473,6 +17853,217 @@
                     "type": "integer",
                     "minimum": 0,
                     "default": 0
+                  },
+                  "parts": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "repository": {
+                          "type": "string"
+                        },
+                        "login": {
+                          "type": "string",
+                          "default": ""
+                        },
+                        "commit": {
+                          "type": "string",
+                          "default": ""
+                        },
+                        "files": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "description": "Its path, as text. A path that is not UTF-8 is shown with its bad bytes replaced, and its\nbytes in `path_hex`; its diff is in the whole one."
+                              },
+                              "path_hex": {
+                                "type": "string",
+                                "default": ""
+                              },
+                              "old_path": {
+                                "type": "string",
+                                "default": "",
+                                "description": "Where it came from, when it was renamed or copied."
+                              },
+                              "old_path_hex": {
+                                "type": "string",
+                                "default": ""
+                              },
+                              "status": {
+                                "type": "string",
+                                "description": "`added`, `modified`, `deleted`, `renamed`, `copied` or `type_changed`."
+                              },
+                              "added": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "removed": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "binary": {
+                                "type": "boolean",
+                                "description": "Its contents are not text: no lines are counted, and its diff says only that it changed."
+                              },
+                              "repository": {
+                                "type": "string",
+                                "default": "",
+                                "description": "Of a session of several, the repository it is in. With no repository asked for, `path`\nstarts with its name, as the workspace lays it out."
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "status",
+                              "added",
+                              "removed",
+                              "binary"
+                            ],
+                            "description": "A file a session's change touched."
+                          }
+                        },
+                        "cut": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "files_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "default": 0
+                        },
+                        "forge_runs": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "description": "Its path, as text. A path that is not UTF-8 is shown with its bad bytes replaced, and its\nbytes in `path_hex`; its diff is in the whole one."
+                              },
+                              "path_hex": {
+                                "type": "string",
+                                "default": ""
+                              },
+                              "old_path": {
+                                "type": "string",
+                                "default": "",
+                                "description": "Where it came from, when it was renamed or copied."
+                              },
+                              "old_path_hex": {
+                                "type": "string",
+                                "default": ""
+                              },
+                              "status": {
+                                "type": "string",
+                                "description": "`added`, `modified`, `deleted`, `renamed`, `copied` or `type_changed`."
+                              },
+                              "added": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "removed": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "binary": {
+                                "type": "boolean",
+                                "description": "Its contents are not text: no lines are counted, and its diff says only that it changed."
+                              },
+                              "repository": {
+                                "type": "string",
+                                "default": "",
+                                "description": "Of a session of several, the repository it is in. With no repository asked for, `path`\nstarts with its name, as the workspace lays it out."
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "status",
+                              "added",
+                              "removed",
+                              "binary"
+                            ],
+                            "description": "A file a session's change touched."
+                          }
+                        },
+                        "forge_runs_cut": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "forge_runs_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "default": 0
+                        },
+                        "forge_runs_unknown": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "commits": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "default": 0
+                        },
+                        "earlier": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "earlier_cut": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "notifies": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "notifies_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "default": 0
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "repository"
+                      ],
+                      "description": "One repository's part of a `PublishAsk` for a session of several repositories."
+                    },
+                    "description": "Of a session of several repositories: one entry per repository that has a change to push,\nin the session's order. Empty for a session of one."
+                  },
+                  "skipped": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Of a session of several: repositories left out of the push (unchanged or removed), in words."
+                  },
+                  "beside": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Of a session of several: files at the top of the workspace in no repository, which no\nlanding takes; the first of them, how many more, and whether there may be more than that."
+                  },
+                  "beside_more": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "beside_cut": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
                   }
                 },
                 "required": [
@@ -17856,7 +18447,7 @@
           "branch",
           "state"
         ],
-        "description": "`landing.ended`: landing `landing` is over, once, whichever way it ended. `state` is `pushed`,\n`nothing`, `refused`, `declined` (an agent's call of `land` the person said no to, that nobody\nanswered in time, or whose turn ended first) or `failed`; `commit` what was pushed; `reason` is written for the person,\nnever what git said."
+        "description": "`landing.ended`: landing `landing` is over, once, whichever way it ended. `state` is `pushed`,\n`partial` (some repositories of a session of several pushed and others did not),\n`nothing`, `refused`, `declined` (an agent's call of `land` the person said no to, that nobody\nanswered in time, or whose turn ended first) or `failed`; `commit` what was pushed; `reason` is written for the person,\nnever what git said."
       },
       "PullRequestChanged": {
         "type": "object",
@@ -17868,6 +18459,11 @@
             "type": "string",
             "default": "github",
             "description": "`github` (a pull request, `#12`) or `gitlab` (a merge request, `!12`)."
+          },
+          "repository_name": {
+            "type": "string",
+            "default": "",
+            "description": "Of a session of several, the repository's name (`api`, `web`)."
           },
           "state": {
             "type": "string",

@@ -165,6 +165,9 @@ test "a pull request is asked with mend pr, or with mend land --pr, and its flag
     assert parsed(["land", "abc", "--pr", "--base", "main"])? == Cmd.Land { session: "abc", name: "", json: false, pr: true, base: "main" }
     assert refused(["land", "abc", "--title", "Fix"]).contains("go with --pr")
     assert parsed(["land", "abc"])? == Cmd.Land { session: "abc", name: "", json: false }
+    assert parsed(["land", "abc", "--repository", "api"])? == Cmd.Land { session: "abc", name: "", repository: "api", json: false }
+    assert parsed(["pr", "abc", "--repository", "web", "--show"])? == Cmd.Pr { session: "abc", repository: "web", json: false, show: true }
+    assert parsed(["pr", "abc", "--merge", "--repository", "api", "--head", "7e9a6d1"])? == Cmd.Pr { session: "abc", repository: "api", json: false, merge: true, head: "7e9a6d1" }
 }
 
 test "a pull request is shown before it is asked, and merged by --merge with its own flags only" {
@@ -175,7 +178,7 @@ test "a pull request is shown before it is asked, and merged by --merge with its
     // --show says what an ask with these would send; --body "" is no description, apart from none.
     assert parsed(["pr", "abc", "--show", "--body", ""])? == Cmd.Pr { session: "abc", json: false, show: true, body: .Some("") }
     assert parsed(["pr", "abc"])? == Cmd.Pr { session: "abc", json: false }
-    assert refused(["pr", "abc", "--merge", "--base", "main"]).contains("takes --head, --method and --pull only")
+    assert refused(["pr", "abc", "--merge", "--base", "main"]).contains("takes --head, --method, --pull and --repository only")
     // The head the person saw, as --show prints it, or longer; never without --merge.
     assert parsed(["pr", "abc", "--merge", "--head", "7E9A6D1"])? == Cmd.Pr { session: "abc", json: false, merge: true, head: "7e9a6d1" }
     assert parsed(["pr", "abc", "--merge", "--head", "7e9a6d1c0ffee0123456789abcdef0123456789a"])? is .Pr { .. }

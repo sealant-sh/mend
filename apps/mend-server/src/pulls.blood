@@ -108,7 +108,7 @@ pub fn pull_words(p: store.PullRow) -> str {
 
 pub fn pull_view(p: store.PullRow) -> api.PullRequest {
     api.PullRequest {
-        id: p.id.clone(), landing: p.landing_id.clone(), repository: p.repository.clone(), head: p.head.clone(), base: p.base.clone(),
+        id: p.id.clone(), landing: p.landing_id.clone(), repository: p.repository.clone(), repository_name: p.repository_name.clone(), head: p.head.clone(), base: p.base.clone(),
         title: p.title.clone(), body: p.body.clone(), state: p.state.clone(), words: pull_words(p), why: p.why.clone(), merge_why: p.merge_why.clone(),
         number: if p.number > 0 { p.number.to_u64() } else { 0 }, url: p.url.clone(), asked_at: p.asked_at.clone(), read_at: p.read_at.clone(),
         head_sha: p.head_sha.clone(), methods: methods_of_row(p.methods), merged_sha: p.merged_sha.clone(),
@@ -135,10 +135,16 @@ priv fn methods_of_row(text: str) -> Vec<str> {
 /// The agent's own commits of the session, newest first, from the commit it started from to
 /// `commit`, at most `forge.PREVIEW_COMMITS`, and how many more there are; Mend's own landing
 /// commits marked so. None when git cannot read them.
-priv fn commits_of(r: Repos, c: store.ChangeOf, commit: str) -> Option<(Vec<forge.Commit>, u64)> needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
-    let .Some(cp) = store.newest_checkpoint(c.id, true)? else { return .None }
-    let dir = repo_of_checkpoint(r, c.project_id, cp)
-    commits_in(r.git, dir, if c.base_commit.is_empty() { commit.clone() } else { "${c.base_commit}..$commit" })
+priv fn commits_of(r: Repos, c: store.ChangeOf, landed: store.PushedLanding) -> Option<(Vec<forge.Commit>, u64)> needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let cp = if c.several {
+        store.checkpoint_of(c.id, landed.checkpoint_n, landed.repository_pos)?
+    } else {
+        store.newest_checkpoint(c.id, true)?
+    }
+    let .Some(row) = cp else { return .None }
+    let dir = repo_of_checkpoint(r, c.project_id, row)
+    let base = if c.several { start_of(c.id, landed.repository_pos)? } else { c.base_commit.clone() }
+    commits_in(r.git, dir, if base.is_empty() { landed.commit_id.clone() } else { "$base..${landed.commit_id}" })
 }
 
 /// The commits of `range` in repository `dir` along its first parents, merges left out, newest
@@ -169,8 +175,8 @@ priv fn pull_words_for(g: access.Grant, r: Repos, c: store.ChangeOf, landed: sto
     let person = g.person()
     if !Hub.diff_begin(person, DIFF_SLOTS, DIFF_EACH) { return .None }
     let got = try {
-        let fallback = commit_message(r, c, landed.commit_id)?
-        let (commits, more) = commits_of(r, c, landed.commit_id)? ?? ([], 0)
+        let fallback = commit_message(r, c, landed)?
+        let (commits, more) = commits_of(r, c, landed)? ?? ([], 0)
         forge.preview_words(commits, more, fallback)
     }
     Hub.diff_end(person)
@@ -179,19 +185,52 @@ priv fn pull_words_for(g: access.Grant, r: Repos, c: store.ChangeOf, landed: sto
 
 /// What a pull request of the session would be from and into, as an ask or a preview names it:
 /// the repository, the landing and the base, or the refusal.
-priv fn pull_target(g: access.Grant, c: store.ChangeOf, landing: str, base0: str) -> Result<(forge.RepoUrl, store.PushedLanding, str, forge.Kind), http.Outcome> needs { sql.Db } fails { sql.Error } {
-    if !gitrepo.is_url(c.repo) { return .Err(error_reply(409, "not_github", "a pull request needs a project whose repository is on GitHub or GitLab")) }
-    let d = push_decision(g.person(), c.id, c.repo)?
+priv fn pull_target(g: access.Grant, c: store.ChangeOf, landing: str, base0: str, repo_name0: str = "") -> Result<(forge.RepoUrl, store.PushedLanding, str, forge.Kind), http.Outcome> needs { sql.Db } fails { sql.Error } {
+    let base = base0.trim()
+    if !base.is_empty() && !gitdata.ref_name_ok(std.bytes.of_str("refs/heads/$base").view_of(), false) { return .Err(error_reply(400, "invalid", "'$base' is not a branch name")) }
+    let (repo_url, landed) = if c.several {
+        let rn = repo_name0.trim()
+        if rn.is_empty() {
+            let parts = store.pushed_parts_of(c.id, landing)?
+            if parts.is_empty() {
+                return .Err(error_reply(409, "no_landing", if landing.is_empty() { "the session has no landing that pushed: land it first (mend land)" } else { "the session has no landing $landing that pushed" }))
+            }
+            if parts.len() > 1 {
+                let names: Vec<str> = []
+                for p in parts { names.push(p.repository_name.clone()) }
+                return .Err(error_reply(409, "several", "this session has several repositories that pushed (${std.text.join(names, ", ")}): name which one with repository"))
+            }
+            (parts[0].repo_url.clone(), parts[0].clone())
+        } else {
+            let names = store.session_repo_names(c.id)?
+            if !names.contains(rn) {
+                return .Err(error_reply(404, "no_repository", "the session has no repository of that name; its repositories are ${std.text.join(names, ", ")}"))
+            }
+            let .Some(part) = store.pushed_landing_part(c.id, landing, rn)? else {
+                return .Err(error_reply(409, "no_landing", if landing.is_empty() { "$rn has no landing that pushed: land it first (mend land)" } else { "landing $landing did not push $rn" }))
+            }
+            (part.repo_url.clone(), part)
+        }
+    } else {
+        let .Some(l) = store.pushed_landing(c.id, landing)? else {
+            if !gitrepo.is_url(c.repo) { return .Err(error_reply(409, "not_github", "a pull request needs a project whose repository is on GitHub or GitLab")) }
+            let d = push_decision(g.person(), c.id, c.repo)?
+            if d.plan != .Push { return .Err(error_reply(409, d.code, d.words)) }
+            let .Some(u) = d.url else { return .Err(error_reply(409, "not_github", "a pull request needs a project whose repository is on GitHub or GitLab")) }
+            let .Some(login) = d.login else { return .Err(error_reply(409, "git_login", d.words)) }
+            let .Some(kind) = forge.Kind.parse(login.forge) else { return .Err(error_reply(409, "not_github", "Mend makes pull requests on GitHub and merge requests on GitLab only")) }
+            if forge.repo_ref(kind, u) is .None { return .Err(error_reply(409, "not_github", "the project's repository is not one ${kind.words()} names by its path")) }
+            return .Err(error_reply(409, "no_landing", if landing.is_empty() { "the session has no landing that pushed: land it first (mend land)" } else { "the session has no landing $landing that pushed" }))
+        }
+        (c.repo.clone(), l)
+    }
+    if !gitrepo.is_url(repo_url) { return .Err(error_reply(409, "not_github", "a pull request needs a repository on GitHub or GitLab")) }
+    let d = push_decision(g.person(), c.id, repo_url)?
     if d.plan != .Push { return .Err(error_reply(409, d.code, d.words)) }
-    let .Some(u) = d.url else { return .Err(error_reply(409, "not_github", "a pull request needs a project whose repository is on GitHub or GitLab")) }
+    let .Some(u) = d.url else { return .Err(error_reply(409, "not_github", "a pull request needs a repository on GitHub or GitLab")) }
     let .Some(login) = d.login else { return .Err(error_reply(409, "git_login", d.words)) }
     let .Some(kind) = forge.Kind.parse(login.forge) else { return .Err(error_reply(409, "not_github", "Mend makes pull requests on GitHub and merge requests on GitLab only")) }
     if forge.repo_ref(kind, u) is .None { return .Err(error_reply(409, "not_github", "the project's repository is not one ${kind.words()} names by its path")) }
-    let .Some(landed) = store.pushed_landing(c.id, landing)? else {
-        return .Err(error_reply(409, "no_landing", if landing.is_empty() { "the session has no landing that pushed: land it first (mend land)" } else { "the session has no landing $landing that pushed" }))
-    }
-    let base = base0.trim()
-    if !base.is_empty() && !gitdata.ref_name_ok(std.bytes.of_str("refs/heads/$base").view_of(), false) { return .Err(error_reply(400, "invalid", "'$base' is not a branch name")) }
     .Ok((u, landed, base, kind))
 }
 
@@ -199,10 +238,15 @@ priv fn busy_words() -> str { "the server is reading as many repositories as it 
 
 /// The landing commit's message, as the server's repository of the session holds it: "" when it
 /// cannot be read.
-priv fn commit_message(r: Repos, c: store.ChangeOf, commit: str) -> str needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
-    let .Some(cp) = store.newest_checkpoint(c.id, true)? else { return "" }
-    let dir = repo_of_checkpoint(r, c.project_id, cp)
-    let m = gitrepo.run(r.git, dir, ["show", "-s", "--format=%B", "--end-of-options", commit.clone()], "", 262_144, [])
+priv fn commit_message(r: Repos, c: store.ChangeOf, landed: store.PushedLanding) -> str needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let cp = if c.several {
+        store.checkpoint_of(c.id, landed.checkpoint_n, landed.repository_pos)?
+    } else {
+        store.newest_checkpoint(c.id, true)?
+    }
+    let .Some(row) = cp else { return "" }
+    let dir = repo_of_checkpoint(r, c.project_id, row)
+    let m = gitrepo.run(r.git, dir, ["show", "-s", "--format=%B", "--end-of-options", landed.commit_id.clone()], "", 262_144, [])
     if !m.ok() { return "" }
     std.text.from_utf8_lossy(m.out.view_of())
 }
@@ -217,9 +261,9 @@ pub fn answer_pulls(route: api.Route, req: http.Request, g: access.Grant, c: sto
         return json_reply(200, api.PullRequestList { pull_requests: out })
     }
     if route == api.Route.PullRequestPreview {
-        let (_, landed, base, kind) = match move pull_target(g, c, query_param(req, "landing"), query_param(req, "base"))? { .Ok(t) => t, .Err(refusal) => return refusal }
+        let (u, landed, base, kind) = match move pull_target(g, c, query_param(req, "landing"), query_param(req, "base"), query_param(req, "repository"))? { .Ok(t) => t, .Err(refusal) => return refusal }
         let .Some((title, body, from)) = pull_words_for(g, r, c, landed)? else { return error_reply(503, "busy", busy_words()) }
-        return json_reply(200, api.PullRequestPreview { landing: landed.id.clone(), head: landed.branch.clone(), base, title, body, from, forge: kind.name() })
+        return json_reply(200, api.PullRequestPreview { landing: landed.id.clone(), head: landed.branch.clone(), base, title, body, from, forge: kind.name(), repository_name: landed.repository_name.clone(), repository: if c.several { u.text() } else { "" } })
     }
     if route == api.Route.MergePullRequest { return answer_merge(route, req, g, c)? }
     let draft = match move read_body<api.PullRequestDraft>(req) {
@@ -232,7 +276,7 @@ pub fn answer_pulls(route: api.Route, req: http.Request, g: access.Grant, c: sto
         .Refuse(r) => return r,
         .Again(m) => return match store.pull_of(c.id, m.pull)? { .Some(p) => json_reply(202, pull_view(p)), .None => not_found() },
     }
-    let (u, landed, base, kind) = match move pull_target(g, c, draft.landing, draft.base)? { .Ok(t) => t, .Err(refusal) => return refusal }
+    let (u, landed, base, kind) = match move pull_target(g, c, draft.landing, draft.base, draft.repository)? { .Ok(t) => t, .Err(refusal) => return refusal }
     // The agent's own commits' words, which their pushes made public already, as the preview
     // shows them: never the session's words, and nothing of this server.
     // A body sent as "" stays empty: a pull request may have no description.
@@ -246,7 +290,7 @@ pub fn answer_pulls(route: api.Route, req: http.Request, g: access.Grant, c: sto
         .None => b0,
         .Some(b) => if b.len() > forge.BODY_MAX { b[0..b.floor_char_boundary(forge.BODY_MAX)].clone() } else { b.clone() },
     }
-    match store.ask_pull(g, landed.id, u.text(), landed.branch, base, title, body, op, kind.name())? {
+    match store.ask_pull(g, landed.id, u.text(), landed.branch, base, title, body, op, kind.name(), landed.repository_name)? {
         // A pusher takes it at its next tick.
         .Asked(p) => {
             Hub.changed(c.id)
@@ -333,8 +377,16 @@ pub fn push_pull(logins: Option<LoginKey>, p: store.PullRow) -> bool needs { std
     if p.state == "asked" && !p.landing_id.is_empty() {
         if store.publish_request_of(p.landing_id)? is .Some(q) && (try std.json.decode<api.PublishAsk>(q.data)).ok() is .Some(a) {
             let now = match d.login { .Some(gl) => gl.account.clone(), .None => "" }
-            let repo_now = match store.change_by_id(p.session_id)? { .Some(c) => c.repo.clone(), .None => "" }
-            match shown_now(a.login, a.repository, now, repo_now) {
+            let (asked_login, asked_repo, repo_now) = if !p.repository_name.is_empty() {
+                let part = a.parts.find { x => x.name == p.repository_name }
+                let al = match part { .Some(x) => x.login.clone(), .None => a.login.clone() }
+                let ar = match part { .Some(x) => x.repository.clone(), .None => a.repository.clone() }
+                (al, ar, store.session_repo_url(p.session_id, p.repository_name)?)
+            } else {
+                let rn = match store.change_by_id(p.session_id)? { .Some(c) => c.repo.clone(), .None => "" }
+                (a.login.clone(), a.repository.clone(), rn)
+            }
+            match shown_now(asked_login, asked_repo, now, repo_now) {
                 .LoginChanged => return end_pull(p, "refused", PULL_LOGIN_CHANGED)?,
                 .RepositoryChanged => return end_pull(p, "refused", PULL_REPOSITORY_CHANGED)?,
                 .Holds => {},

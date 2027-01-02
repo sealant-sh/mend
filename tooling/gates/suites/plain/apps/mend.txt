@@ -64,6 +64,7 @@ mend.following a turn shows each event once, and only that turn's
 mend.id: is an id alone: never a name, and ambiguous when two ids start alike
 mend.items, usage, requests and answers of the followed turn are seen, and a kind no version knows is shown
 mend.mend answer says every commit the push sends, what earlier ones hold, and a forge-run list it could not read
+mend.mend answer shows a multi-repository land ask per repository and names files in no repository
 mend.mend answer shows an agent's call of land in the approved words, every file's name with its marks
 mend.mend answer takes a yes only for a publish it showed, and a no always
 mend.mend diff says which repository's checkpoint is refused or still being made, of a session of one as before

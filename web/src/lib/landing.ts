@@ -93,7 +93,7 @@ export const pullable = (l: Landing, pulls: ReadonlyArray<PullRequest>): boolean
 export const shortCommit = (commit: string): string => commit.slice(0, 7);
 
 /** A landing's state in a word, once it is done; one going says what it does in the server's words. */
-export const LANDED: Readonly<Record<string, string>> = { pushed: "Pushed", nothing: "Nothing new", refused: "Not landed", declined: "Declined", failed: "Failed" };
+export const LANDED: Readonly<Record<string, string>> = { pushed: "Pushed", partial: "Partially landed", nothing: "Nothing new", refused: "Not landed", declined: "Declined", failed: "Failed" };
 
 export const landingState = (l: Landing): string => LANDED[l.state] ?? sentence(l.words);
 

@@ -114,7 +114,7 @@ pub const REPOSITORY_CHANGED: str = "the project's repository changed since this
 /// Where a landing with no name goes: where the last one went, unless the person named it (a named
 /// one is a one-off), or the session's own `mend/s-<id>` before any. The list says it too.
 pub fn unnamed_branch(ls: Vec<store.LandingRow>, session: str) -> str {
-    match (ls.find { l => l.state == "pushed" && !l.named }) {
+    match (ls.find { l => (l.state == "pushed" || l.state == "partial") && !l.named }) {
         .Some(l) => l.branch.clone(),
         .None => "mend/s-${session[0..8]}",
     }
@@ -165,7 +165,17 @@ pub fn answer_landing(route: api.Route, req: http.Request, g: access.Grant, c: s
     if route == api.Route.Landings {
         let out: Vec<api.Landing> = []
         let ls = store.landings_of(c.id)?
-        for l in ls { out.push(landing_view(l, c.repo)) }
+        if c.several {
+            let all_parts = store.landing_parts_for_session(c.id)?
+            for l in ls {
+                let lp: Vec<store.LandingPartRow> = []
+                for p in all_parts { if p.landing_id == l.id { lp.push(p.clone()) } }
+                let beside = if l.only_repository == 0 && l.checkpoint_n > 0 { store.checkpoint_beside(c.id, l.checkpoint_n)? } else { store.Beside {} }
+                out.push(several_landing_view(l, lp, beside))
+            }
+        } else {
+            for l in ls { out.push(landing_view(l, c.repo)) }
+        }
         return json_reply(200, api.LandingList { landings: out, unnamed_to: unnamed_branch(ls, c.id), subject: landing_subject(store.session_title(c.id)?, c.id) })
     }
     let draft = match move read_body<api.LandDraft>(req) {
@@ -174,9 +184,23 @@ pub fn answer_landing(route: api.Route, req: http.Request, g: access.Grant, c: s
     }
     // A landing asked again is the first, whatever has changed since: before any check of now.
     let op = match move op_of(req, route, c.id) { .Ok(o) => o, .Err(r) => return r }
-    match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(m) => return landing_again(m, c.repo)? }
-    if c.repo.is_empty() { return error_reply(409, "no_repository", "the project has no repository to land into") }
+    match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(m) => return landing_again(m, c.repo, c.several)? }
+    if !c.several && c.repo.is_empty() { return error_reply(409, "no_repository", "the project has no repository to land into") }
     if c.worktree_id.is_empty() { return error_reply(409, "no_change", "the session has no change: nothing of it was ever saved") }
+    let only_pos: i64 = 0
+    let only_repo = draft.repository.trim()
+    if c.several {
+        let repos = store.session_repositories_of(c.id)?
+        if repos.is_empty() { return error_reply(409, "no_repository", "the project has no repository to land into") }
+        if !only_repo.is_empty() {
+            let .Some(found) = repos.find { x => x.name == only_repo } else {
+                let names: Vec<str> = []
+                for x in repos { names.push(x.name.clone()) }
+                return error_reply(404, "no_repository", "the session has no repository of that name; its repositories are ${std.text.join(names, ", ")}")
+            }
+            only_pos = found.position
+        }
+    }
     let name = draft.name.trim()
     let branch = if name.is_empty() {
         unnamed_branch(store.landings_of(c.id)?, c.id)
@@ -185,16 +209,20 @@ pub fn answer_landing(route: api.Route, req: http.Request, g: access.Grant, c: s
         if !landing_name_ok(bare) { return error_reply(400, "invalid", "'$name' is not a name a landing takes: a short lowercase name like fix-auth, of letters, digits, '.', '_' and '-'") }
         "mend/$bare"
     }
-    // Never the project's default branch, nor the session's own.
-    let default = gitrepo.default_branch(r.git, c.repo)
-    if !default.is_empty() && default == branch { return error_reply(409, "branch", "$branch is the project's default branch: name another with --as") }
-    if store.newest_checkpoint(c.id, true)? is .Some(cp) && cp.branch == "refs/heads/$branch" { return error_reply(409, "branch", "$branch is the session's own branch: name another with --as") }
+    // Never the project's default branch, nor the session's own. For a session of several, these
+    // and each repository's login/consent are checked per repository once its change is planned,
+    // so an unchanged repository asks for nothing.
+    if !c.several {
+        let default = gitrepo.default_branch(r.git, c.repo)
+        if !default.is_empty() && default == branch { return error_reply(409, "branch", "$branch is the project's default branch: name another with --as") }
+        if store.newest_checkpoint(c.id, true)? is .Some(cp) && cp.branch == "refs/heads/$branch" { return error_reply(409, "branch", "$branch is the session's own branch: name another with --as") }
+    }
     // A turn that runs changes the work while it is landed.
     if c.busy { return error_reply(409, "running", "a turn of the session is running: land once it ends") }
     // A repository reached by URL is pushed to with the Git login of the person landing: their
     // own naming in their own project, or their `allow`, and nothing else. Asked again at the
     // push, which a login removed or an answer changed meanwhile stops.
-    if gitrepo.is_url(c.repo) {
+    if !c.several && gitrepo.is_url(c.repo) {
         let d = push_decision(g.person(), c.id, c.repo)?
         if d.plan != .Push { return error_reply(409, d.code, d.words) }
     }
@@ -204,13 +232,13 @@ pub fn answer_landing(route: api.Route, req: http.Request, g: access.Grant, c: s
     let (n, kind) = store.repo_head(c.worktree_id)?
     let held = store.holds_workspace(c.id)?
     let mark_n: i64 = if n > 0 && ((c.save_state == "saved" && kind == "final") || !held) { n } else { 0 }
-    match store.start_landing(g, c.id, branch, !name.is_empty(), std.sys.Clock.wall().ns / 1_000_000_000, mark_n, op.clone())? {
-        .Gone => match move op_step(g, op)? { .Again(m) => landing_again(m, c.repo)?, _ => not_found() },
-        .Busy(l) => error_reply(409, "busy", "another landing of the session is under way, to ${l.branch} (${landing_view(l, c.repo).words}); it ends on its own"),
+    match store.start_landing(g, c.id, branch, !name.is_empty(), std.sys.Clock.wall().ns / 1_000_000_000, mark_n, op.clone(), only_pos)? {
+        .Gone => match move op_step(g, op)? { .Again(m) => landing_again(m, c.repo, c.several)?, _ => not_found() },
+        .Busy(l) => error_reply(409, "busy", "another landing of the session is under way, to ${l.branch} (${landing_view_of(l, c.repo, c.several)?.words}); it ends on its own"),
         .Started(l) => {
             Hub.changed(c.id)
             Hub.kick()
-            json_reply(202, landing_view(l, c.repo))
+            json_reply(202, landing_view_of(l, c.repo, c.several)?)
         },
     }
 }
@@ -245,25 +273,25 @@ pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, logins: Option<LoginKey>
             return
         },
         "deriving" => {
-            // A session of several has a checkpoint for each repository, and no landing yet: each
-            // of them would push on its own (docs/blood-repositories.md, PR 5).
-            if !store.session_repo_names(l.session_id)?.is_empty() {
-                let _ = store.landing_step(l.id, "deriving", "refused", store.SEVERAL_LANDING, l.mark_n, l.checkpoint_n, "", false)?
-                return
-            }
-            let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return }
-            if cp.state == "refused" {
-                let _ = store.landing_step(l.id, "deriving", "refused", "its checkpoint could not be made: ${cp.why}", l.mark_n, l.checkpoint_n, "", false)?
-                return
-            }
-            if cp.state != "made" {
-                if cp.why.len() > 0 && l.age_secs > 600 {
-                    let _ = store.landing_step(l.id, "deriving", "failed", "its checkpoint is still not made: ${cp.why}", l.mark_n, l.checkpoint_n, "", false)?
+            if c.several {
+                let moved = step_several_deriving(l)?
+                if moved != "committing" { return }
+                "committing"
+            } else {
+                let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return }
+                if cp.state == "refused" {
+                    let _ = store.landing_step(l.id, "deriving", "refused", "its checkpoint could not be made: ${cp.why}", l.mark_n, l.checkpoint_n, "", false)?
+                    return
                 }
-                return
+                if cp.state != "made" {
+                    if cp.why.len() > 0 && l.age_secs > 600 {
+                        let _ = store.landing_step(l.id, "deriving", "failed", "its checkpoint is still not made: ${cp.why}", l.mark_n, l.checkpoint_n, "", false)?
+                    }
+                    return
+                }
+                if !store.landing_step(l.id, "deriving", "committing", "", l.mark_n, l.checkpoint_n, "", false)? { return }
+                "committing"
             }
-            if !store.landing_step(l.id, "deriving", "committing", "", l.mark_n, l.checkpoint_n, "", false)? { return }
-            "committing"
         },
         // An agent's call waits for the person: asked once, then moved on by the answer.
         "asking" => {
@@ -274,11 +302,17 @@ pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, logins: Option<LoginKey>
     }
     if next == "committing" {
         let fresh = store.landing(l.id)? ?? return
-        commit_landing(r, cfg, c, fresh)?
+        if c.several { commit_several_landing(r, cfg, logins, c, fresh)? } else { commit_landing(r, cfg, c, fresh)? }
     }
     let now = store.landing(l.id)? ?? return
     // To a path the lander pushes itself, at once; to a URL a pusher does (`pusher_once`).
-    if now.state == "pushing" && !gitrepo.is_url(c.repo) { push_landing(r, cfg, logins, c, now)? }
+    if now.state == "pushing" {
+        if c.several {
+            if !several_needs_pusher(now)? { push_several_landing(r, cfg, logins, c, now)? }
+        } else if !gitrepo.is_url(c.repo) {
+            push_landing(r, cfg, logins, c, now)?
+        }
+    }
 }
 
 /// One look of a pusher: one landing whose push to a forge no other pusher has, pushed. Returns
@@ -329,18 +363,23 @@ pub fn first_taken<T>(items: Vec<T>, take: T -> bool fails E) -> bool fails E {
 
 priv fn push_one(r: Repos, cfg: LandCfg, logins: Option<LoginKey>, l: store.LandingRow) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let .Some(c) = store.change_by_id(l.session_id)? else { return false }
-    if !gitrepo.is_url(c.repo) { return false }
+    if c.several {
+        if !several_needs_pusher(l)? { return false }
+    } else if !gitrepo.is_url(c.repo) {
+        return false
+    }
     // Another pusher, or the lander, may have moved it on since the read.
     let .Some(now) = store.landing(l.id)? else { return false }
     if now.state != "pushing" { return false }
     let sp = std.Log.span_at(.Info, "server.landing", .None, "landing.push", [.Str(telemetry.LANDING_ID, l.id), .Str(telemetry.SESSION_ID, l.session_id)])
     defer sp.end()
     if !may_still_land(l.by_id, l.session_id)? {
+        if c.several { store.landing_parts_move(l.id, "pushing", "failed", "the person who asked for it can no longer land this session: nothing landed")? }
         let _ = store.landing_step(l.id, "pushing", "failed", "the person who asked for it can no longer land this session: nothing landed", l.mark_n, l.checkpoint_n, "", false)?
         Hub.changed(l.session_id)
         return true
     }
-    push_landing(r, cfg, logins, c, now)?
+    if c.several { push_several_landing(r, cfg, logins, c, now)? } else { push_landing(r, cfg, logins, c, now)? }
     true
 }
 
