@@ -266,6 +266,14 @@ pub fn newest_whole(id: str, only: Vec<i64>) -> (i64, i64) needs { sql.Db } fail
     (newest, whole)
 }
 
+/// The newest checkpoint of session `id` with no row still to derive, whatever each came to (made,
+/// gone or refused), 0 for none: what a list of a session of several's files reads with none
+/// named. Only the rows of repositories `only` count, when it names any.
+pub fn newest_settled(id: str, only: Vec<i64>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let list = if only.is_empty() { "" } else { std.text.join(only.map { p => "$p" }, ",") }
+    sql"SELECT coalesce(max(x.n), 0)::bigint FROM (SELECT k.n FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $id::uuid AND ($list = '' OR k.repository::text = ANY (string_to_array($list, ','))) GROUP BY k.n HAVING bool_and(k.state IN ('made', 'gone', 'refused'))) x".scalar<i64>()?
+}
+
 /// A session as a diff or a landing needs it.
 @derive(sql.Row, Eq, Show)
 pub struct ChangeOf {

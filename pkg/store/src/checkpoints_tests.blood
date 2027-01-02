@@ -189,6 +189,8 @@ test "a mark of a session of several is a checkpoint of each repository, its cap
                 assert capture_keeps(w)? == [("repo", 1)]
                 assert newest_whole(sid, [])? == (1, 0)
                 assert newest_whole(sid, [1, 2])? == (1, 1)
+                // A row still to derive: no list reads it yet.
+                assert newest_settled(sid, [])? == 0
                 let third = Made { algo: "sha1", commit: "d".repeat(40), tree: "u".repeat(40), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "", added: 10, removed: 0, files: 1 }
                 checkpoint_made(w, 1, third, 3)?
                 assert capture_keeps(w)?.is_empty()
@@ -210,6 +212,16 @@ test "a mark of a session of several is a checkpoint of each repository, its cap
                 let later = listed(ada, "", 10)?
                 assert later.rows[0].added == 0 && later.rows[0].files == 0
                 assert !session_unlanded(sid)?
+                // One repository refused: a patch reads the newest whole checkpoint, a list of files
+                // the newest with no row still to derive, so the others' files are never kept old.
+                assert register(mark_reg(w, 1, 3, 3, 2, "mark"), true, "")?.answer == .Taken
+                checkpoint_made(w, 3, Made { algo: "sha1", commit: "e".repeat(40), tree: "v".repeat(40), head: "", branch: "", foreign_count: 0, foreign_paths: "", notes: "" }, 1)?
+                checkpoint_failed(w, 3, true, "a name git's fsck refuses", 2)?
+                assert newest_settled(sid, [])? == 2
+                checkpoint_made(w, 3, Made { algo: "sha1", commit: "f".repeat(40), tree: "w".repeat(40), head: "", branch: "", foreign_count: 0, foreign_paths: "", notes: "" }, 3)?
+                assert newest_whole(sid, [])? == (3, 2)
+                assert newest_settled(sid, [])? == 3
+                assert newest_whole(sid, [1, 3])? == (3, 3)
                 // Each repository's start, the first time its node says it; an unknown name, and
                 // the session's own, change nothing.
                 let c1 = "0123456789abcdef0123456789abcdef01234567"

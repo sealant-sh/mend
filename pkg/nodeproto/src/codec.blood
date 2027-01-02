@@ -142,7 +142,7 @@ pub fn commit_ok(c: str) -> bool {
 /// What is wrong with a body, if anything.
 pub fn Body.problem(b: Body) -> Option<str> {
     match b {
-        .Taken => .None,
+        .Taken | .Saving => .None,
         .Text { text } => if text.len() > MAX_TEXT { .Some("text") } else { .None },
         .Ended { reason, .. } => if reason.len() > MAX_REASON { .Some("reason") } else { .None },
         .Checkpoint { why, .. } => if why.len() > MAX_REASON { .Some("checkpoint") } else { .None },
@@ -177,7 +177,7 @@ pub fn Body.size(b: Body) -> u64 {
         .Checkpoint { why, .. } => why.len(),
         .Base { commit, repository } => commit.len() + repository.len(),
         .Ended { reason, .. } => reason.len(),
-        .Taken | .Usage { .. } => 0,
+        .Taken | .Saving | .Usage { .. } => 0,
         .Thread { id } => id.len(),
         .Item { id, kind, agent_type, title, text, data, .. } => id.len() + kind.len() + agent_type.len() + title.len() + text.len() + data.len(),
         .Request { id, kind, title, reason, questions, data, .. } => {

@@ -224,6 +224,13 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
                     let _ = tx.exec(sql"UPDATE sessions SET agent_thread = $t WHERE id = $session_id::uuid AND agent_thread <> $t")?
                 },
                 .Checkpoint { n, why } => note_turn_checkpoint(tx, session_id, turn_id, n, without_nul(why))?,
+                .Saving => {
+                    let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
+                    if !t.held || t.phase != session.Phase.Running { continue }
+                    let (why, code) = (api.CHECKPOINTING_WORDS, api.Waiting.Checkpointing.code())
+                    let said = tx.scalar_opt<str>(sql"UPDATE sessions SET waiting = true, waiting_why = $why, waiting_code = $code WHERE id = $session_id::uuid AND waiting_why IS DISTINCT FROM $why RETURNING id::text")?
+                    if said is .Some(_) { let _ = append_event(tx, session_id, turn_id, "session.waiting", sql"jsonb_build_object('turn_id', $turn_id::text, 'reason', $why::text)")? }
+                },
                 .Base { commit, repository } => note_base(tx, session_id, commit, repository)?,
             }
         }

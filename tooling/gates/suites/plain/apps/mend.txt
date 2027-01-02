@@ -61,6 +61,7 @@ mend.items, usage, requests and answers of the followed turn are seen, and a kin
 mend.mend answer says every commit the push sends, what earlier ones hold, and a forge-run list it could not read
 mend.mend answer shows an agent's call of land in the approved words, every file's name with its marks
 mend.mend answer takes a yes only for a publish it showed, and a no always
+mend.mend diff says which repository's checkpoint is refused or still being made, of a session of one as before
 mend.mend diff takes a checkpoint, never with a turn
 mend.mend env load says where each name goes and each line it cannot read, before anything is stored, and never a value
 mend.mend env reads its commands, and a secret's value is never taken from the command line

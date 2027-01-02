@@ -88,8 +88,13 @@ priv fn write_turn(tx: sql.Tx, id: str, t: session.Turn) needs { sql.Db } fails 
     let held = t.held
     let stop = t.stop
     let _ = tx.exec(sql"UPDATE turns SET phase = $phase, outcome = $outcome_val, epoch = $epoch, held = $held, stop = $stop, settled_at = CASE WHEN $phase = 'settled' THEN coalesce(settled_at, now()) END WHERE id = $id::uuid")?
-    // Wherever a turn settles, its requests stop waiting.
-    if phase == "settled" { close_turn_requests(tx, id)? }
+    // Wherever a turn settles, its requests stop waiting, and so does a wait for its checkpoint:
+    // whether its node said it ended, or the server settled it (lost, moved, stopped).
+    if phase == "settled" {
+        close_turn_requests(tx, id)?
+        let saving = api.Waiting.Checkpointing.code()
+        let _ = tx.exec(sql"UPDATE sessions s SET waiting = false, waiting_why = '', waiting_code = '' FROM turns t WHERE t.id = $id::uuid AND s.id = t.session_id AND s.waiting_code = $saving")?
+    }
 }
 
 /// Locks the session of turn `id`, then the turn, always in that order so the API and the engine
