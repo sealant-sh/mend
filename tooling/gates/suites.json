@@ -11,7 +11,7 @@
   "db": {
     "why": "the server on Postgres, with a node and Docker workspaces",
     "split": true,
-    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents", "--skip-tag", "machines", "--skip-tag", "gitexport", "--skip-tag", "restricted-move", "--skip-tag", "slowstore", "--skip-tag", "kept-vm", "--skip-tag", "console-node"],
+    "args": ["--tag", "db", "--skip-tag", "saves", "--skip-tag", "resume", "--skip-tag", "removal", "--skip-tag", "retention", "--skip-tag", "recover", "--skip-tag", "landing", "--skip-tag", "measure", "--skip-tag", "access", "--skip-tag", "agents", "--skip-tag", "machines", "--skip-tag", "gitexport", "--skip-tag", "restricted-move", "--skip-tag", "slowstore", "--skip-tag", "kept-vm", "--skip-tag", "keptforge", "--skip-tag", "console-node"],
     "show": "^(collector|secrets|git token[^:]*|terminal|kept): |^measured: a fixed piece"
   },
   "docker": {
@@ -160,5 +160,10 @@
     "why": "what the machine keeps, taken by a microVM's starts: a forge's repository through the proxy's own socket, and one on the machine's disk",
     "args": ["--tag", "kept-vm"],
     "show": "^kept-vm:"
+  },
+  "keptforge": {
+    "why": "a forge's repository kept on the machine, in a job of its own: beside the whole db suite its 300 MiB start and fetch ran short of the CPU",
+    "args": ["--tag", "keptforge"],
+    "show": "^kept: "
   }
 }

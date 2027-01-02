@@ -1,0 +1,3 @@
+# The tests suite `keptforge` runs: a forge's repository kept on the machine, in a job of its own: beside the whole db suite its 300 MiB start and fetch ran short of the CPU
+# Written by `gates.py lists --update keptforge`; read by `gates.py run keptforge`.
+mend.server.a forge's repository is kept on the machine as the forge lists it for each person: a pull request's head never comes, a second session takes the kept pack, and one the forge refuses gets nothing of it
