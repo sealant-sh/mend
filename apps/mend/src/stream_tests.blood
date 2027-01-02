@@ -148,6 +148,9 @@ test "items, usage, requests and answers of the followed turn are seen, and a ki
     assert f.last_seq == 10
     // A known kind a newer server added to, with a word this mend does not know: read as it is.
     assert f.take(ev(11, "turn.settled", r#"{"turn_id":"t1","outcome":"paused","reason":"r","cost":1}"#)) == Seen.Settled { outcome: "paused", reason: "r" }
+    // What the turn runs on is the followed turn's to pass on with --json; jsonb's own spacing reads.
+    assert f.take(ev(20, "turn.model", r#"{"turn_id": "t1", "model": "sonnet", "effort": "high", "ran_model": "claude-sonnet-5-6", "ran_effort": "high"}"#)) == Seen.Model { model: "claude-sonnet-5-6", effort: "high" }
+    assert f.take(ev(21, "turn.model", r#"{"turn_id":"t2","ran_model":"other"}"#)) == Seen.Other
 }
 
 test "a wait of the whole session, for a login, is the followed turn's wait" {
@@ -180,4 +183,29 @@ test "a deleted session ends the follow, whichever turn is followed, once" {
     assert f.take(ev(2, "session.deleted", r#"{"by":"p1"}"#)) == Seen.Old
     assert deleted_text("") == "the session was deleted: there is nothing more to follow."
     assert deleted_text("its 2 turns\nand\u{1b}[2J a save") == "the session was deleted, and with it its 2 turns and a save: there is nothing more to follow."
+}
+
+test "a start's step is the followed turn's to show, in the server's words, whatever its step" {
+    let f = Follow { session_id: "s", turn_id: "t1", last_seq: 0 }
+    assert f.take(ev(1, "turn.step", r#"{"turn_id":"t1","step":"workspace","words":"Preparing the workspace"}"#)) == Seen.Step { words: "Preparing the workspace" }
+    assert f.take(ev(2, "turn.step", r#"{"turn_id":"t1","step":"warming","words":"Warming the caches"}"#)) == Seen.Step { words: "Warming the caches" }
+    // Another turn's is not this one's.
+    assert f.take(ev(3, "turn.step", r#"{"turn_id":"t0","step":"agent","words":"Starting the agent"}"#)) == Seen.Other
+    assert f.take(ev(2, "turn.step", r#"{"turn_id":"t1","step":"warming","words":"Warming the caches"}"#)) == Seen.Old
+    // Once the agent said something, a step after it shows nothing.
+    assert f.take(ev(4, "turn.text", r#"{"turn_id":"t1","text":"hi"}"#)) == Seen.Text { text: "hi" }
+    assert f.take(ev(5, "turn.step", r#"{"turn_id":"t1","step":"working","words":"The agent is working"}"#)) == Seen.Other
+}
+
+test "a start's step stays on its line through what prints nothing in words, in the order a real start gives, until the agent's first words" {
+    let f = Follow { session_id: "s", turn_id: "t1", last_seq: 0 }
+    let agent = f.take(ev(1, "turn.step", r#"{"turn_id":"t1","step":"agent","words":"Starting the agent"}"#))
+    let working = f.take(ev(2, "turn.step", r#"{"turn_id":"t1","step":"working","words":"The agent is working"}"#))
+    let model = f.take(ev(3, "turn.model", r#"{"turn_id":"t1","model":"","effort":"","ran_model":"gpt-5","ran_effort":"high"}"#))
+    let usage = f.take(ev(4, "turn.usage", r#"{"turn_id":"t1","usage":{"input":1,"output":2,"cached":0,"reasoning":0}}"#))
+    let text = f.take(ev(5, "turn.text", r#"{"turn_id":"t1","text":"Hello"}"#))
+    assert agent == Seen.Step { words: "Starting the agent" } && working == Seen.Step { words: "The agent is working" }
+    assert model is .Model { .. }
+    assert !agent.clears_step() && !working.clears_step() && !model.clears_step() && !usage.clears_step()
+    assert text.clears_step()
 }

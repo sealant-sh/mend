@@ -1,10 +1,10 @@
 import { InlineAlert } from "@mend/ui/components/banner";
 import { Button } from "@mend/ui/components/ui/button";
 import { FieldGroup } from "@mend/ui/components/ui/field";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
 import type { Failure } from "#/api/client.ts";
-import { signIn } from "#/api/routes.ts";
+import { firstRun, signIn } from "#/api/routes.ts";
 import { PasswordField, TextField } from "#/components/auth-fields.tsx";
 import { SetupActions, SetupFrame, TOUCH } from "#/components/setup-frame.tsx";
 import { safeNext } from "#/lib/next.ts";
@@ -13,6 +13,12 @@ import { failureWords, waitWords, type Words } from "#/lib/words.ts";
 /** Where a person goes who forgot their password: Mend sends no email, so a person hands the link. */
 const FORGOT = "Forgot your password? Ask an owner of your organization for a reset link.";
 const NO_ACCOUNT = "No account? Ask an owner of your organization for an invitation.";
+/** On a server nobody has a password on yet: where its first sign-in link comes from. */
+const FIRST_TIME = (
+  <>
+    First time here? Run <code className="font-mono text-meta">mend server status</code> on the machine Mend runs on: it prints your sign-in link.
+  </>
+);
 
 /** How many times a sign-in the server was too busy to check is sent again, a second apart. */
 const BUSY_TRIES = 4;
@@ -44,6 +50,17 @@ export const signInWords = (failure: Failure): Words => {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function SignInPage({ reason, next }: { readonly reason: Reason | undefined; readonly next: string | undefined }) {
+  // Whether nobody has a password here yet: then the note says where the first sign-in link comes from.
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void firstRun().then((r) => {
+      if (live && r.ok) setWaiting(r.data.result === "waiting");
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
   const [login, setLogin] = useState("");
   const [password, setPassword] = useState("");
   const [shown, setShown] = useState(false);
@@ -106,7 +123,7 @@ export function SignInPage({ reason, next }: { readonly reason: Reason | undefin
             </InlineAlert>
           </div>
         )}
-        <SetupActions note={NO_ACCOUNT}>
+        <SetupActions note={waiting ? FIRST_TIME : NO_ACCOUNT}>
           <Button type="submit" disabled={pending} className={TOUCH}>
             {pending ? "Signing in…" : failure?.kind === "unreachable" ? "Try again" : "Sign in"}
           </Button>

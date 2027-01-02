@@ -30,7 +30,7 @@ priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to the 
 pub enum SlotMsg {
     /// Serve `session`. `gen` numbers the assignment, and the slot names it in what it says.
     Assign { session: str, gen: u64 }
-    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<nodeproto.RunRepo> = [] }
+    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<nodeproto.RunRepo> = [], model: str = "", effort: str = "", named: bool = false }
     /// The person's answer to request `request`.
     Answer { request: str, decision: str, keys: Vec<str>, values: Vec<str> }
     /// The session owner's login for its agent, newest first.
@@ -97,6 +97,9 @@ pub enum Up {
     TermRefused { session: str, id: str, why: str, att: u64 = 1 }
     /// From a terminal's worker or a slot: a detached terminal's shell was stopped (`why`).
     TermEnded { session: str, id: str, why: str }
+    /// From a slot: the start of turn `turn`'s workspace or agent begins its step `step`
+    /// (`ToServer.Step`), for showing only.
+    Step { session: str, turn: str, step: str, name: str = "", at: u32 = 0, of: u32 = 0 }
 }
 
 /// What every slot is told.
@@ -208,6 +211,9 @@ priv struct Slot {
     agent_ms: u64 = 0
     /// When a prompt was given to the agent, until its first word (`turn.first_word`): 0 otherwise.
     given_ms: u64 = 0
+    /// The turn whose start said "Starting the agent": once the agent has it, the slot says its
+    /// last step, `working` (`say_working`). '' for none.
+    working: str = ""
     /// The owner's login for the session's agent, as the server last sent it. Held in memory
     /// only: a node that starts again is sent it again.
     login: Option<LoginNow> = .None
@@ -335,8 +341,27 @@ priv fn say_lfs(mut s: Slot, up: std.sync.Channel<Up>) needs { std.sys.Fs } fail
     save(s)?
 }
 
+/// Says once, on the record of the turn that runs, what the restore found of a session of
+/// several's repositories (`look_restored`), then forgets it: a later start of the same workspace
+/// says nothing again.
+priv fn say_restored(mut s: Slot, up: std.sync.Channel<Up>, rec: WorkspaceRecord) needs { std.sys.Fs } fails { Broke } {
+    let open = s.st.turns.find { t => !rec_ended(t) }
+    let .Some(t) = open else { return }
+    let turn = t.turn.clone()
+    log_entry(mut s, up, turn, .Item {
+        id: "mend-restored-${turn}", kind: "notice", status: "finished", agent_type: "mend", title: "As the workspace was saved",
+        text: std.text.join(rec.restored, "\n"),
+        failed: false, data: "", cut: false,
+    }, NO_SRC)?
+    let kept = rec.clone()
+    kept.restored = []
+    save_workspace(workspace_dir(s.cfg.ctx.root, s.st.workspace), kept)?
+}
+
 /// Appends an entry and hands it to the link.
 priv fn log_entry(mut s: Slot, up: std.sync.Channel<Up>, turn: str, move body: nodeproto.Body, src: Src) needs { std.sys.Fs } fails { Broke } {
+    // The start's last step goes before anything of the turn it is for, never after it.
+    if !s.working.is_empty() && s.working == turn { say_working(mut s, up) }
     let e = s.log.append(turn, move body, src) catch { e => fail io("append to the session log", e) }
     let _ = up.send(.Logged { session: s.st.session.clone(), entries: [e] })
 }
@@ -525,7 +550,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             s.release = true
             return
         },
-        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was, project, repos } => {
+        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was, project, repos, model, effort, named } => {
             // The server gives this node a turn: the session runs here again.
             if s.st.moved {
                 s.st.moved = false
@@ -549,7 +574,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             let admitted = inc == 0 || ledger_apply(s.cfg.ctx.root, s.st.workspace, .Adopt { inc })?.0
             std.sys.Fs.write_atomic(prompt_path(s.dir, turn), std.bytes.of_str(prompt).view_of()) catch { e => fail io("write", e) }
             log_entry(mut s, up, turn, .Taken, NO_SRC)?
-            s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "", ask, trace: trace.clone() })
+            s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "", ask, trace: trace.clone(), model: model.clone(), effort: effort.clone(), named })
             // Its repositories are what its first turn said, for good (`session_repos_after`).
             s.st.repos = session_repos_after(s.st.repo, s.st.repos, repos)
             if s.st.repo.is_empty() { s.st.repo = repo.clone() }
@@ -909,13 +934,13 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // comes meanwhile waits in the inbox, since nothing from here to `drive`'s `has_work`
         // reads it, and the loop opens again for it with the code. Keep it so: a read of the inbox
         // in between would run that turn on a workspace with no code.
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), repos: s.st.repos.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true, code_later: !has_work(s), project: s.st.project.clone(), keep_root: if s.cfg.no_keep { "" } else { s.cfg.ctx.root.clone() }, keep_guest: s.cfg.ctx.guest.clone(), keep_path: s.cfg.ctx.path.clone(), keep_tokens: s.cfg.test_bridge_tokens.clone(), clone_trace: s.cfg.test_clone_trace.clone(), guest_env: s.cfg.test_guest_env.clone() }
-        let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), repos: s.st.repos.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true, code_later: !has_work(s), project: s.st.project.clone(), keep_root: if s.cfg.no_keep { "" } else { s.cfg.ctx.root.clone() }, keep_guest: s.cfg.ctx.guest.clone(), keep_path: s.cfg.ctx.path.clone(), keep_tokens: s.cfg.test_bridge_tokens.clone(), clone_trace: s.cfg.test_clone_trace.clone(), guest_env: s.cfg.test_guest_env.clone(), step_turn: open_turn_of(s) }
+        let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w, up)
         start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
         match move opened {
             .Err(b) => {
                 std.Log.log(.Info, "node.slot", "session ${s.st.session}: ${b.why}", [.Str(telemetry.SESSION_ID, s.st.session)])
-                fail_waiting(mut s, up, "the workspace could not be opened: ${b.why}")?
+                fail_waiting(mut s, up, start_failed_words(b))?
             },
             .Ok((rec, c)) => {
                 // Its agent runs as the user its record names: a node whose `--user` changed since
@@ -926,6 +951,13 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
                 if fresh is .None && net_serial > 0 { launched_with(mut s, up, net_serial) }
                 if rec.lfs && !s.st.lfs_said {
                     let said = try say_lfs(mut s, up)
+                    if said is .Err(b) {
+                        hang_up(conn)
+                        fail b
+                    }
+                }
+                if !rec.restored.is_empty() {
+                    let said = try say_restored(mut s, up, rec)
                     if said is .Err(b) {
                         hang_up(conn)
                         fail b
@@ -1086,14 +1118,14 @@ priv fn stand_down(mut s: Slot, up: std.sync.Channel<Up>) needs { std.sys.Net, s
 /// The session's workspace here, running and ready for its agent. One this node has goes on with
 /// its lease. A new one comes back from the session's registered saves before anything runs in
 /// it, or, for a session that never saved anything, gets its code brought in.
-priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { linux.Sys, std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
+priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want, up: std.sync.Channel<Up>) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { linux.Sys, std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
     let ended: u64 = 0
     let moved: u64 = 0
     // Whether anything of this workspace was here before this start: one that was is never made
     // again by it, whatever its record says, since it may hold work not saved yet.
     let before = here_before(cfg, workspace)
     loop {
-        let got = try prepare_once(cfg, session, workspace, w.clone())
+        let got = try prepare_once(cfg, session, workspace, w.clone(), up)
         match move got {
             .Ok(x) => return x,
             .Err(b) => {
@@ -1122,7 +1154,7 @@ priv fn prepare(cfg: Serve, session: str, workspace: str, move w: Want) -> (Work
                     std.Log.log(.Warn, "node.slot", "session $session: ${b.why}; the workspace is made again from nothing", [.Str(telemetry.SESSION_ID, session)])
                     runtime.Runtime.remove(workspace) catch { e => fail broke("remove $workspace: ${show_runtime(e)}") }
                     let _ = try std.sys.Fs.remove(std.path.join(workspace_dir(cfg.ctx.root, workspace), "workspace.json")) // discard: prepare_once writes the record again, whole, before the workspace is made
-                    return prepare_once(cfg, session, workspace, w.clone())?
+                    return prepare_once(cfg, session, workspace, w.clone(), up)?
                 }
                 // A workspace that ended while it started, before the session's code or saves were
                 // in it, holds nothing of the session's: a new one is made, and the turn goes on,
@@ -1222,7 +1254,7 @@ priv fn running(workspace: str) -> Running needs { runtime.Runtime } {
     }
 }
 
-priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { linux.Sys, std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
+priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want, up: std.sync.Channel<Up>) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { linux.Sys, std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Broke } {
     let dir = workspace_dir(cfg.ctx.root, workspace)
     let parent = telemetry.passed_parent(w.trace)
     let rec = load_workspace(dir)?
@@ -1233,18 +1265,22 @@ priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> 
         if !peek.heads.is_empty() {
             let bare = w.clone()
             bare.no_code = true
-            let (made, c) = open_workspace(cfg.ctx, bare)?
+            let (made, c) = open_workspace_saying(cfg.ctx, bare, up)?
             let conn = c
-            let restored = try restore_from_server(cfg, mut conn, session, workspace, peek, parent)
-            let (l, base) = match move restored {
+            let names: Vec<str> = []
+            for r in w.repos { names.push(r.name.clone()) }
+            say_step(up, w, "code")
+            let restored = try restore_from_server(cfg, mut conn, session, workspace, peek, parent, names)
+            let (l, base, said) = match move restored {
                 .Ok(x) => x,
                 .Err(b) => {
                     hang_up(conn)
-                    fail b
+                    fail at_step(b, api.step_words("code", "", 0, 0))
                 },
             }
             let rec2 = made
             rec2.base = base
+            rec2.restored = said
             let saved2 = try save_workspace(dir, rec2)
             let saved = try save_lease(dir, l)
             if saved.is_err() || saved2.is_err() {
@@ -1261,7 +1297,7 @@ priv fn prepare_once(cfg: Serve, session: str, workspace: str, move w: Want) -> 
     let l = ensure_lease(cfg, session, workspace)?
     w.worktree = l.worktree.clone()
     w.epoch = l.epoch
-    open_workspace(cfg.ctx, w)?
+    open_workspace_saying(cfg.ctx, w, up)?
 }
 
 /// The lease of the session's worktree for its workspace: the one this node keeps, or one the

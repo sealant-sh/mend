@@ -17,6 +17,7 @@ store.a discard says what this workspace loses, not what the session's other one
 store.a discard waits for an export of its work on its way, and once it is exported says which branch has the work
 store.a doom that comes between a register's check and its commit sends the register back to its plan, and the pack comes back as its next generation
 store.a feed never misses a change whose transaction commits after a later one's
+store.a first sign-in link is made only while nobody has a password, gives a login from the name, ends the one before it, and works once
 store.a grant taken before its person was removed does nothing after
 store.a key revoked, or a sign-in ended, after its grant was taken does nothing after
 store.a landed session that works on reads as changed since its landing, and not once it lands again or its newest checkpoint holds nothing new
@@ -26,12 +27,14 @@ store.a list pages newest first, and a feed from its cursor sends each change af
 store.a list's facts for each project are those one project's decision reads, in one query, a project gone left out
 store.a look takes no lock and leaves no mark on the rows it decides by
 store.a machine may keep the repositories of each live session on it whose owner has access, and of nothing else
+store.a mark of a session of several is a checkpoint refused as it is registered, in words, with nothing kept for it
 store.a mark or final save of the repository is a checkpoint from its register, needed until it is made, and only then
 store.a member following the feed is told nothing of another's private session running a whole turn
 store.a merge is asked by the session's owner alone, of the head they saw, once, while it is open
 store.a merge request on GitLab keeps its forge, says it in its events, and is numbered as GitLab numbers it
 store.a move settles what the old node may have, the lease goes only to the node the session is on, and each node's log counts alone
 store.a network policy is changed only by a signed-in owner who sees the project, at the revision read, and the audit log names no host
+store.a new organization is its first owner's team, an owner renames it, audited, and the old ones named after their only owner become their team
 store.a node forgotten by the server's owner: what it held reads gone, its token opens nothing, and its sessions may move
 store.a node's word on a mark that comes while another connection ends the landing does nothing, both ways
 store.a page back from a closed laptop is told only of sessions it could have seen; a project made private twice moves nothing the second time
@@ -54,11 +57,14 @@ store.a restore's take is its last step: only while the heads it restored are th
 store.a session goes back to the node that still holds its worktree when the node it moved to never took it
 store.a session has changes never pushed when its latest checkpoint's files differ from its start and from what was last landed or exported, and never when it only asked questions
 store.a session is gone to those who saw it by its project when it is made private or deleted, and to no one else
-store.a session of a project with a second repository reads its first where one repository is read (the turn's, the change's, its old addresses), and a machine keeps each
+store.a session made of one repository reads its first where one repository is read (the turn's, the change's, its old addresses) and stays of one when its project gains a second, and a machine keeps each
+store.a session of several keeps the repositories it was made with: one added to its project later is not one of them, and a new address of one is followed
 store.a session's events read in pages cut by bytes in the query: each once, in order, and one larger than a page alone
+store.a session's model and effort: chosen at its start, changed by a prompt from then on, kept by each turn as queued, and what ran
 store.a session's owner renames it, no one else may, and a session with no name takes one from its first prompt
 store.a session's wait is written when its words change and only then, a hundred looks or two at once alike
 store.a shared project with another member's session is its creator's to delete no more, an owner's still, and never one that gained a session since it was shown
+store.a start's step is said while its turn is open on the node that runs it, in a person's words, and nothing otherwise
 store.a stop and a prompt at the same time: the prompt is stopped only when it came first, and then the session stops
 store.a stop asked again while its first final save ships is saved once every chain lands
 store.a stop asks the final save and stops the open turn at once, so a prompt sent just after it is not stopped by it
@@ -102,6 +108,7 @@ store.every column a summary reads moves its session's key in the feed when writ
 store.machines: a node's word on its workspace image is kept, said only when it changed, and weighed for new sessions
 store.machines: a token is replaced without losing the machine, and one whose owner left is drained and cut off after the hour
 store.machines: who sees which, and who manages which: the organization's, one's own, another member's as an owner sees it, and as a member does not
+store.migration 33 gives each session of several its project's repositories, and none to a session of one
 store.never removed: unsaved, an ask open, a refused removal, and a workspace that lost its worktree goes at once once saved
 store.one landing of a session at a time, its mark heard only from the session's node, and each step taken once
 store.one server holds the engine lease and a closed connection frees it

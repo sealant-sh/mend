@@ -14,10 +14,13 @@ test "an event of every kind, as each writer writes it today, reads" {
         ("turn.running", "{$t}"),
         ("turn.text", "{$t, \"text\": \"a\"}"),
         ("turn.stopping", "{$t}"),
+        ("turn.step", "{$t, \"step\": \"code\", \"words\": \"Getting the code: web, 2 of 3\", \"name\": \"web\", \"at\": 2, \"of\": 3}"),
+        ("turn.step", "{$t, \"step\": \"warming\", \"words\": \"Warming the caches\"}"),
         ("turn.settled", "{$t, \"outcome\": \"completed\"}"),
         ("turn.settled", "{$t, \"outcome\": \"interrupted\", \"reason\": \"stopped before it was sent\"}"),
         ("turn.item", "{$t, \"item\": {\"id\": \"i\", \"cut\": false, \"kind\": \"command\", \"text\": \"ls\", \"title\": \"\", \"detail\": \"{}\", \"failed\": false, \"status\": \"started\", \"agent_type\": \"\"}}"),
         ("turn.usage", "{$t, \"usage\": {\"input\": 1, \"output\": 2, \"cached\": 0, \"reasoning\": 0}}"),
+        ("turn.model", "{\"turn_id\": \"t\", \"model\": \"sonnet\", \"effort\": \"high\", \"ran_model\": \"claude-sonnet-5-6\", \"ran_effort\": \"high\"}"),
         ("turn.request", "{$t, \"request\": {\"id\": \"1/n:a\", \"ask\": \"question\", \"kind\": \"\", \"title\": \"Which?\", \"reason\": \"\", \"deadline\": \"2026-12-31T00:00:00Z\", \"questions\": []}}"),
         ("turn.answer", "{$t, \"by\": \"owner\", \"answers\": [], \"decision\": \"accept\", \"request_id\": \"1/n:a\"}"),
         ("turn.answer", "{$t, \"by\": \"server\", \"reason\": \"nobody answered\", \"answers\": [], \"decision\": \"decline\", \"request_id\": \"1/n:a\"}"),
@@ -89,4 +92,14 @@ test "a known kind with a field every server writes missing, or of the wrong typ
     assert is_broken("checkpoint.made", "{\"n\": 3}")
     assert read_event("checkpoint.split", "{\"n\": 3}") == EventRead.Unknown { kind: "checkpoint.split" }
     assert read_event("test.tick", "garbage") == EventRead.Unknown { kind: "test.tick" }
+}
+
+test "a start's steps in a person's words: which repository of how many only when there are several" {
+    assert step_words("workspace", "", 0, 0) == "Preparing the workspace"
+    assert step_words("code", "", 0, 0) == "Getting the code"
+    assert step_words("code", "web", 1, 1) == "Getting the code"
+    assert step_words("code", "web", 2, 3) == "Getting the code: web, 2 of 3"
+    assert step_words("agent", "", 0, 0) == "Starting the agent"
+    assert step_words("working", "", 0, 0) == "The agent is working"
+    assert step_words("warming", "", 0, 0) == "Starting"
 }

@@ -1593,7 +1593,7 @@
             ]
           },
           "409": {
-            "description": "Conflict: git_login, git_consent, git_without, busy, discarded, operation_reused",
+            "description": "Conflict: git_login, git_consent, git_without, busy, discarded, several, operation_reused",
             "content": {
               "application/json": {
                 "schema": {
@@ -1607,6 +1607,7 @@
               "git_without",
               "busy",
               "discarded",
+              "several",
               "operation_reused"
             ]
           },
@@ -3295,6 +3296,19 @@
               "not_found"
             ]
           },
+          "410": {
+            "description": "Gone: replaced",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "replaced"
+            ]
+          },
           "413": {
             "description": "Content Too Large: too_large",
             "content": {
@@ -3716,6 +3730,160 @@
             "cookie": []
           }
         ]
+      }
+    },
+    "/org/name": {
+      "post": {
+        "operationId": "RenameOrg",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Done"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/auth/first-run": {
+      "get": {
+        "operationId": "FirstRun",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Done"
+                }
+              }
+            }
+          }
+        },
+        "security": []
       }
     },
     "/org/invitations": {
@@ -11857,6 +12025,15 @@
                 "approvals": {
                   "type": "boolean",
                   "default": false
+                },
+                "model": {
+                  "type": "string",
+                  "default": "",
+                  "description": "What its next turn runs on, as its start or its latest prompt chose, \"\" each for the\nagent's default."
+                },
+                "effort": {
+                  "type": "string",
+                  "default": ""
                 }
               },
               "required": [
@@ -11890,6 +12067,15 @@
           "approvals": {
             "type": "boolean",
             "default": false
+          },
+          "model": {
+            "type": "string",
+            "default": "",
+            "description": "What its turns run on, \"\" each for the agent's default (docs/blood-agents.md, \"Model and\neffort\"): the agent decides what it allows."
+          },
+          "effort": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
@@ -11934,6 +12120,15 @@
           "approvals": {
             "type": "boolean",
             "default": false
+          },
+          "model": {
+            "type": "string",
+            "default": "",
+            "description": "What its next turn runs on, as its start or its latest prompt chose, \"\" each for the\nagent's default."
+          },
+          "effort": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
@@ -11984,6 +12179,15 @@
               "approvals": {
                 "type": "boolean",
                 "default": false
+              },
+              "model": {
+                "type": "string",
+                "default": "",
+                "description": "What its next turn runs on, as its start or its latest prompt chose, \"\" each for the\nagent's default."
+              },
+              "effort": {
+                "type": "string",
+                "default": ""
               }
             },
             "required": [
@@ -12030,6 +12234,23 @@
                   "minimum": 0,
                   "default": 0,
                   "description": "The sequence number of the turn's first event, `turn.queued`. A client that follows this\nturn alone asks for the events after `first_seq - 1`."
+                },
+                "model": {
+                  "type": "string",
+                  "default": "",
+                  "description": "What its prompt chose it to run on (\"\" each for the agent's default), and what it ran on\nas the agent said it (\"\" until it says; `ran_effort` \"\" where the agent never says it)."
+                },
+                "effort": {
+                  "type": "string",
+                  "default": ""
+                },
+                "ran_model": {
+                  "type": "string",
+                  "default": ""
+                },
+                "ran_effort": {
+                  "type": "string",
+                  "default": ""
                 }
               },
               "required": [
@@ -12380,6 +12601,19 @@
         "properties": {
           "text": {
             "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A model and effort for this turn and the ones after it: left out, the session's stay; \"\"\nis the agent's default."
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -12420,6 +12654,23 @@
             "minimum": 0,
             "default": 0,
             "description": "The sequence number of the turn's first event, `turn.queued`. A client that follows this\nturn alone asks for the events after `first_seq - 1`."
+          },
+          "model": {
+            "type": "string",
+            "default": "",
+            "description": "What its prompt chose it to run on (\"\" each for the agent's default), and what it ran on\nas the agent said it (\"\" until it says; `ran_effort` \"\" where the agent never says it)."
+          },
+          "effort": {
+            "type": "string",
+            "default": ""
+          },
+          "ran_model": {
+            "type": "string",
+            "default": ""
+          },
+          "ran_effort": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
@@ -14088,7 +14339,7 @@
         "required": [
           "reach"
         ],
-        "description": "What the look found. `reach`: `readable` (git answered, with the person's Git login for its\nhost when they have one), `private` (it needs a login, and they have none for the host: a\nforge answers a private repository and a missing one alike), `not_found` (their Git login for\nthe host reads nothing there), `unreachable` (no answer: no address for the name, no\nconnection, a certificate that does not verify, an address the server may not reach),\n`unclear` (no answer in time, or one that is not git's), `local` (a path on a machine: nothing\nto look at), `unchecked` (an address this server does not look at, or a server that keeps no\nlogins). `host` is the address's host, and `words` say what was found, for a person."
+        "description": "What the look found. `reach`: `readable` (git answered, with the person's Git login for its\nhost when they have one), `private` (it needs a login, and they have none for the host: a\nforge answers a private repository and a missing one alike), `not_found` (their Git login for\nthe host reads nothing there), `login_refused` (the host did not take their Git login: 401,\nexpired or revoked), `unreachable` (no answer: no address for the name, no\nconnection, a certificate that does not verify, an address the server may not reach),\n`unclear` (no answer in time, or one that is not git's), `local` (a path on a machine: nothing\nto look at), `unchecked` (an address this server does not look at, or a server that keeps no\nlogins). `host` is the address's host, and `words` say what was found, for a person."
       },
       "KeyList": {
         "type": "object",
@@ -16408,6 +16659,15 @@
           },
           "prompt": {
             "type": "string"
+          },
+          "model": {
+            "type": "string",
+            "default": "",
+            "description": "What its prompt chose it to run on, \"\" each for the agent's default; left out by a server\nbefore it."
+          },
+          "effort": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
@@ -16444,6 +16704,43 @@
           "text"
         ],
         "description": "`turn.text`: a piece of the agent's reply."
+      },
+      "TurnStep": {
+        "type": "object",
+        "properties": {
+          "turn_id": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "words": {
+            "type": "string",
+            "description": "The step in a person's words."
+          },
+          "name": {
+            "type": "string",
+            "default": ""
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 0
+          },
+          "of": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 0
+          }
+        },
+        "required": [
+          "turn_id",
+          "step",
+          "words"
+        ],
+        "description": "`turn.step`: a step of the start a turn waits for, said as it begins, for showing only:\nnothing decides anything by it, and a client that does not know `step` says `words` or nothing.\n`step` is `workspace` (preparing the workspace), `code` (getting the code: `name` and `at` of\n`of` when a project has several repositories), `agent` (starting the agent) or `working` (the\nagent has the prompt, and has said nothing yet)."
       },
       "TurnSettled": {
         "type": "object",
@@ -16560,6 +16857,34 @@
           "usage"
         ],
         "description": "`turn.usage`: the turn's tokens so far, as its agent counts them."
+      },
+      "TurnModel": {
+        "type": "object",
+        "properties": {
+          "turn_id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string",
+            "default": ""
+          },
+          "effort": {
+            "type": "string",
+            "default": ""
+          },
+          "ran_model": {
+            "type": "string"
+          },
+          "ran_effort": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "turn_id",
+          "ran_model"
+        ],
+        "description": "`turn.model`: what the turn runs on, as its agent says it, beside what its prompt chose (\"\" each\nfor the agent's default). `ran_effort` is \"\" where the agent doesn't say it. Said each time\nwhat it runs on changes."
       },
       "TurnRequest": {
         "type": "object",
@@ -17470,6 +17795,9 @@
     "turn.stopping": {
       "$ref": "#/components/schemas/TurnOnly"
     },
+    "turn.step": {
+      "$ref": "#/components/schemas/TurnStep"
+    },
     "turn.settled": {
       "$ref": "#/components/schemas/TurnSettled"
     },
@@ -17478,6 +17806,9 @@
     },
     "turn.usage": {
       "$ref": "#/components/schemas/TurnUsage"
+    },
+    "turn.model": {
+      "$ref": "#/components/schemas/TurnModel"
     },
     "turn.request": {
       "$ref": "#/components/schemas/TurnRequest"
@@ -17590,6 +17921,7 @@
   "x-mend-audit": [
     "organization.created",
     "organization.limit_set",
+    "organization.renamed",
     "invitation.created",
     "invitation.revoked",
     "invitation.accepted",

@@ -68,10 +68,10 @@ describe("the client written from the API's document", async () => {
     expect(tsType(doc.components.schemas.Turn)).toBe("{\n  /** Its id. */\n  readonly id: string;\n  readonly outcome?: string | null;\n  readonly n?: number;\n}");
   });
 
-  it("names the revision, each operation and each event, and leaves out what the check doesn't read", () => {
+  it("names each operation and each event, holds no revision, and leaves out what the check doesn't read", () => {
     const text = JSON.stringify(doc);
     const out = generate(text);
-    expect(out).toContain(`export const API_REVISION = "${createHash("sha256").update(text).digest("hex")}";`);
+    expect(out).not.toContain("API_REVISION");
     expect(out).toContain('"GetSession": {');
     expect(out).toContain('"turn.queued": "Turn"');
     expect(out).toContain("readonly GetSession: Turn;");

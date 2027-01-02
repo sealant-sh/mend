@@ -561,25 +561,26 @@ REAL_SELECTED_PATHS = gates.selected_paths
 
 
 class ApiDoc(Tree):
-    def server(self, text):
+    def server(self, text, revision=None):
+        """A stand-in server: `api-doc` writes `text`, and `api-revision` its SHA-256, or `revision`."""
+        import hashlib
         doc = self.root / "server-doc.json"
         doc.write_text(text, encoding="utf-8")
+        rev = revision if revision is not None else hashlib.sha256(text.encode()).hexdigest()
         p = self.root / "server.sh"
-        p.write_text(f"#!/bin/sh\ncat '{doc}'\n", encoding="utf-8")
+        p.write_text(f"#!/bin/sh\nif [ \"$1\" = api-revision ]; then echo '{rev}'; else cat '{doc}'; fi\n", encoding="utf-8")
         p.chmod(0o755)
         return p
 
     def test_the_document_the_server_writes_passes(self):
         doc = '{\n  "openapi": "3.1.0"\n}\n'
         self.put("docs/api/openapi.json", doc)
-        self.put("pkg/api/src/revision.blood", gates.revision_text(doc.encode()).decode())
         gates.api_doc(self.server(doc))
 
-    def test_a_revision_that_is_not_the_document_s_hash_fails(self):
+    def test_a_server_whose_revision_is_not_the_document_s_hash_fails(self):
         doc = '{\n  "openapi": "3.1.0"\n}\n'
         self.put("docs/api/openapi.json", doc)
-        self.put("pkg/api/src/revision.blood", 'namespace api\n\npub const API_REVISION: str = "blood-api-1"\n')
-        self.fails(gates.api_doc, self.server(doc), says=("SHA-256", "--update"))
+        self.fails(gates.api_doc, self.server(doc, revision="blood-api-1"), says=("SHA-256", "blood-api-1"))
 
     def test_another_document_fails_and_names_the_line(self):
         self.put("docs/api/openapi.json", '{\n  "openapi": "3.1.0"\n}\n')
@@ -590,6 +591,7 @@ class ApiDoc(Tree):
         self.fails(gates.api_doc, s, says=("is not the document",))
         gates.api_doc(s, update=True)
         gates.api_doc(s)
+        self.assertFalse((self.root / "pkg" / "api" / "src" / "revision.blood").exists())
 
 
 

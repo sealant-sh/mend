@@ -1,6 +1,6 @@
 - main:
   - heading "Inbox" [level=1]
-  - paragraph: Ada Lovelace
+  - paragraph: Ada Lovelace's team
   - link "New session":
     - /url: /new
   - textbox "Search sessions":

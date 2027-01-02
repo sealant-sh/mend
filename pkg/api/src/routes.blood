@@ -57,6 +57,10 @@ pub enum Route {
     AcceptInvitation
     /// The organization, its members and their roles.
     GetOrg
+    RenameOrg
+    /// Whether the server waits for its first password, for the sign-in page to say where the first
+    /// sign-in link comes from. Open, as a page nobody has signed in on reads it.
+    FirstRun
     /// An owner invites someone: a link, shown once.
     CreateInvitation
     /// The organization's invitations.
@@ -187,7 +191,7 @@ pub enum Route {
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
-     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .RenameProject, .ProjectDeletion, .DeleteProject, .ChangeAddress, .CheckAddress, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .OperatorEnable, .ServerReports, .OperatorReports, .SetReports, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
+     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .RenameOrg, .FirstRun, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .RenameProject, .ProjectDeletion, .DeleteProject, .ChangeAddress, .CheckAddress, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .OperatorEnable, .ServerReports, .OperatorReports, .SetReports, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
      .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest, .NetworkPolicy, .SetNetwork, .ProjectEnv, .SetEnv, .OpenTerminal, .ListTerminals, .CloseTerminal, .RenameSession]
 }
 
@@ -195,7 +199,7 @@ pub fn Route.all() -> Vec<Route> {
 pub fn Route.method(r: Route) -> str {
     match r {
         .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard | .DeleteSession | .Recover | .Land => "POST",
-        .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .RenameProject | .DeleteProject | .ChangeAddress | .CheckAddress | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable | .SetReports => "POST",
+        .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .RenameProject | .RenameOrg | .DeleteProject | .ChangeAddress | .CheckAddress | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable | .SetReports => "POST",
         .AnswerRequest | .ConnectLogin | .RemoveLogin => "POST",
         .ChangeMachine | .EvictMachine | .MarkSession => "POST",
         .ConnectGitLogin | .RemoveGitLogin | .AnswerGit | .AskPullRequest | .MergePullRequest | .SetNetwork | .SetEnv | .OpenTerminal | .CloseTerminal | .RenameSession => "POST",
@@ -233,6 +237,8 @@ pub fn Route.pattern(r: Route) -> str {
         .LookInvitation => "/invitations/look",
         .AcceptInvitation => "/invitations/accept",
         .GetOrg => "/org",
+        .RenameOrg => "/org/name",
+        .FirstRun => "/auth/first-run",
         .CreateInvitation | .ListInvitations => "/org/invitations",
         .RevokeInvitation => "/org/invitations/{id}/revoke",
         .ChangeRole => "/org/members/{id}/role",
@@ -353,6 +359,8 @@ pub fn Route.id(r: Route) -> u32 {
         .OperatorReports => 96,
         .SetReports => 97,
         .CheckAddress => 99,
+        .RenameOrg => 76,
+        .FirstRun => 75,
         .AnswerRequest => 55,
         .ListLogins => 56,
         .ConnectLogin => 57,
@@ -400,7 +408,7 @@ pub fn Route.from_id(id: u32) -> Option<Route> {
 /// link, a machine's approval.
 pub fn Route.needs_key(r: Route) -> bool {
     match r {
-        .Health | .SignIn | .UseReset | .LookInvitation | .AcceptInvitation | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm => false,
+        .Health | .FirstRun | .SignIn | .UseReset | .LookInvitation | .AcceptInvitation | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm => false,
         _ => true,
     }
 }

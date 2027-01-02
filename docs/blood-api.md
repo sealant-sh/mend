@@ -107,6 +107,25 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
   the id. Their reasons are
   the server's words for each state; what a machine, the store or git said stays on the thing's
   own route (`mend saves`, `mend land`).
+- `turn.step` `{turn_id, step, words, name?, at?, of?}`: a step of the start a turn waits for, said
+  as it begins, by the machine that runs it: `workspace` ("Preparing the workspace"), `code`
+  ("Getting the code"; with several repositories, which one and of how many: "Getting the code:
+  web, 2 of 3"), `agent` ("Starting the agent") and, once the agent has the prompt, `working`
+  ("The agent is working"), said before anything of the turn the agent says. It is for showing
+  only: nothing decides anything by it, a step may be said again when a start tries again, and
+  none is said once the turn settled or of a workspace that is open already. A client shows
+  `words`, whatever `step` is, so a step a newer server adds shows too; `mend` shows it on one line
+  of standard error, replaced by the next and taken away when the agent says anything, and the
+  console under the turn; a step that comes after the agent said something shows nothing. A start
+  that fails names its step in the same words in the turn's reason: "the workspace could not be
+  opened, in its step "Getting the code: docs, 2 of 3": …". An agent that never became ready says
+  only that: "Codex did not start: …".
+- `turn.model` `{turn_id, model, effort, ran_model, ran_effort}`: what a turn runs on as its agent
+  says it, beside what its prompt chose ("" each for the agent's default), each time what it runs
+  on changes; `ran_effort` is "" where the agent doesn't say it. `turn.queued` carries the turn's
+  `model` and `effort` too; a session's start takes them (`SessionDraft`), a prompt changes them
+  for its turn and the ones after (`PromptDraft`, left out: the session's stay), and `Session` and
+  `Turn` say them (docs/blood-agents.md, "Model and effort").
 - `session.renamed` `{title}`: the session's name, written when its owner renames it or its
   first prompt names it.
 - `session.waiting` is written when the words a session waits with change, and only then,

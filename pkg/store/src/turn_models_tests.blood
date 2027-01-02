@@ -1,0 +1,73 @@
+namespace store
+
+// A turn's model and effort (docs/blood-agents.md, "Model and effort"): chosen at a session's start,
+// changed by a prompt for its turn and the ones after, kept by a queued turn as it was queued, and
+// what it ran on as the agent said it, on the record once each time it changes.
+
+priv fn session_model(sid: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT model || '/' || effort FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+}
+
+priv fn turn_model(tid: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT model || '/' || effort || '>' || ran_model || '/' || ran_effort FROM turns WHERE id = $tid::uuid".scalar<str>()?
+}
+
+priv fn model_events(sid: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'turn.model'".scalar<i64>()?
+}
+
+@tag("db")
+test "a session's model and effort: chosen at its start, changed by a prompt from then on, kept by each turn as queued, and what ran" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("turn models") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (_, carol, _, first) = two_people()?
+                let pid = sql"SELECT project_id::text FROM sessions WHERE id = $first::uuid".scalar<str>()?
+                // Chosen at its start.
+                let made = create_session(grant_as(carol, .CreateSession, pid)? ?? fail sql.Error.NotFound, pid, "", "claude", false, .None, "opus", "low")? ?? fail sql.Error.NotFound
+                assert made.model == "opus" && made.effort == "low"
+                let sid = made.id
+                // A prompt that says nothing keeps the session's.
+                let t1 = queue_prompt(grant_as(carol, .Steer, sid)? ?? fail sql.Error.NotFound, sid, "one")? ?? fail sql.Error.NotFound
+                assert t1.model == "opus" && t1.effort == "low"
+                // One that names another: its turn and the session's from then on.
+                let t2 = queue_prompt(grant_as(carol, .Steer, sid)? ?? fail sql.Error.NotFound, sid, "two", .None, "", .Some("sonnet"), .Some("high"))? ?? fail sql.Error.NotFound
+                assert t2.model == "sonnet" && t2.effort == "high" && session_model(sid)? == "sonnet/high"
+                // Back to each default, and the turns queued before keep theirs.
+                let t3 = queue_prompt(grant_as(carol, .Steer, sid)? ?? fail sql.Error.NotFound, sid, "three", .None, "", .Some(""), .Some(""))? ?? fail sql.Error.NotFound
+                assert t3.model == "" && t3.effort == "" && session_model(sid)? == "/"
+                assert turn_model(t1.id)? == "opus/low>/" && turn_model(t2.id)? == "sonnet/high>/"
+                // Each of them is named: it, or a turn before it, chose. A session that never chose isn't.
+                assert t1.named && t2.named && t3.named
+                let plain = (create_session(grant_as(carol, .CreateSession, pid)? ?? fail sql.Error.NotFound, pid, "", "codex")? ?? fail sql.Error.NotFound).id
+                let p1 = queue_prompt(grant_as(carol, .Steer, plain)? ?? fail sql.Error.NotFound, plain, "go")? ?? fail sql.Error.NotFound
+                assert !p1.named
+                // The queued event carries what it chose.
+                assert sql"SELECT data->>'model' FROM session_events WHERE turn_id = ${t2.id}::uuid AND kind = 'turn.queued'".scalar<str>()? == "sonnet"
+                // What ran, as the node says it: kept, on the record once each time it changes.
+                let c = step_turn(t1.id, 0, .Claim)? ?? fail sql.Error.NotFound
+                let _ = step_turn(t1.id, c.epoch, .Send)? ?? fail sql.Error.NotFound
+                let entries: Vec<nodeproto.Entry> = [
+                    nodeproto.Entry { pos: 1, turn: t1.id.clone(), body: .Taken },
+                    nodeproto.Entry { pos: 2, turn: t1.id.clone(), body: .Ran { model: "claude-opus-5-6", effort: "low" } },
+                    nodeproto.Entry { pos: 3, turn: t1.id.clone(), body: .Ran { model: "claude-opus-5-6", effort: "low" } },
+                    nodeproto.Entry { pos: 4, turn: t1.id.clone(), body: .Ran { model: "claude-sonnet-5-6", effort: "low" } },
+                ]
+                let _ = apply_entries(sid, "", entries)? ?? fail sql.Error.NotFound
+                assert turn_model(t1.id)? == "opus/low>claude-sonnet-5-6/low"
+                assert model_events(sid)? == 2
+                let said = sql"SELECT data->>'model' || '>' || (data->>'ran_model') FROM session_events WHERE session_id = $sid::uuid AND kind = 'turn.model' ORDER BY seq DESC LIMIT 1".scalar<str>()?
+                assert said == "opus>claude-sonnet-5-6"
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

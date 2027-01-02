@@ -325,11 +325,11 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
       <div className="mx-auto w-full max-w-settings pt-6 pb-16 lg:px-8">
         {projects.isError && projects.data !== undefined ? <QueryStale failure={failureOf(projects.error)} what="the project" retry={() => void projects.refetch()} retrying={projects.isFetching} /> : null}
         {added === undefined ? null : (
-          <InlineAlert className="mb-8 max-lg:mx-4" title={added.reach === "private" ? "Mend needs a Git login to read its repository." : "Mend couldn't tell whether it can read its repository."}>
+          <InlineAlert className="mb-8 max-lg:mx-4" title={added.reach === "private" ? "Mend needs a Git login to read its repository." : added.reach === "login_refused" ? "Your Git login wasn't accepted." : "Mend couldn't tell whether it can read its repository."}>
             {sentence(added.words ?? "")}{" "}
-            {added.reach === "private" ? (
+            {added.reach === "private" || added.reach === "login_refused" ? (
               <Link to="/settings/logins" className="text-foreground underline underline-offset-2">
-                Connect a Git login
+                {added.reach === "private" ? "Connect a Git login" : "Connect it again"}
               </Link>
             ) : (
               "A session says so if it can't."

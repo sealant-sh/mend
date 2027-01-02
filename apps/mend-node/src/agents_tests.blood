@@ -26,19 +26,23 @@ priv struct Speaker {
     answered: str
     /// An answer to the start that cannot be read.
     garbled: str
+    /// Its answers to the node's setting of the turn's model and effort, before the prompt goes:
+    /// Claude's to `set_model`, `apply_flag_settings` and `get_settings`; Codex takes both in the
+    /// start itself.
+    sets: str = ""
 }
 
 priv fn codex() -> Speaker {
     Speaker {
         which: "codex", thread: "",
-        ready: "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n",
-        took: "{\"id\":3,\"result\":{\"turn\":{\"id\":\"u1\"}}}\n",
+        ready: "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n{\"id\":3,\"result\":{\"data\":[],\"nextCursor\":null}}\n",
+        took: "{\"id\":4,\"result\":{\"turn\":{\"id\":\"u1\"}}}\n",
         piece: "{\"method\":\"item/started\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"u1\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"\"}}}\n{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"u1\",\"itemId\":\"m1\",\"delta\":\"hé\"}}\n",
         message: "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"u1\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"hé\"}}}\n",
         ended: "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"u1\",\"status\":\"completed\"}}}\n",
         asks: "{\"id\":\"q1\",\"method\":\"item/tool/requestUserInput\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"u1\",\"itemId\":\"i1\",\"isBlocking\":true,\"questions\":[{\"id\":\"c\",\"header\":\"\",\"question\":\"Which?\",\"options\":[{\"label\":\"blue\",\"description\":\"\"}]}]}}\n",
         answered: "\"answers\":{\"c\":{\"answers\":[\"blue\"]}}",
-        garbled: "{\"id\":3,\"result\":{}}\n",
+        garbled: "{\"id\":4,\"result\":{}}\n",
     }
 }
 
@@ -53,6 +57,7 @@ priv fn claude() -> Speaker {
         asks: "{\"type\":\"control_request\",\"request_id\":\"q1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"AskUserQuestion\",\"input\":{\"questions\":[{\"question\":\"Which?\",\"options\":[{\"label\":\"blue\"}]}]}}}\n",
         answered: "\"answers\":{\"Which?\":\"blue\"}",
         garbled: "",
+        sets: "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mend-3\",\"response\":{\"model\":\"claude-fake\"}}}\n{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mend-4\",\"response\":{}}}\n{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mend-5\",\"response\":{\"applied\":{\"model\":\"claude-fake\",\"effort\":\"medium\"}}}}\n",
     }
 }
 
@@ -76,6 +81,7 @@ priv fn kinds(events: Vec<agent.Event>) -> Vec<str> {
             .ItemFinished { .. } => "item finished",
             .RequestOpened { .. } => "request",
             .UsageUpdated { .. } => "usage",
+            .ModelRan { .. } => "ran",
             .TurnEnded { .. } => "ended",
             .TurnRefused { .. } => "refused",
             .ProtocolError { .. } => "unknown",
@@ -84,19 +90,32 @@ priv fn kinds(events: Vec<agent.Event>) -> Vec<str> {
     out
 }
 
+/// Starts the turn as the node does, the agent answering the setting of its model and effort: the
+/// start's id, and everything the node wrote for it. The prompt is among it.
+priv fn started(mut a: Adapter, sp: Speaker) -> (u64, str) needs { std.r#test.Asserts } fails { Refused } {
+    let (id, wrote) = a.start_turn("hello", TURN)?
+    let all = std.bytes.to_str(wrote.view_of()) ?? ""
+    if !sp.sets.is_empty() {
+        let said = a.feed(std.bytes.of_str(sp.sets).view_of())
+        assert said.events.is_empty()
+        all = "$all${std.bytes.to_str(said.bytes.view_of()) ?? ""}"
+    }
+    assert all.contains("hello")
+    (id, all)
+}
+
 /// A turn, as both agents run it: the same events, in the same order.
 priv fn a_turn(sp: Speaker) -> Vec<str> needs { std.r#test.Asserts } fails { Refused } {
     let a = opened(sp)?
-    let (_, wrote) = a.start_turn("hello", TURN)?
-    assert (std.bytes.to_str(wrote.view_of()) ?? "") != ""
+    let _ = started(mut a, sp)?
     let all: Vec<agent.Event> = []
     for part in [sp.took.clone(), sp.piece.clone(), sp.message.clone(), sp.ended.clone()] {
         let said = a.feed(std.bytes.of_str(part).view_of())
         all.append_move(move said.events)
     }
     let out = kinds(all)
-    // Their own usage report aside, both say the same.
-    out.filter { k => k != "usage" }
+    // Their own usage report and word of what ran aside, both say the same.
+    out.filter { k => k != "usage" && k != "ran" }
 }
 
 test "contract: a turn is started, streamed and ended the same way by both agents" {
@@ -109,13 +128,13 @@ test "contract: a turn is started, streamed and ended the same way by both agent
 /// Gate `ended before acknowledged`: the end comes before the agent says it took the turn.
 priv fn ended_early(sp: Speaker) -> Vec<str> needs { std.r#test.Asserts } fails { Refused } {
     let a = opened(sp)?
-    let _ = a.start_turn("hello", TURN)?
+    let _ = started(mut a, sp)?
     let all: Vec<agent.Event> = []
     for part in [sp.ended.clone(), sp.took.clone()] {
         let said = a.feed(std.bytes.of_str(part).view_of())
         all.append_move(move said.events)
     }
-    kinds(all).filter { k => k != "usage" }
+    kinds(all).filter { k => k != "usage" && k != "ran" }
 }
 
 test "contract gate, ended before acknowledged: the turn starts and ends once, in that order" {
@@ -126,7 +145,7 @@ test "contract gate, ended before acknowledged: the turn starts and ends once, i
 /// A question, and the answer the node writes for it.
 priv fn a_question(sp: Speaker) -> str needs { std.r#test.Asserts } fails { Refused } {
     let a = opened(sp)?
-    let _ = a.start_turn("hello", TURN)?
+    let _ = started(mut a, sp)?
     let _ = a.feed(std.bytes.of_str(sp.took).view_of())
     let said = a.feed(std.bytes.of_str(sp.asks).view_of())
     let .Some(.RequestOpened { id, ask, questions, .. }) = said.events.get_view(0) else {
@@ -151,14 +170,14 @@ test "contract: a question is opened by both agents and answered once, in each o
 test "contract: an answer that cannot be read, or the end of the output, is unknown and never a refusal" {
     // Codex: a reply to the start without its turn.
     let a = opened(codex())?
-    let (id, _) = a.start_turn("hello", TURN)?
+    let (id, _) = started(mut a, codex())?
     let said = a.feed(std.bytes.of_str(codex().garbled).view_of())
     assert kinds(said.events) == ["unknown"]
     assert said.events.get_view(0) == .Some(agent.Event.ProtocolError { request_id: .Some(id), reason: "missing turn" })
     // Both: the output ends with the turn sent and not taken.
     for sp in [codex(), claude()] {
         let b = opened(sp)?
-        let (sent, _) = b.start_turn("hello", TURN)?
+        let (sent, _) = started(mut b, sp)?
         let ended = if sp.which == "claude" { b.claude.finish() } else { agent.claude.Output {} }
         let codex_ended = if sp.which == "codex" { b.codex.finish() } else { agent.codex.Output {} }
         let all: Vec<agent.Event> = ended.events
@@ -169,7 +188,7 @@ test "contract: an answer that cannot be read, or the end of the output, is unkn
     // Only Codex says no to a start in words of its own: that, and only that, is a refusal.
     let c = opened(codex())?
     let _ = c.start_turn("hello", TURN)?
-    let no = c.feed(std.bytes.of_str("{\"id\":3,\"error\":{\"code\":-32600,\"message\":\"busy\"}}\n").view_of())
+    let no = c.feed(std.bytes.of_str("{\"id\":4,\"error\":{\"code\":-32600,\"message\":\"busy\"}}\n").view_of())
     assert kinds(no.events) == ["refused"]
 }
 
@@ -183,7 +202,8 @@ priv fn writes_of(sp: Speaker) -> Vec<str> fails { Refused } {
     out.push(std.bytes.to_str(r.bytes.view_of()) ?? "")
     let (_, w) = a.start_turn("hello", TURN)?
     out.push(std.bytes.to_str(w.view_of()) ?? "")
-    for part in [sp.took.clone(), sp.piece.clone(), sp.ended.clone()] {
+    // The setting of its model and effort is part of the same output: the prompt follows it.
+    for part in [sp.sets.clone(), sp.took.clone(), sp.piece.clone(), sp.ended.clone()] {
         let said = a.feed(std.bytes.of_str(part).view_of())
         out.push(std.bytes.to_str(said.bytes.view_of()) ?? "")
     }
@@ -197,4 +217,14 @@ test "contract gate, joined again in the middle: the same output and inputs ask 
         assert first == again
         assert !first[2].is_empty()
     }
+}
+
+test "the way out goes with a failure over the turn's own model, and not with every failure" {
+    let chosen = TurnRec { turn: "t", held: "ended", outcome: "failed", stop: false, reason: "", codex: "", model: "gpt-nope" }
+    let plain = TurnRec { turn: "t", held: "ended", outcome: "failed", stop: false, reason: "", codex: "" }
+    assert of_model(chosen, "Codex: The model `gpt-nope` does not exist or you do not have access to it.")
+    assert of_model(chosen, "Codex: gpt-nope is not available on your plan")
+    assert !of_model(chosen, "Codex: the sandbox could not start")
+    assert !of_model(plain, "Codex: unknown model")
+    assert !of_model(chosen, "model refused. Choose another with your next prompt: mend send <session> --model default")
 }

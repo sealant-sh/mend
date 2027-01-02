@@ -187,11 +187,25 @@ priv fn no_login_yet(mut io: Io, at: Endpoint) -> str needs { std.sys.Env, std.s
     if r.status != 200 { return "" }
     let me: Option<api.Me> = try std.json.decode<api.Me>(r.body)
     let .Some(m) = me else { return "" }
-    if !m.login.is_empty() { return "" }
-    if served_here(at) {
-        return " Your account has no login or password yet: set them on this machine with mend server password --login NAME."
+    // A login can come before a password now (a first sign-in's link names it): whether anyone
+    // has one yet is the server's open `first-run`.
+    let waiting = if m.login.is_empty() { false } else {
+        let first = try call(mut io, at, .Get, api.Route.FirstRun.pattern(), "")
+        if first is .Ok(f) && f.status == 200 { (try std.json.decode<api.Done>(f.body)).ok().map { move d => d.result == "waiting" } ?? false } else { false }
     }
-    " Your account has no login or password yet: whoever runs the server sets them, with mend-server set-password."
+    not_yet_words(!m.login.is_empty(), waiting, served_here(at))
+}
+
+/// What a refused sign-in adds when the account isn't whole yet: no login (and so no password), or
+/// a login with no password on a server nobody has one on. "" when neither.
+pub fn not_yet_words(has_login: bool, waiting: bool, here: bool) -> str {
+    if !has_login {
+        if here { return " Your account has no login or password yet: set them on this machine with mend server password --login NAME." }
+        return " Your account has no login or password yet: whoever runs the server sets them, with mend-server set-password."
+    }
+    if !waiting { return "" }
+    if here { return " No password is set yet: run mend server status in a terminal for your sign-in link, or set one with mend server password." }
+    " No password is set yet: whoever runs the server gives you a sign-in link (mend server status), or sets one with mend-server set-password."
 }
 
 /// Whether `at` is the server `mend server start` runs on this machine.

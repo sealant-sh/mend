@@ -65,4 +65,10 @@ test "an address looked at before a project is added: a refusal is private witho
     assert check_words(.NoAnswer { why: "its name has no address" }, false, u, 4) == "Mend couldn't reach forge.test: its name has no address"
     assert check_reach(.Slow, false) == "unclear" && check_words(.Slow, false, u, 4) == "Mend couldn't tell whether it can read it: forge.test didn't answer within 4 s"
     assert check_reach(.Other { why: "500" }, false) == "unclear"
+    // A 401 with a login is the login refused (expired, revoked), never an address that is wrong;
+    // without one it is a login wanted, as a 403 or 404 is.
+    assert check_reach(.Unauthorized, true) == "login_refused"
+    assert check_words(.Unauthorized, true, u, 4) == "forge.test didn't accept your Git login: it may have expired. Connect it again"
+    assert check_reach(.Unauthorized, false) == "private" && check_words(.Unauthorized, false, u, 4) == check_words(.Refused, false, u, 4)
+    assert check_reach(.Refused, true) == "not_found"
 }

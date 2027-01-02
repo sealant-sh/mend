@@ -26,6 +26,8 @@ priv fn every_to_server() -> Vec<ToServer> {
         .Know { session: S, turn: T, known: false },
         .NetworkAt { session: S, serial: 3 },
         .NetworkAt { session: S, serial: 0, why: "unreadable: network.json" },
+        .Step { session: S, turn: T, step: "workspace" },
+        .Step { session: S, turn: T, step: "code", name: "web", at: 2, of: 3 },
         .TerminalRefused { session: S, id: "0123456789abcdef", why: "the session's workspace is not here" },
         .TerminalEnded { session: S, id: "0123456789abcdef", why: "unattached" },
         .Hello { version: VERSION, node: "n0a1b2c3d4e", sessions: [], program: "0.1.0-blood", platform: "linux/x86_64", slots: 4, terminals: [TermMark { session: S, id: "0123456789abcdef", inc: 2, attached: true }] },
@@ -254,6 +256,18 @@ test "a network policy names a serial from 1, a mode it knows, and hosts within 
     assert ToNode.Network { session: S, serial: 2, mode: "restricted", hosts: [NetHost { host: "pypi.org", paths: ["dist"] }] }.problem() == .Some("network")
     assert ToNode.Network { session: S, serial: 2, mode: "restricted", hosts: [NetHost { host: "pypi.org" }] }.problem() is .None
     assert ToServer.NetworkAt { session: "not a session", serial: 1 }.problem() == .Some("network")
+}
+
+test "a start's step names a session, a turn and a step the server knows, with a place among no more than 64" {
+    assert ToServer.Step { session: S, turn: T, step: "agent" }.problem() is .None
+    assert ToServer.Step { session: S, turn: T, step: "working" }.problem() is .None
+    assert ToServer.Step { session: S, turn: T, step: "code", name: "web", at: 3, of: 3 }.problem() is .None
+    assert ToServer.Step { session: "s", turn: T, step: "agent" }.problem() == .Some("step")
+    assert ToServer.Step { session: S, turn: "t", step: "agent" }.problem() == .Some("step")
+    assert ToServer.Step { session: S, turn: T, step: "warming" }.problem() == .Some("step")
+    assert ToServer.Step { session: S, turn: T, step: "code", name: "web", at: 4, of: 3 }.problem() == .Some("step")
+    assert ToServer.Step { session: S, turn: T, step: "code", name: "web", at: 1, of: 65 }.problem() == .Some("step")
+    assert ToServer.Step { session: S, turn: T, step: "code", name: "x".repeat(MAX_REASON + 1), at: 1, of: 2 }.problem() == .Some("step")
 }
 
 test "a refusal names a known kind, a host the proxy read, and something to say" {

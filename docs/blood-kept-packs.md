@@ -199,6 +199,19 @@ know what. So that test holds the first start to its order only (it cloned, wait
 the background, and its fetch was queued and began after its clone), and prints both times without
 a check on them.
 
+What the surroundings were, measured 2 January 2027 (a draft never merged, #2493): the same test
+alone on a runner, three times, against once inside the whole `db` suite as CI ran it. Alone, the
+first start at 300 MiB was 0.9 to 4.4 s behind a bare clone (30.6 against 29.7 s, 38.2 against
+33.8, 36.1 against 34.4), with the runner's CPU pressure at 3 or under. Inside the suite it was 7.8 s
+behind (46.1 against 38.3 s), with 23 containers and 4 servers of other tests beside it and the
+CPU pressure at 60. Disk and memory were never short (80 GB free, 11 GB available), and the
+background fetch of 300 MiB took 28 to 35 s in every run, half git's limit of 60 s with nothing
+received. Three runs of the suite failed the test in those two days, each at 300 MiB, its start 40
+to 50 s behind and its fetch out of time. So the test runs in a CI job of its own, `kept-forge`,
+with nothing else on its runner: a failure there is ours to explain. One that fails says, last,
+the host's load and memory at that moment, git's own words for the fetch as the node kept them, and
+what the node did between the start's clone and then.
+
 ## What is kept, and where
 
 - One bare repository per project and repository address, in

@@ -51,6 +51,12 @@ export const createProject = (draft: ProjectDraft): Promise<Result<Project>> => 
 /** `POST /projects/{id}/share`: shared with the organization, or private to its creator. */
 export const shareProject = (id: string, shared: boolean): Promise<Result<Done>> => request("ShareProject", { id, body: { shared } });
 
+/** `GET /auth/first-run`: `waiting` while the server waits for its first password, `ready` after. */
+export const firstRun = (): Promise<Result<Done>> => request("FirstRun");
+
+/** `POST /org/name`: the organization renamed, by an owner. */
+export const renameOrg = (name: string): Promise<Result<Done>> => request("RenameOrg", { body: { name } });
+
 /** `POST /projects/{id}/name`: the project's new name, by its creator or an owner who sees it. */
 export const renameProject = (id: string, name: string): Promise<Result<Done>> => request("RenameProject", { id, body: { name } });
 

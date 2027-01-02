@@ -66,3 +66,10 @@ test "a machine's image words keep a failed build's cause at their end, and ever
     // Any bound: the end stays.
     assert keep_ends(log, 900).ends_with("exit code: 100") && keep_ends(log, 900).len() <= 900
 }
+
+test "an export of a session of several is refused saying when its code was last saved, and that what came since is only in the workspace, never that it is in its saves" {
+    let w = several_export_refusal("30 Dec 14:05 UTC")
+    assert w.contains("several repositories") && w.contains("last saved at 30 Dec 14:05 UTC") && w.contains("only there") && w.contains("left as it is")
+    assert !w.contains("stays in its saves")
+    assert several_export_refusal("").contains("Nothing of its code was ever saved")
+}

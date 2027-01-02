@@ -19,18 +19,18 @@ priv fn ready() -> State needs { std.r#test.Asserts } fails { Error } {
     assert req.id == 1
     let out = replay(mut s, session_fixture())
     assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }]
-    assert (out.bytes.to_str() ?? "") == "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/workspace\"}}\n"
+    assert (out.bytes.to_str() ?? "") == "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/workspace\"}}\n{\"id\":3,\"method\":\"model/list\",\"params\":{}}\n"
     s
 }
 priv fn waiting() -> State needs { std.r#test.Asserts } fails { Error } {
     let s = ready()?
-    assert s.start_turn("hello")?.id == 3
+    assert s.start_turn("hello")?.id == 4
     s
 }
 priv fn running() -> State needs { std.r#test.Asserts } fails { Error } {
     let s = waiting()?
     let out = replay(mut s, accepted_fixture())
-    assert out.events == [agent.Event.TurnStarted { request_id: 3, turn_id: "turn-1" }]
+    assert out.events == [agent.Event.TurnStarted { request_id: 4, turn_id: "turn-1" }]
     s
 }
 
@@ -43,13 +43,13 @@ test "normal transcript produces one acknowledgement, streamed text and a comple
     let s = waiting()?
     let out = replay(mut s, normal_fixture())
     assert out.events.len() == 5
-    assert out.events.get_view(0) is .Some(.TurnStarted { request_id: 3, turn_id: "turn-1" })
+    assert out.events.get_view(0) is .Some(.TurnStarted { request_id: 4, turn_id: "turn-1" })
     assert out.events.get_view(1) is .Some(.ItemStarted { item: agent.Item { kind: .Message, .. }, .. })
     assert out.events.get_view(2) is .Some(.ItemTextDelta { text: "Hello, λ 👋", .. })
     assert out.events.get_view(3) is .Some(.ItemFinished { item: agent.Item { text: "Hello, λ 👋", .. }, .. })
-    assert out.events.get_view(4) is .Some(.TurnEnded { request_id: 3, outcome: .Completed, .. })
+    assert out.events.get_view(4) is .Some(.TurnEnded { request_id: 4, outcome: .Completed, .. })
     assert s.pending_requests() == 0
-    assert s.start_turn("next")?.id == 4
+    assert s.start_turn("next")?.id == 5
 }
 
 test "command approval transcript preserves the JSON RPC id and is answered once" {
@@ -69,16 +69,16 @@ test "command approval transcript preserves the JSON RPC id and is answered once
 test "interrupt transcript ends only on turn completion, not the interrupt reply" {
     let s = running()?
     let req = s.interrupt("turn-1")?
-    assert req.id == 4
-    assert std.bytes.to_str(req.bytes)? == "{\"id\":4,\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\"}}\n"
+    assert req.id == 5
+    assert std.bytes.to_str(req.bytes)? == "{\"id\":5,\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\"}}\n"
     let out = replay(mut s, interrupt_fixture())
-    assert out.events == [agent.Event.TurnEnded { request_id: 3, turn_id: "turn-1", outcome: .Interrupted }]
+    assert out.events == [agent.Event.TurnEnded { request_id: 4, turn_id: "turn-1", outcome: .Interrupted }]
 }
 
 test "failed transcript keeps Codex's reason" {
     let s = waiting()?
     let out = replay(mut s, failed_fixture())
-    assert out.events.get_view(1) is .Some(.TurnEnded { request_id: 3, outcome: .Failed { reason: "model unavailable", login: false }, .. })
+    assert out.events.get_view(1) is .Some(.TurnEnded { request_id: 4, outcome: .Failed { reason: "model unavailable", login: false }, .. })
 }
 
 test "resume transcript opens the requested thread without replaying historical turns" {
@@ -86,8 +86,8 @@ test "resume transcript opens the requested thread without replaying historical 
     assert s.resume_thread("thread-1", "/workspace")?.id == 1
     let out = replay(mut s, resume_fixture())
     assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }]
-    assert (out.bytes.to_str() ?? "") == "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"thread/resume\",\"params\":{\"threadId\":\"thread-1\",\"cwd\":\"/workspace\",\"excludeTurns\":true}}\n"
-    assert s.start_turn("next")?.id == 3
+    assert (out.bytes.to_str() ?? "") == "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"thread/resume\",\"params\":{\"threadId\":\"thread-1\",\"cwd\":\"/workspace\",\"excludeTurns\":true}}\n{\"id\":3,\"method\":\"model/list\",\"params\":{}}\n"
+    assert s.start_turn("next")?.id == 4
 }
 
 test "reasoning, file change and tool call transcript retains complete item data" {
@@ -135,10 +135,10 @@ test "another turn's notifications cannot acknowledge or settle an outgoing star
     let out = feed_text(mut s, "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"other\"}}}\n{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"other\",\"status\":\"completed\"}}}\n")
     assert out.events.is_empty()
     assert s.pending_requests() == 1
-    let rejected = feed_text(mut s, "{\"id\":3,\"error\":{\"code\":-32600,\"message\":\"busy\"}}\n")
+    let rejected = feed_text(mut s, "{\"id\":4,\"error\":{\"code\":-32600,\"message\":\"busy\"}}\n")
     // Codex's own no to the start is a refusal, never an unknown.
-    assert rejected.events == [agent.Event.TurnRefused { request_id: 3, reason: "busy" }]
-    assert s.start_turn("retry as new request")?.id == 4
+    assert rejected.events == [agent.Event.TurnRefused { request_id: 4, reason: "busy" }]
+    assert s.start_turn("retry as new request")?.id == 5
 }
 
 test "an early completion waits for the matching request reply" {
@@ -146,7 +146,7 @@ test "an early completion waits for the matching request reply" {
     let early = feed_text(mut s, "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}}\n")
     assert early.events.is_empty()
     let out = replay(mut s, accepted_fixture())
-    assert out.events == [agent.Event.TurnStarted { request_id: 3, turn_id: "turn-1" }, agent.Event.TurnEnded { request_id: 3, turn_id: "turn-1", outcome: .Completed }]
+    assert out.events == [agent.Event.TurnStarted { request_id: 4, turn_id: "turn-1" }, agent.Event.TurnEnded { request_id: 4, turn_id: "turn-1", outcome: .Completed }]
 }
 
 test "steer uses the exact active turn precondition and replies correlate out of order" {
@@ -156,8 +156,8 @@ test "steer uses the exact active turn precondition and replies correlate out of
     assert text(doc.root(), "method")? == "turn/steer"
     assert text(field(doc.root(), "params")?, "expectedTurnId")? == "turn-1"
     let stop = s.interrupt("turn-1")?
-    assert stop.id == 5
-    assert feed_text(mut s, "{\"id\":5,\"result\":{}}\n{\"id\":4,\"result\":{\"turnId\":\"turn-1\"}}\n").events.is_empty()
+    assert stop.id == 6
+    assert feed_text(mut s, "{\"id\":6,\"result\":{}}\n{\"id\":5,\"result\":{\"turnId\":\"turn-1\"}}\n").events.is_empty()
     assert s.pending_requests() == 0
     assert (try s.steer("other", "hi")).err() == .Some(Error.WrongTurn)
 }
@@ -183,17 +183,17 @@ test "bad JSON, missing fields, wrong types and unknown replies are recoverable"
 
 test "a malformed start reply reports its own request and does not invent an acknowledgement" {
     let s = waiting()?
-    let out = feed_text(mut s, "{\"id\":3,\"result\":{}}\n")
-    assert out.events == [agent.Event.ProtocolError { request_id: .Some(3), reason: "missing turn" }]
+    let out = feed_text(mut s, "{\"id\":4,\"result\":{}}\n")
+    assert out.events == [agent.Event.ProtocolError { request_id: .Some(4), reason: "missing turn" }]
     assert s.pending_requests() == 0
 }
 
 test "EOF rejects truncated JSON and pending requests without acknowledging them" {
     let s = waiting()?
-    assert feed_text(mut s, "{\"id\":3").events.is_empty()
+    assert feed_text(mut s, "{\"id\":4").events.is_empty()
     let out = s.finish()
     assert out.events.len() == 2
-    assert out.events.get_view(1) is .Some(.ProtocolError { request_id: .Some(3), .. })
+    assert out.events.get_view(1) is .Some(.ProtocolError { request_id: .Some(4), .. })
     assert s.finish().events.is_empty()
     assert (try s.start_turn("no")).err() == .Some(Error.Closed)
     assert_protocol(feed_text(mut s, "{}\n"))
@@ -287,8 +287,8 @@ test "pending request limits are typed failures and recover after their replies"
     for _i in 0..MAX_PENDING { let _ = s.steer("turn-1", "more")? }
     assert s.pending_requests() == MAX_PENDING
     assert (try s.interrupt("turn-1")).err() == .Some(Error.Limit)
-    assert feed_text(mut s, "{\"id\":4,\"result\":{\"turnId\":\"turn-1\"}}\n").events.is_empty()
-    assert s.interrupt("turn-1")?.id == 132
+    assert feed_text(mut s, "{\"id\":5,\"result\":{\"turnId\":\"turn-1\"}}\n").events.is_empty()
+    assert s.interrupt("turn-1")?.id == 133
 }
 
 test "approval and early completion maps refuse additional untrusted keys at the bound" {
@@ -319,7 +319,7 @@ test "ID exhaustion and ignored notification saturation never overflow" {
 test "EOF during an acknowledged turn reports uncertainty and disables all writes" {
     let s = running()?
     let out = s.finish()
-    assert out.events == [agent.Event.ProtocolError { request_id: .Some(3), reason: "EOF during turn; completion unknown" }]
+    assert out.events == [agent.Event.ProtocolError { request_id: .Some(4), reason: "EOF during turn; completion unknown" }]
     assert (try s.interrupt("turn-1")).err() == .Some(Error.Closed)
     assert (try s.steer("turn-1", "more")).err() == .Some(Error.Closed)
     assert (try s.start_thread("/workspace")).err() == .Some(Error.Closed)

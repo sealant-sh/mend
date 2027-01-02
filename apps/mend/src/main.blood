@@ -160,12 +160,12 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
         match cmd {
             .ProjectAdd { name, repositories, json, shared } => project_add(mut io, at, name, repositories, json, shared)?,
             .ProjectList { json } => project_list(mut io, at, json)?,
-            .Codex { project, json, agent, approvals, .. } => codex(mut io, at, project, prompt, json, agent, approvals)?,
+            .Codex { project, json, agent, approvals, model, effort, .. } => codex(mut io, at, project, prompt, json, agent, approvals, model, effort)?,
             .Answer { session, request, decision, answers, json } => answer(mut io, at, session, request, decision, answers, json)?,
             .ConnectReady { agent, kind, endpoint } => connect_send(mut io, at, agent, kind, secret, endpoint)?,
             .Logins { json } => logins(mut io, at, json)?,
             .LoginsRemove { agent, host } => logins_remove(mut io, at, agent, host)?,
-            .Send { session, json, .. } => send(mut io, at, session, prompt, json)?,
+            .Send { session, json, model, effort, .. } => send(mut io, at, session, prompt, json, model, effort)?,
             .Attach { session, json } => attach(mut io, at, session, json)?,
             .Rename { session, title } => rename(mut io, at, session, title)?,
             .Stop { session, json, save, wait } => if save { stop_save(mut io, at, session, json, wait)? } else { stop(mut io, at, session, json)? },
@@ -367,7 +367,7 @@ priv fn project_add(mut io: Io, at: Endpoint, name: str, repositories: Vec<str>,
 pub fn address_words(c: api.AddressCheck) -> str {
     if c.words.is_empty() || c.reach == "readable" || c.reach == "local" { return "" }
     let said = "${clean_text(c.words)}."
-    if c.reach != "private" || c.host.is_empty() { return said }
+    if (c.reach != "private" && c.reach != "login_refused") || c.host.is_empty() { return said }
     refused_text(said, api.forge_connect_command(if c.host.contains("gitlab") { "gitlab" } else { "github" }, c.host))
 }
 
@@ -444,7 +444,7 @@ pub fn find_session(mut io: Io, at: Endpoint, wanted: str) -> (api.Session, str)
 
 /// `mend codex`.
 /// `mend codex` and `mend claude`.
-priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, agent: str, approvals: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, agent: str, approvals: bool, model: str = "", effort: str = "") -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let projects = list_projects(mut io, at)?
     let project = match pick_project(projects, wanted) {
         .One { index } => projects.get_cloned(index) ?? fail done(1),
@@ -477,7 +477,7 @@ priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, ag
     }
     // From here the server changes things, so a first Ctrl-C waits to hear what it did.
     io.hold = true
-    let draft = api.SessionDraft { project_id: project.id.clone(), title: "", agent: agent.clone(), approvals }
+    let draft = api.SessionDraft { project_id: project.id.clone(), title: "", agent: agent.clone(), approvals, model: model.clone(), effort: effort.clone() }
     let session = call_json<api.Session>(mut io, at.with_operation()?, .Post, api.Route.CreateSession.pattern(), std.json.encode(draft), 201)?
     let short = short_ids([session.id.clone()]).get_cloned(0) ?? ""
     let who = if agent == "claude" { "Claude" } else { "Codex" }
@@ -497,17 +497,17 @@ priv fn rename(mut io: Io, at: Endpoint, wanted: str, title: str) -> u8 needs { 
 }
 
 /// `mend send`.
-priv fn send(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+priv fn send(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, model: Option<str> = .None, effort: Option<str> = .None) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     io.hold = true
-    send_and_follow(mut io, at, session, short, prompt, json)?
+    send_and_follow(mut io, at, session, short, prompt, json, model, effort)?
 }
 
 /// Sends `prompt` to `session`, then follows the turn it made. `session.last_seq` was read
 /// before the prompt went, so every event of the new turn comes after it.
-priv fn send_and_follow(mut io: Io, at: Endpoint, session: api.Session, short: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+priv fn send_and_follow(mut io: Io, at: Endpoint, session: api.Session, short: str, prompt: str, json: bool, model: Option<str> = .None, effort: Option<str> = .None) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let path = api.Route.SendPrompt.path_for(session.id)
-    let body = std.json.encode(api.PromptDraft { text: prompt.clone() })
+    let body = std.json.encode(api.PromptDraft { text: prompt.clone(), model: model.clone(), effort: effort.clone() })
     let sent = try call_json<api.Turn>(mut io, at.with_operation()?, .Post, path, body, 202)
     let turn = match move sent {
         .Ok(t) => t,
@@ -1079,6 +1079,29 @@ priv struct Printer {
     clean: Clean
     any: bool
     last: u8
+    /// Standard error is a terminal: a start's step is one line there, replaced by the next.
+    err_tty: bool = false
+    /// A step's line is on standard error, with nothing after it yet.
+    stepping: bool = false
+}
+
+/// Shows a start's step: on a terminal in place of the step before, piped on a line of its own.
+priv fn Printer.step(mut r: Printer, words: str) needs { std.sys.Stdio } {
+    if !r.err_tty {
+        say("${clean_text(words)}…")
+        return
+    }
+    r.end_line()
+    // A standard error that is gone shows nothing, and a step is only for showing.
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r\x1b[Kmend: ${clean_text(words)}…").view_of()) ?? ()
+    r.stepping = true
+}
+
+/// Takes a step's line off the terminal, so what follows starts where it was.
+priv fn Printer.unstep(mut r: Printer) needs { std.sys.Stdio } {
+    if !r.stepping { return }
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r\x1b[K").view_of()) ?? ()
+    r.stepping = false
 }
 
 priv fn Printer.put(mut r: Printer, text: str) needs { std.sys.Stdio } {
@@ -1138,7 +1161,7 @@ priv enum Leg {
 /// Follows turn `f.turn_id` to its end, reconnecting after the last event seen whenever the
 /// connection drops, until `MEND_RECONNECT_SECONDS` pass without the server.
 priv fn follow(mut io: Io, at: Endpoint, mut f: Follow, short: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
-    let out = Printer { tty: std.sys.Stdio.is_tty(1) && !json, clean: Clean {}, any: false, last: 0 }
+    let out = Printer { tty: std.sys.Stdio.is_tty(1) && !json, clean: Clean {}, any: false, last: 0, err_tty: std.sys.Stdio.is_tty(2) && !json }
     let retry = Retry { give_up_ms: reconnect_ms() }
     loop {
         let opened = try open_events(mut io, at, f.session_id, f.last_seq)
@@ -1250,7 +1273,10 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
             }
             // With --json it went out as it came, above; nothing after it does.
             if seen is .Broken { kind, why, seq } { return .Broken { kind: kind.clone(), why: why.clone(), seq } }
+            // A step's line gives way to anything said after it.
+            if seen.clears_step() { out.unstep() }
             match seen {
+                .Step { words } => if !json { out.step(words) },
                 .Text { text } => if !json { out.put(text) },
                 .Stopping => if !json {
                     out.end_line()
@@ -1303,7 +1329,10 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
                 _ => (),
             }
         }
-        if got is .Ended { why } { return .Lost { why: why.clone() } }
+        if got is .Ended { why } {
+            out.unstep()
+            return .Lost { why: why.clone() }
+        }
     }
 }
 

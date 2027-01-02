@@ -51,7 +51,7 @@ priv fn tiny_console() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } 
     let raw: Vec<u8> = []
     for x in digest { raw.push(x) }
     std.sys.Fs.write(std.path.join(dir, "index.html"), bytes)?
-    let manifest = "{\"format\":1,\"build\":\"site-test\",\"api\":\"${api.API_REVISION}\",\"files\":[{\"path\":\"index.html\",\"sha256\":\"${std.enc.hex_str(raw.view_of())}\",\"bytes\":${page.len()}}]}"
+    let manifest = "{\"format\":1,\"build\":\"site-test\",\"api\":\"${api.api_revision()}\",\"files\":[{\"path\":\"index.html\",\"sha256\":\"${std.enc.hex_str(raw.view_of())}\",\"bytes\":${page.len()}}]}"
     std.sys.Fs.write(std.path.join(dir, "manifest.json"), std.bytes.of_str(manifest))?
     dir
 }
@@ -301,8 +301,10 @@ priv fn end_site(s: Site) -> Vec<str> needs { linux.Sys, std.sys.Process, std.sy
     }
     // The workspaces' proxies outlive the node, as they should.
     end_proxies(node_state(s.state))
-    let proxies = try sh_out("pgrep -f -- 'mend-egress serve --config ${s.state}/' | grep -vx $$$$ || true")
-    if proxies is .Ok(o) && !o.stdout.trim().is_empty() { left.push("a proxy") }
+    // `[m]`: a pattern that can't match its own command line. A shell's child on its way to
+    // becoming another program still has the shell's, pattern and all, and a pid that isn't `$$`.
+    let proxies = try sh_out("pgrep -af -- '[m]end-egress serve --config ${s.state}/' || true")
+    if proxies is .Ok(o) && !o.stdout.trim().is_empty() { left.push("a proxy: ${o.stdout.trim()}") }
     // The node's state holds files the workspace's user made, so it goes with sh.
     let _ = try sh_out("rm -rf ${quote_sh(s.dir)}")
     if std.sys.Fs.exists(s.dir) ?? false { left.push("the directory ${s.dir}") }

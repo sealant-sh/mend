@@ -25,10 +25,17 @@ test "a session's repositories are what its first turn named, for good: a sessio
     assert session_repos_after("", [], []).is_empty()
     // A later turn of a session of one, once its project has two: still one.
     assert session_repos_after("/a", [], two).is_empty()
-    // A later turn of a session of several that names three, or none: the two it was made with.
+    // A later turn of a session of several that names three, or none: the two it was made with,
+    // each with the earlier addresses the latest turn says (web none now).
     let three: Vec<nodeproto.RunRepo> = [nodeproto.RunRepo { name: "api", url: "/a" }, nodeproto.RunRepo { name: "web", url: "/w" }, nodeproto.RunRepo { name: "docs", url: "/d" }]
-    assert session_repos_after("/a", first, three) == first
+    assert session_repos_after("/a", first, three) == [SessRepo { name: "api", url: "/a" }, SessRepo { name: "web", url: "/w" }]
     assert session_repos_after("/a", first, []) == first
+    // web at a new address, from its earlier one: followed, with the earlier addresses the turn
+    // says. One whose earlier addresses never held it is another repository: kept as it was.
+    let moved: Vec<nodeproto.RunRepo> = [nodeproto.RunRepo { name: "api", url: "/a" }, nodeproto.RunRepo { name: "web", url: "/w2", was: ["/w", "/old-w"] }]
+    assert session_repos_after("/a", first, moved) == [SessRepo { name: "api", url: "/a" }, SessRepo { name: "web", url: "/w2", was: ["/w", "/old-w"] }]
+    let other: Vec<nodeproto.RunRepo> = [nodeproto.RunRepo { name: "api", url: "/a" }, nodeproto.RunRepo { name: "web", url: "/elsewhere", was: ["/nope"] }]
+    assert session_repos_after("/a", first, other)[1] == SessRepo { name: "web", url: "/w", was: ["/nope"] }
 }
 
 test "a repository that did not come in is said by its name, and how it came: cloned or brought in" {
@@ -43,7 +50,7 @@ test "what the links script found the person's is read back path by path, any by
 }
 
 test "the scripts the node runs in the guest hold no NUL byte: an argument of a process cannot, and one would cut the script short" {
-    for s in [NOTE_LOOK, NOTE_WRITE, LINKS_LOOK, LINKS_MAKE] {
+    for s in [NOTE_LOOK, NOTE_WRITE, LINKS_LOOK, LINKS_MAKE, RESTORED_LOOK] {
         let b = std.bytes.of_str(s)
         let nul = false
         for i in 0u64..b.len() { if b.byte(i) == 0 { nul = true } }
@@ -51,4 +58,57 @@ test "the scripts the node runs in the guest hold no NUL byte: an argument of a 
     }
     // Their NULs are printf's `\0`, written out.
     assert LINKS_MAKE.contains("taken\\0%s\\0") && LINKS_LOOK.contains("commands\\0%s\\0\\0%s\\0")
+}
+
+test "a restored repository is read as the guest found it, any bytes, a kind it does not know left out and what git said clipped" {
+    let out = "at\u{0}api\u{0}0123abc\u{0}unborn\u{0}web\u{0}\u{0}unreadable\u{0}docs\u{0}fatal: bad object HEAD\n\u{0}missing\u{0}cli\u{0}\u{0}weird\u{0}x\u{0}y\u{0}at\u{0}cut"
+    let found = parse_restored(std.bytes.of_str(out).view_of())
+    assert found == [
+        Restored { name: "api", back: .At { commit: "0123abc" } },
+        Restored { name: "web", back: .Unborn },
+        Restored { name: "docs", back: .Unreadable { why: "fatal: bad object HEAD\n" } },
+        Restored { name: "cli", back: .Missing },
+    ]
+    assert parse_restored(std.bytes.of_str("").view_of()).is_empty()
+    // Bytes that are not UTF-8 are kept as what they are, never an empty result.
+    let raw: Vec<u8> = [0x75, 0x6e, 0x72, 0x65, 0x61, 0x64, 0x61, 0x62, 0x6c, 0x65, 0, 0x61, 0, 0xff, 0xfe, 0]
+    let odd = parse_restored(raw.view_of())
+    assert odd.len() == 1 && odd[0].back is .Unreadable { why } && !why.is_empty()
+    let long = "unreadable\u{0}a\u{0}${"x".repeat(1000)}\u{0}"
+    assert parse_restored(std.bytes.of_str(long).view_of())[0].back == .Unreadable { why: "x".repeat(RESTORED_WHY_MAX) }
+}
+
+test "a repository git can't read is said once by its name and restored as saved, one the save did not hold is said and never brought in again, and one at a commit or unborn says nothing" {
+    assert restored_words(Restored { name: "web", back: .Unreadable { why: "fatal: bad object HEAD\n" } }) == "web is as it was saved, but git can't read its HEAD: fatal: bad object HEAD"
+    assert restored_words(Restored { name: "web", back: .Unreadable { why: "" } }) == "web is as it was saved, but git can't read its HEAD"
+    assert restored_words(Restored { name: "cli", back: .Missing }) == "cli was not in the workspace when it was last saved, so it is not there now"
+    assert restored_words(Restored { name: "api", back: .At { commit: "abc" } }).is_empty()
+    assert restored_words(Restored { name: "api", back: .Unborn }).is_empty()
+}
+
+test "a restored workspace of several says it has its code whatever its first repository is: its commit, or HEAD when it is gone, unborn or unreadable, never empty, so no later start brings its code in again" {
+    let names: Vec<str> = ["api", "web"]
+    let at: Vec<Restored> = [Restored { name: "api", back: .At { commit: "c0ffee" } }, Restored { name: "web", back: .Unborn }]
+    assert restored_base(names, at) == "c0ffee"
+    for first in [RepoBack.Missing, RepoBack.Unborn, RepoBack.Unreadable { why: "broken" }, RepoBack.At { commit: "" }] {
+        let found: Vec<Restored> = [Restored { name: "api", back: first.clone() }, Restored { name: "web", back: .At { commit: "beef" } }]
+        assert restored_base(names, found) == RESTORED_NO_COMMIT
+    }
+    // Nothing looked at (the look failed): it has its code all the same.
+    assert restored_base(names, []) == RESTORED_NO_COMMIT
+    // And so no later start of the workspace brings code in over what was restored.
+    for b in [restored_base(names, []), restored_base(names, at)] {
+        assert !brings_code(Want { id: "w", image: "i", repo: "/a", user: "agent" }, b)
+    }
+    assert brings_code(Want { id: "w", image: "i", repo: "/a", user: "agent" }, "")
+}
+
+test "a start that fails says the step it failed in, in the words its step was said with; the repository of several it failed on stays named" {
+    let b = at_step(broke("launch w: no room"), api.step_words("workspace", "", 0, 0))
+    assert b.step == "Preparing the workspace"
+    assert start_failed_words(b) == "the workspace could not be opened, in its step \"Preparing the workspace\": launch w: no room"
+    let several = at_step(broke_with("web did not come in", 5_000), api.step_words("code", "web", 2, 3))
+    let again = at_step(several, api.step_words("code", "", 0, 0))
+    assert again.step == "Getting the code: web, 2 of 3" && again.wait_ms == 5_000
+    assert start_failed_words(broke("the lease is held")) == "the workspace could not be opened: the lease is held"
 }

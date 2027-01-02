@@ -2,15 +2,24 @@ namespace mend.server
 
 priv fn method_of(r: api.Route) -> http.Method { if r.method() == "POST" { .Post } else { .Get } }
 
-/// The header that says which revision of the API answered (`api.API_REVISION`): a page built for
-/// another one says Mend was updated.
+/// The header that says which revision of the API answered (`api.api_revision`): a page built for
+/// another one says Mend was updated. Every reply carries it (`with_revision`).
 pub const API_HEADER: str = "Mend-Api"
 
 pub fn error_reply(status: u16, code: str, message: str) -> http.Outcome {
-    .Reply(http.Response.json(status, api.ErrorBody { error: code.clone(), message: message.clone() }).with_header(API_HEADER, api.API_REVISION))
+    .Reply(http.Response.json(status, api.ErrorBody { error: code.clone(), message: message.clone() }))
 }
 
-pub fn json_reply<T: std.Json>(status: u16, value: T) -> http.Outcome { .Reply(http.Response.json(status, value).with_header(API_HEADER, api.API_REVISION)) }
+pub fn json_reply<T: std.Json>(status: u16, value: T) -> http.Outcome { .Reply(http.Response.json(status, value)) }
+
+/// Outcome `o` with the API's revision (`API_HEADER`) on it, when it is a reply: the server's
+/// handlers put it on every one, worked out once as the server starts.
+pub fn with_revision(move o: http.Outcome, revision: str) -> http.Outcome {
+    match move o {
+        .Reply(r) => .Reply(r.with_header(API_HEADER, revision)),
+        other => other,
+    }
+}
 
 pub fn not_found() -> http.Outcome { error_reply(404, "not_found", "no such resource") }
 
@@ -102,7 +111,7 @@ pub fn store_head_verdict(req: http.Request, secret: [u8]) -> Option<http.Respon
 /// Every other route runs on a worker, so a slow query never holds up the reactor. Event streams
 /// are pulled from `Hub`, which the feeder fills from the session record. `store_secret` signs the
 /// disk store's tokens, empty when the server keeps no saves.
-pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Exchange needs { Hub, std.sys.Clock, std.sys.Net, ossl.Sys } {
+pub layer mend.server.Front(store_secret: Vec<u8>, console: Console, revision: str): http.Exchange needs { Hub, std.sys.Clock, std.sys.Net, ossl.Sys } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, nodeproto.PATH, NODE_ROUTE_ID, .Discard)?
         // A terminal's WebSocket: on the reactor, from memory (terminal.blood).
@@ -142,18 +151,7 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
         }
     }
 
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
-        if meta.route_id == api.Route.Health.id() { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node(), console: console_word(console) }) }
-        if meta.route_id == NODE_ROUTE_ID { return node_upgrade(meta, req) }
-        if meta.route_id == TERMINAL_ROUTE { return terminal_upgrade(meta, req) }
-        if meta.route_id == NODE_TERMINAL_ROUTE { return node_terminal_upgrade(meta, req) }
-        if is_console_page(meta.route_id) { return .Reply(console_page(console, req)) }
-        if meta.route_id == CONSOLE_ASSETS_ROUTE { return .Reply(console_asset(console, req)) }
-        if meta.route_id == CONSOLE_FRAME_ROUTE { return .Reply(console_frame(console, req)) }
-        // Worker routes only land here when no worker lane is wired.
-        error_reply(503, "unavailable", "the server is starting or stopping")
-    }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { with_revision(move front_answer(meta, req, console), revision) }
 
     fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
         match Hub.take(flight.raw(), mut out, PULL_CHUNK, now_ms()) {
@@ -201,9 +199,23 @@ pub layer mend.server.Front(store_secret: Vec<u8>, console: Console): http.Excha
     }
 }
 
+/// What the reactor answers a request of the routes it serves itself (`Front.handle`).
+priv fn front_answer(meta: http.RequestMeta, req: http.Request, console: Console) -> http.Outcome needs { Hub, std.sys.Clock, ossl.Sys } {
+    if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
+    if meta.route_id == api.Route.Health.id() { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node(), console: console_word(console) }) }
+    if meta.route_id == NODE_ROUTE_ID { return node_upgrade(meta, req) }
+    if meta.route_id == TERMINAL_ROUTE { return terminal_upgrade(meta, req) }
+    if meta.route_id == NODE_TERMINAL_ROUTE { return node_terminal_upgrade(meta, req) }
+    if is_console_page(meta.route_id) { return .Reply(console_page(console, req)) }
+    if meta.route_id == CONSOLE_ASSETS_ROUTE { return .Reply(console_asset(console, req)) }
+    if meta.route_id == CONSOLE_FRAME_ROUTE { return .Reply(console_frame(console, req)) }
+    // Worker routes only land here when no worker lane is wired.
+    error_reply(503, "unavailable", "the server is starting or stopping")
+}
+
 /// The API routes that need the database, run on the worker pool. Each request provides its own
 /// `sql.Db` over the shared pool, because `sql.Db` itself cannot cross threads.
-pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Option<LoginKey>, sampler: telemetry.export.Sampler): http.WorkerHandler needs { std.Log, Hub, ossl.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Option<LoginKey>, sampler: telemetry.export.Sampler, revision: str): http.WorkerHandler needs { std.Log, Hub, ossl.Sys, czstd.Sys, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         // How many workers are answering now, for `/metrics`.
         Hub.note_busy(1)
@@ -239,7 +251,7 @@ pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Opti
                 .None => .None,
             }
             let answered = if meta.route_id == TOOLS_ROUTE { try answer_tools(req, keep.clone(), logins.clone()) } else if is_machine_node_route(meta.route_id) { try answer_machine_node(meta, req) } else if is_capture_route(meta.route_id) { try answer_capture(meta, req, keep.clone()) } else if meta.route_id == api.Route.Recover.id() { try answer_recover(req, keep.clone()) } else if meta.route_id == api.Route.ChangeAddress.id() { try answer_address(req, keep.clone(), logins.clone()) } else if meta.route_id == api.Route.CheckAddress.id() { try answer_check_address(req, logins.clone()) } else if meta.route_id == api.Route.ProjectDeletion.id() || meta.route_id == api.Route.DeleteProject.id() { try answer_deletion(api.Route.from_id(meta.route_id) ?? .ProjectDeletion, req) } else if is_change_route(meta.route_id) { try answer_change_route(meta, req, keep.clone()) } else if is_login_route(meta.route_id) { try answer_logins(meta, req, logins.clone()) } else if meta.route_id == api.Route.OpenTerminal.id() || meta.route_id == api.Route.ListTerminals.id() || meta.route_id == api.Route.CloseTerminal.id() { try answer_terminals(meta, req) } else { try answer(meta, req) }
-            let out = match answered {
+            let answer = match answered {
                 .Ok(o) => o,
                 .Err(e) => {
                     sp.mark_error()
@@ -251,6 +263,7 @@ pub layer mend.server.Api(pool: sql.pg.Pool, keep: Option<Keeping>, logins: Opti
                     }
                 },
             }
+            let out = with_revision(move answer, revision)
             Hub.note_request(route_code(meta.route_id), outcome_status(out))
             Hub.note_duration(route_code(meta.route_id), (std.sys.Clock.now() - started_ns) / 1_000)
             out
@@ -394,7 +407,7 @@ priv fn with_mays(a: access.Actor, move v: api.Project, targets: Map<str, access
 }
 
 pub fn session_of(move r: store.SessionRow) -> api.Session {
-    api.Session { id: r.id, project_id: r.project_id, title: r.title, last_seq: seq_of(r.last_seq), created_at: r.created_at, state: r.state, agent: r.agent, approvals: r.approvals }
+    api.Session { id: r.id, project_id: r.project_id, title: r.title, last_seq: seq_of(r.last_seq), created_at: r.created_at, state: r.state, agent: r.agent, approvals: r.approvals, model: r.model, effort: r.effort }
 }
 
 pub fn request_of(r: store.RequestRow) -> api.AgentRequest {
@@ -405,15 +418,16 @@ pub fn request_of(r: store.RequestRow) -> api.AgentRequest {
 
 pub fn turn_of(move r: store.TurnRow) -> api.Turn {
     let stopping = r.stop && r.phase != "settled"
-    api.Turn { id: r.id, ordinal: seq_of(r.ordinal), prompt: r.prompt, phase: r.phase, outcome: r.outcome, stopping, created_at: r.created_at, first_seq: seq_of(r.first_seq) }
+    api.Turn { id: r.id, ordinal: seq_of(r.ordinal), prompt: r.prompt, phase: r.phase, outcome: r.outcome, stopping, created_at: r.created_at, first_seq: seq_of(r.first_seq), model: r.model, effort: r.effort, ran_model: r.ran_model, ran_effort: r.ran_effort }
 }
 
 /// Answers one authenticated API request. Someone else's session answers exactly like a missing
 /// one, and nothing from the request is indexed or added without a check.
 priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
-    if route_access(route) == RouteAccess.Open { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }) }
+    // The people's routes first: `FirstRun` is open too, and answers for itself.
     if is_people_route(route) { return answer_people(route, meta, req)? }
+    if route_access(route) == RouteAccess.Open { return json_reply(200, api.Health { ok: true, version: VERSION, node: Hub.node() }) }
     let actor = match move person_of(req, route.method())? { .Ok(a) => a, .Err(r) => return r }
     // A route's id: anything that is not a UUID cannot name a thing.
     let id = req.param(0) ?? ""
@@ -528,7 +542,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             let .Some(repos) = store.project_repository_count(g, draft.project_id)? else { return not_found() }
             let refused = session_repos_refusal(repos, Hub.several())
             if !refused.is_empty() { return error_reply(400, "invalid", refused) }
-            let .Some(made) = store.create_session(g, draft.project_id, draft.title, draft.agent, draft.approvals, op.clone())? else {
+            let .Some(made) = store.create_session(g, draft.project_id, draft.title, draft.agent, draft.approvals, op.clone(), draft.model, draft.effort)? else {
                 // Another request under the same id may have made it first.
                 match move op_step(g, op)? { .Again(m) => return session_again(actor, m)?, _ => return not_found() }
             }
@@ -585,7 +599,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(m) => return prompt_again(id, m)? }
             // The turn runs under the request's trace, with the server's answer to whether it is kept.
             let trace = telemetry.pass_on(meta.trace, meta.trace is .Some(c) && c.is_sampled())
-            let .Some(turn) = store.queue_prompt(g, id, draft.text, op.clone(), trace)? else {
+            let .Some(turn) = store.queue_prompt(g, id, draft.text, op.clone(), trace, draft.model, draft.effort)? else {
                 match move op_step(g, op)? { .Again(m) => return prompt_again(id, m)?, _ => return not_found() }
             }
             Hub.changed(id)
@@ -635,6 +649,9 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             let .Some(g) = g else { return not_found() }
             let op = match move op_of(req, route, id) { .Ok(o) => o, .Err(r) => return r }
             match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(m) => return export_again(m) }
+            // A session of several: one export of one repository would leave the rest out. Said
+            // as it is, the workspace left as it is.
+            if store.session_of_several(id)? { return error_reply(409, "several", store.several_export_refusal(store.code_saved_at(id)?)) }
             // To a repository reached by URL the server pushes, with the Git login of the person
             // asking: decided now, as a landing is, and again at the push. Each person has a few
             // under way at once, and everyone a few more: a bundle may be a gibibyte on the disk.

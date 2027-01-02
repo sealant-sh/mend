@@ -1,0 +1,10 @@
+- main:
+  - link "Back to Settings":
+    - /url: /settings
+  - paragraph: Organization
+  - heading "Organization" [level=1]
+  - paragraph: Everyone in the organization; its owners change it
+  - paragraph: Its name, as everyone in it reads it, and everyone it invites.
+  - paragraph: Name
+  - text: Ada Lovelace's team
+  - button "Rename…"

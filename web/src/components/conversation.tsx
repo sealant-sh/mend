@@ -5,7 +5,7 @@ import { UserMessage } from "@mend/ui/components/user-message";
 import { cn } from "@mend/ui/lib/utils";
 import { BrainIcon, CircleDotIcon, FilePenIcon, ListTodoIcon, type LucideIcon, SquareTerminalIcon, WrenchIcon } from "lucide-react";
 
-import { cardedLandings, type Conversation, type Item, type Landed, type Note, type Turn } from "#/lib/conversation.ts";
+import { cardedLandings, type Conversation, type Item, type Landed, modelWords, type Note, type Turn } from "#/lib/conversation.ts";
 
 import { RequestCard } from "./request-card.tsx";
 import { RichText } from "./rich-text.tsx";
@@ -96,7 +96,7 @@ const turnEnd = (t: Turn): { readonly words: string; readonly tone: "plain" | "w
   }
 };
 
-export function TurnView({ turn, of }: { readonly turn: Turn; readonly of: Of }) {
+export function TurnView({ turn, of, before }: { readonly turn: Turn; readonly of: Of; readonly before?: Turn | undefined }) {
   const end = turnEnd(turn);
   // A message item is the reply's text again, which streams as text: shown once.
   const parts = turn.parts.filter((p) => p.kind !== "item" || turn.items.get(p.id)?.kind !== "message");
@@ -118,6 +118,7 @@ export function TurnView({ turn, of }: { readonly turn: Turn; readonly of: Of })
               return item === undefined ? null : <Step key={`i${p.id}`} item={item} />;
             })}
             {end === null ? null : <p className={cn("text-meta", end.tone === "warning" ? "text-warning" : "text-foreground-2")}>{end.words}</p>}
+            {modelWords(turn, before) === "" ? null : <p className="text-meta text-foreground-2">{modelWords(turn, before)}</p>}
           </MessageContent>
         </Message>
       )}
@@ -137,16 +138,27 @@ export function NoteLine({ note }: { readonly note: Note }) {
   );
 }
 
+/** The turn before entry `i` that said what it ran on: what a turn's model line is told against. */
+const ranBefore = (c: Conversation, i: number): Turn | undefined => {
+  for (let k = i - 1; k >= 0; k -= 1) {
+    const e = c.entries[k];
+    if (e?.kind !== "turn") continue;
+    const t = c.turns.get(e.id);
+    if (t !== undefined && t.ranModel !== "") return t;
+  }
+  return undefined;
+};
+
 export function ConversationView({ conversation, of }: { readonly conversation: Conversation; readonly of: Of }) {
   // An agent's landing ends on its card ("Pushed mend/fix-login to …"): its note would say it twice.
   // A person's landing has no card, and keeps its note.
   const carded = cardedLandings(conversation);
   return (
     <div className="grid gap-6">
-      {conversation.entries.map((e) => {
+      {conversation.entries.map((e, i) => {
         if (e.kind === "note") return e.note.landing !== undefined && carded.has(e.note.landing) ? null : <NoteLine key={`n${e.note.seq}`} note={e.note} />;
         const turn = conversation.turns.get(e.id);
-        return turn === undefined ? null : <TurnView key={e.id} turn={turn} of={of} />;
+        return turn === undefined ? null : <TurnView key={e.id} turn={turn} of={of} before={ranBefore(conversation, i)} />;
       })}
     </div>
   );

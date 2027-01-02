@@ -139,6 +139,22 @@ pub fn commit_ok(c: str) -> bool {
     true
 }
 
+/// The longest model or effort name a turn carries.
+pub const MAX_MODEL: u64 = 100
+
+/// Whether `name` may name a model or an effort: "" (the agent's default), or at most `MAX_MODEL`
+/// bytes of letters, digits and `._:/@+-[]` (Claude Code's own names carry `[1m]`). What an agent says it ran on is held to the same, as it
+/// is shown to people: never a control character or a blank.
+pub fn model_ok(name: str) -> bool {
+    if name.len() > MAX_MODEL { return false }
+    for i in 0u64..name.len() {
+        let c = name.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '/' || c == '@' || c == '+' || c == '-' || c == '[' || c == ']'
+        if !ok { return false }
+    }
+    true
+}
+
 /// What is wrong with a body, if anything.
 pub fn Body.problem(b: Body) -> Option<str> {
     match b {
@@ -155,6 +171,8 @@ pub fn Body.problem(b: Body) -> Option<str> {
             .None
         },
         .Usage { .. } => .None,
+        // An empty one says nothing: what stands in for a name that can't be shown.
+        .Ran { model, effort } => if !model_ok(model) || !model_ok(effort) { .Some("ran") } else { .None },
         .Request { id, ask, kind, title, reason, questions, data } => {
             if id.is_empty() || id.len() > MAX_REASON || kind.len() > 64 || title.len() > MAX_REASON || reason.len() > MAX_REASON { return .Some("request") }
             if ask != "approval" && ask != "question" { return .Some("request") }
@@ -178,6 +196,7 @@ pub fn Body.size(b: Body) -> u64 {
         .Base { commit } => commit.len(),
         .Ended { reason, .. } => reason.len(),
         .Taken | .Saving | .Usage { .. } => 0,
+        .Ran { model, effort } => model.len() + effort.len(),
         .Thread { id } => id.len(),
         .Item { id, kind, agent_type, title, text, data, .. } => id.len() + kind.len() + agent_type.len() + title.len() + text.len() + data.len(),
         .Request { id, kind, title, reason, questions, data, .. } => {
@@ -234,6 +253,7 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
         },
         .Know { session, turn, .. } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
         .NetworkAt { session, why, .. } => if is_uuid(session) && why.len() <= MAX_REASON { .None } else { .Some("network") },
+        .Step { session, turn, step, name, at, of } => if is_uuid(session) && is_uuid(turn) && (step == "workspace" || step == "code" || step == "agent" || step == "working") && name.len() <= MAX_REASON && at <= of && of <= 64 { .None } else { .Some("step") },
         .Refused { session, hosts, dropped } => {
             // Nothing to say is no message: some hosts, or only that more did not fit.
             if !is_uuid(session) || (hosts.is_empty() && dropped == 0) || hosts.len() > MAX_REFUSED_HOSTS { return .Some("refused") }

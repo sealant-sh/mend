@@ -208,6 +208,28 @@ test.describe("Git logins, checked with a stand-in forge", () => {
     expect(forge.seen()).toMatch(/GET \/acme\/missing\.git\/info\/refs\S* host=forge\.localhost:\d+ auth=Basic /);
   });
 
+  test("a Git login the forge no longer accepts is said as that, not as a wrong address, and the project is added all the same", async ({ page, server, ada, forge }) => {
+    if (forge === null) throw new Error("the stand-in forge did not start");
+    await signIn(page, server, ada);
+    // With no login, a 401 is a login wanted, as a 404 is.
+    await addProject(page, "before", `https://${forge.github}/expired/app.git`);
+    await expect(page.getByRole("heading", { name: "before" })).toBeVisible();
+    await expect(page.getByText("Mend needs a Git login to read its repository.")).toBeVisible();
+    // With one the forge answers 401 to (expired, revoked), it says so, with the way to connect it again.
+    await page.goto(`${server.url}/settings/logins`);
+    await connect(page, "GitHub", forge.github, FORGE_TOKENS.good);
+    await expect(page.getByText(/^octo-cat on /)).toBeVisible();
+    await page.goto(`${server.url}/p`);
+    await addProject(page, "expired", `https://${forge.github}/expired/app.git`);
+    await expect(page.getByRole("heading", { name: "expired" })).toBeVisible();
+    await expect(page.getByText("Your Git login wasn't accepted.")).toBeVisible();
+    await expect(page.getByText(`${forge.github} didn't accept your Git login: it may have expired. Connect it again.`, { exact: false })).toBeVisible();
+    await expect(page.getByText("Nothing Mend can read is at that address.")).toHaveCount(0);
+    await expectAccessible(page);
+    await page.getByRole("link", { name: "Connect it again" }).click();
+    await expect(page).toHaveURL(/\/settings\/logins$/);
+  });
+
   test("a GitHub and a GitLab login are checked, shown as whose they are, and one is removed by its host", async ({ page, server, ada, forge }) => {
     if (forge === null) throw new Error("the stand-in forge did not start");
     await signIn(page, server, ada);

@@ -38,6 +38,7 @@ node.a node's own fetch the store did not give is asked for again within the sam
 node.a pack a start made is kept for its set, picked again for that set alone, and dropped when its index does not agree
 node.a pack is kept within the machine's limit and margin, and a kept one goes a day unused
 node.a pack kept once the list stopped naming it is dropped at once, and what a killed node left goes
+node.a pgrep pattern is given with its first letter bracketed, so the shell that runs it never matches itself
 node.a post the server refused says nothing was done only if no post of it was heard, and 408 and 429 are waits
 node.a project's Brokered secret joins the proxy's one set, never opening a host, and a new value leaves the agent as it is
 node.a project's variables and secrets wake no slot, go with the seat before the turn, and reach a slot that has the session at once
@@ -45,10 +46,13 @@ node.a prompt sent as its session gives its slot back is never lost, whatever th
 node.a proxy is given a new version at once, whatever came of the last; only a failed try of the same version waits
 node.a replay's tail never starts inside an escape sequence or a character, whatever the cut, and however the stream came
 node.a replay's tail starts at a line when its window holds one
+node.a repository git can't read is said once by its name and restored as saved, one the save did not hold is said and never brought in again, and one at a commit or unborn says nothing
 node.a repository that did not come in is said by its name, and how it came: cloned or brought in
 node.a repository's format is one a workspace takes, and a full disk of this machine is told apart
 node.a resize while typing leaves the input's reply to its input, so what is typed after still goes
 node.a restore page the server cannot give yet because its store is slow or does not answer is asked for again, with a wait, and only for a while
+node.a restored repository is read as the guest found it, any bytes, a kind it does not know left out and what git said clipped
+node.a restored workspace of several says it has its code whatever its first repository is: its commit, or HEAD when it is gone, unborn or unreadable, never empty, so no later start brings its code in again
 node.a served workspace of another runtime is told how to keep its work, never to remove it
 node.a session's repositories are what its first turn named, for good: a session of one stays one when a later turn names two
 node.a set of refs is one text whatever order git lists them in, and another for any moved ref or HEAD
@@ -56,6 +60,7 @@ node.a skill whose name has a line break or a leading dash is not linked, and sa
 node.a slot waits only for this start's word on its own image, through a few failed tries
 node.a start loses at most 20 s on its forges in all: a look that brings the kept pack in, and every clone, spend none of it
 node.a start spends its 20 s on the forge at most, and the background all of its own time
+node.a start that fails says the step it failed in, in the words its step was said with; the repository of several it failed on stays named
 node.a start's clearing removes the repository and a bundle a node before the pack left, and nothing else of the temp dir
 node.a stop's answer says whether the shell stopped, was gone, or may still run
 node.a stop's final save waits for a withdrawn login only while the workspace still holds it and the login step would open it now
@@ -128,6 +133,7 @@ node.the pack's git looks for no delta for a loose file of 8 MiB or more, reads 
 node.the replay agents' scripts, land: included, are bash that parses
 node.the scripts the node runs in the guest hold no NUL byte: an argument of a process cannot, and one would cut the script short
 node.the shells of a save's stop are stopped all at once, their exits heard, and waited for once
+node.the way out goes with a failure over the turn's own model, and not with every failure
 node.two skills that would be linked under one name are neither linked, the clash said for each
 node.what a proxy is given again, as it was, is said once; a change in it is said
 node.what a start queues for the background comes back once, one for each pair, and a record that names no process of ours ends none

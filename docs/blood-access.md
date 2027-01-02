@@ -38,6 +38,7 @@ someone in the same organization; anything in another organization is hidden fro
 | List projects, create a project, list sessions, read the organization | any member | | yes |
 | Invite | an owner | hidden | no |
 | List and revoke invitations, read the audit log, list departed members' private projects | an owner | hidden | yes |
+| Rename the organization (`RenameOrg`) | an owner | hidden | yes |
 | Read a project, start a session in it | a member who sees it | refused | yes |
 | Share a project, or make it private | an owner who sees it | refused | yes |
 | Read a project's network policy, and how far it has reached | anyone who sees the project | refused | yes |
@@ -87,7 +88,14 @@ machine table exists no machine is found, so none is shown.
   final save, every open session whose owner lost access, so a server stopped between a removal and
   its stops makes them when it comes back.
 - **Commands.** The CLI uses the API only. `mend-server set-password` and `mend server password`
-  rest on access to the server's database, and say so.
+  rest on access to the server's database, and say so. So does `mend-server first-link`: while
+  nobody has a password, it makes this machine's person a reset link of their own (one use, a day,
+  each ending the one before, only its SHA-256 kept), with a login from their name if they have
+  none, which `mend server start` and `mend server status` print to a terminal, and only to one (with
+  none, a log, a cron job, they name `mend server status` and make nothing), as
+  `URL/reset?first=LOGIN#TOKEN`: "Choose your password", then signed in. Once a password is set it
+  makes nothing. `GET /auth/first-run` is open and says only `waiting` or `ready`, for the sign-in
+  page's "First time here?" line.
 
 ### Locks
 
@@ -269,7 +277,7 @@ Its rows hold names and ids, never a password, a cookie, a key or a link's secre
 `api.AuditAction`, which `store.audit` takes, so one no one listed does not compile; the API
 document lists every code (`x-mend-audit`), and `pkg/store`'s `audit_tests.blood` checks that each
 listed action is written somewhere. Rows keep the code they were written with. Actions:
-`organization.created`, `organization.limit_set`, `invitation.created`, `invitation.revoked`,
+`organization.created`, `organization.limit_set`, `organization.renamed` (the old name and the new), `invitation.created`, `invitation.revoked`,
 `invitation.accepted`, `member.added`, `member.role_changed`, `member.removed`, `member.left`,
 `member.password_reset_issued`, `recovery.password_reset_issued`, `account.password_changed`,
 `account.disabled`, `account.enabled`, `access_key.created`, `access_key.revoked`, `project.visibility_changed`,

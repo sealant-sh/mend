@@ -31,13 +31,13 @@ priv struct Run {
     usage: Vec<(str, agent.Usage)>
 }
 
-/// Our turn that the agent's turn `theirs` belongs to. An agent may report items before it says
-/// the turn began, and only one turn runs at a time.
 /// Whether turn `turn` ends because what its agent asked could not be told (`SlotMsg.Untold`).
 priv fn untold_turn(s: Slot, turn: str) -> bool {
     match (s.st.turns.find { t => t.turn == turn }) { .Some(t) => t.untold, .None => false }
 }
 
+/// Our turn that the agent's turn `theirs` belongs to. An agent may report items before it says
+/// the turn began, and only one turn runs at a time.
 priv fn turn_for(r: Run, theirs: str) -> Option<str> {
     if r.active is .Some((ours, t)) && t == theirs { return .Some(ours.clone()) }
     if r.active is .None && r.starting is .Some((_, ours)) { return .Some(ours.clone()) }
@@ -658,6 +658,13 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
                 }, Src { run: s.st.run_no, seq, idx })?
                 idx += 1
             },
+            .ModelRan { turn_id, model, effort } => {
+                // What the agent says it runs on, when it is a name that can be shown.
+                if nodeproto.model_ok(model) && nodeproto.model_ok(effort) && !model.is_empty() && turn_for(r, turn_id) is .Some(t) {
+                    emit(mut s, up, t, .Ran { model: model.clone(), effort: effort.clone() }, Src { run: s.st.run_no, seq, idx })?
+                }
+                idx += 1
+            },
             .UsageUpdated { turn_id, usage } => {
                 if turn_for(r, turn_id) is .Some(ours) {
                     let at = r.usage.find_index { u => u.0 == ours }
@@ -674,6 +681,9 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
                         .Interrupted => (session.Outcome.Interrupted, if untold_turn(s, ours) { nodeproto.UNTOLD_ASK_WORDS } else { "$who stopped the turn" }, false),
                         .Failed { reason, login } => (session.Outcome.Failed, if login { "$who: the provider refused the login: $reason" } else { "$who: $reason" }, login),
                     }
+                    // A turn on a choice of its own that failed over its model, as the provider said
+                    // it after taking the start: the choice stays the session's, so say how out.
+                    let reason = if o == session.Outcome.Failed && !refused && find(s.st, ours) is .Some(i) && of_model(s.st.turns[i], reason) { "$reason. $WAY_OUT" } else { reason }
                     finish(mut s, r, mut c, up, base, ours, o, reason, refused)?
                     r.active = .None
                 }
@@ -685,7 +695,9 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
                     r.starting = .None
                     if find(s.st, ours) is .Some(i) {
                         let t = s.st.turns[i].state()
-                        turn_to(mut s, up, i, t.finish(.Failed) ?? session.NodeTurn { held: .Ended { outcome: .Failed } }, "$who refused the turn: $reason")?
+                        // A turn on a choice of its own: the choice stays the session's, so say how out.
+                        let out = if chose(s.st.turns[i]) && !reason.contains("mend send") { ". $WAY_OUT" } else { "" }
+                        turn_to(mut s, up, i, t.finish(.Failed) ?? session.NodeTurn { held: .Ended { outcome: .Failed } }, "$who refused the turn: $reason$out")?
                     }
                 }
             },
@@ -704,7 +716,7 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
 }
 
 /// Gives the process an input: the start of turn `turn`, a stop of it, or an answer.
-priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, input: InputRec) needs { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Broke, Lost } {
+priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, input: InputRec) needs { std.Log, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Broke, Lost } {
     // Replayed, an input's writes were all taken before: one that would go out now is a turn
     // reaching the agent a second time.
     if !r.live && r.asked >= s.st.writes { fail Lost { why: "the replay of the agent's conversation does not match what was sent" } }
@@ -728,8 +740,8 @@ priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, in
     let prompt = std.sys.Fs.read_text(prompt_path(s.dir, input.turn)) catch { _ => fail Lost { why: "the prompt of turn ${input.turn} is not on this node" } }
     // A repository given a new address since this workspace started: its origin follows before the
     // turn, from one of the earlier addresses only (`follow_origin`).
-    if r.live && !s.st.repo_was.is_empty() && is_url(s.st.repo) {
-        follow_origin(mut c, Want { id: s.st.workspace.clone(), image: "", repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), user: s.node_user.clone(), session: s.st.session.clone() })
+    if r.live {
+        follow_origin(mut c, Want { id: s.st.workspace.clone(), image: "", repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), repos: s.st.repos.clone(), user: s.node_user.clone(), session: s.st.session.clone() })
     }
     // A session of several repositories: each one's commands and skills linked up again before the
     // turn, so one added or removed since is right (several.blood).
@@ -740,11 +752,25 @@ priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, in
     }
     // Under the trace the server queued the turn under: the hop of a request from the CLI to the agent.
     let trace = match find(s.st, input.turn) { .Some(i) => s.st.turns[i].trace.clone(), .None => "" }
+    // What its prompt chose, as it was queued: a later prompt's choice is its own.
+    let (model, effort) = match find(s.st, input.turn) { .Some(i) => (s.st.turns[i].model.clone(), s.st.turns[i].effort.clone()), .None => ("", "") }
     // The giving of the turn to the agent, a few milliseconds: not the turn, which runs on after.
     let sp = std.Log.span_at(.Info, "node.drive", telemetry.passed_parent(trace), "turn.give", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.TURN_ID, input.turn)])
     defer sp.end()
     errdefer sp.mark_error()
-    let (id, bytes) = r.adapter.start_turn(prompt, input.turn) catch { _ => fail Lost { why: "the adapter refused to start a turn" } }
+    let started = try r.adapter.start_turn(prompt, input.turn, model, effort)
+    let (id, bytes) = match move started {
+        .Ok(x) => x,
+        // The agent will not run it as chosen: the turn fails, in those words.
+        .Err(Refused { why, turn: true }) => {
+            if find(s.st, input.turn) is .Some(i) {
+                let t = s.st.turns[i].state()
+                turn_to(mut s, up, i, t.finish(.Failed) ?? session.NodeTurn { held: .Ended { outcome: .Failed } }, "$why. $WAY_OUT")?
+            }
+            return
+        },
+        .Err(_) => fail Lost { why: "the adapter refused to start a turn" },
+    }
     r.starting = .Some((id, input.turn.clone()))
     if r.live { s.given_ms = now_ms() }
     write(mut s, mut r, mut c, bytes.view_of(), input.turn)?
@@ -902,7 +928,9 @@ priv fn resume(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync
         .Err(.Refused { error: .UnknownProcess }) => fail Lost { why: "$who is gone from the workspace" },
         .Err(e) => fail Lost { why: "attaching to $who: ${show_error(e)}" },
     }
-    let open = try r.adapter.open(s.st.opened_with, REPO)
+    // Whether the session chose a model or effort before: a resumed agent may still run on it.
+    let named = s.st.turns.any { t => t.named || chose(t) }
+    let open = try r.adapter.open(s.st.opened_with, REPO, named)
     let .Ok(bytes) = open else { fail Lost { why: "the adapter refused to open the conversation" } }
     write(mut s, mut r, mut c, bytes.view_of(), "")?
     let inputs = s.st.inputs.clone()
@@ -910,7 +938,7 @@ priv fn resume(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync
     let earlier = r.out.records() catch { e => fail io("read", e) }
     for rec in earlier {
         while next_input < inputs.len() && inputs[next_input].at <= rec.seq {
-            give(mut s, mut r, mut c, inputs[next_input])?
+            give(mut s, mut r, mut c, up, inputs[next_input])?
             next_input += 1
         }
         if rec.kind == KIND_GAP { fail Lost { why: "some of $who's output was lost before the node read it" } }
@@ -918,7 +946,7 @@ priv fn resume(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync
         if rec.kind == KIND_STDOUT { on_stdout(mut s, mut r, mut c, up, base, rec.data.view_of(), rec.seq)? }
     }
     while next_input < inputs.len() {
-        give(mut s, mut r, mut c, inputs[next_input])?
+        give(mut s, mut r, mut c, up, inputs[next_input])?
         next_input += 1
     }
     r.live = true
@@ -974,7 +1002,7 @@ priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>,
         if find(s.st, ours) is .Some(i) && s.st.turns[i].stop && !r.stopped.contains(ours) {
             let input = InputRec { at: r.follow.next, turn: ours.clone(), stop: true }
             s.st.inputs.push(input.clone())
-            give(mut s, mut r, mut c, input)?
+            give(mut s, mut r, mut c, up, input)?
         }
         return
     }
@@ -1008,7 +1036,7 @@ priv fn advance(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>,
         s.st.turns[i] = r2
         let input = InputRec { at: r.follow.next, turn, stop: false }
         s.st.inputs.push(input.clone())
-        give(mut s, mut r, mut c, input)?
+        give(mut s, mut r, mut c, up, input)?
         return
     }
 }
@@ -1099,6 +1127,12 @@ priv fn drive(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, base: str, in
                 if !wait_login(mut s, inbox, up)? { return false }
                 continue
             }
+            // The start's last step (`say_step`), for showing only: a closed link hears no more.
+            let first = open_turn_of(s)
+            if !first.is_empty() {
+                let _ = up.send(.Step { session: s.st.session.clone(), turn: first.clone(), step: "agent" })
+                s.working = first
+            }
             let lost = try {
                 start_run(mut s, mut c)?
                 ""
@@ -1153,6 +1187,22 @@ pub fn ends_idle_wait(release: bool, stop_pending: bool, login_due: bool, idle_u
     release || (stop_pending && !login_due) || idle_up
 }
 
+/// The start's last step, said once the agent has the turn it started for (`Slot.working`): until
+/// its first output, a person reads that it works, not that it starts. For showing only.
+priv fn say_working(mut s: Slot, up: std.sync.Channel<Up>) {
+    let .Some(i) = find(s.st, s.working) else {
+        s.working = ""
+        return
+    }
+    let t = s.st.turns[i].state()
+    if t.held == session.Held.Delivered {
+        let _ = up.send(.Step { session: s.st.session.clone(), turn: s.working.clone(), step: "working" })
+        s.working = ""
+    } else if t.ended() {
+        s.working = ""
+    }
+}
+
 /// Reads the agent's output and gives it inputs until the session is idle long enough.
 priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, base: str, inbox: std.sync.Channel<SlotMsg>, up: std.sync.Channel<Up>) -> bool needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Broke, Lost } {
     let idle_since = now_ms()
@@ -1160,6 +1210,7 @@ priv fn pump_run(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>
     loop {
         if !take_msgs(mut s, inbox, up)? { return false }
         say_overtaken(mut s)
+        if !s.working.is_empty() { say_working(mut s, up) }
         // A landing's mark, while the agent is up between turns: on the connection the slot has.
         // A turn that runs is not one: the server lands only between turns.
         if !s.marks.is_empty() && !has_work(s) {

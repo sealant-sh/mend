@@ -5,7 +5,7 @@
   - paragraph: Organization
   - heading "Activity" [level=1]
   - paragraph: The organization's owners
-  - paragraph: "Every change of who may do what in Ada Lovelace: invitations, roles, keys, sharing, machines and network policies, with who made it and when. Its rows hold names, never a password, a key or a link."
+  - paragraph: "Every change of who may do what in Ada Lovelace's team: invitations, roles, keys, sharing, machines and network policies, with who made it and when. Its rows hold names, never a password, a key or a link."
   - region "What changed":
     - heading "What changed" [level=2]
     - paragraph: Newest first.
@@ -32,5 +32,5 @@
         - text: The server changed the password of Ada Lovelace (ada) on the server itself.
         - time: just now
       - listitem:
-        - text: Ada Lovelace (ada) made the organization Ada Lovelace.
+        - text: Ada Lovelace (ada) made the organization Ada Lovelace's team.
         - time: just now

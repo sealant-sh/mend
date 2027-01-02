@@ -47,8 +47,8 @@ priv fn console_shown(c: Console) -> str { if c is .Broken { shown, .. } { shown
 
 test "a whole build is read, and its page and files are served with their headers" {
     provide { std.sys.MemFs } {
-        whole_build("/web", api.API_REVISION)
-        let c = load_console("/web")
+        whole_build("/web", api.api_revision())
+        let c = load_console("/web", api.api_revision())
         assert c is .Ready { .. }
         let page = console_page_for(c, "", "")
         assert page.status == 200 && console_body(page) == INDEX
@@ -71,8 +71,8 @@ test "a whole build is read, and its page and files are served with their header
 
 test "a file the build does not have is 404 and never cached, whatever its name" {
     provide { std.sys.MemFs } {
-        whole_build("/web", api.API_REVISION)
-        let c = load_console("/web")
+        whole_build("/web", api.api_revision())
+        let c = load_console("/web", api.api_revision())
         for name in ["app-0000.js", "../manifest.json", "app-1a2b.js/../../index.html", ".hidden", "", "app-1a2b.js.br"] {
             let r = console_asset_for(c, name, "", "")
             assert r.status == 404 && console_has(r, "Cache-Control: no-store")
@@ -83,7 +83,7 @@ test "a file the build does not have is 404 and never cached, whatever its name"
 test "a console that cannot be served says why, and its pages say how to fix it, at 503" {
     provide { std.sys.MemFs } {
         // No directory at all.
-        let gone = load_console("/nowhere")
+        let gone = load_console("/nowhere", api.api_revision())
         assert console_why(gone).contains("manifest is missing")
         let p = console_page_for(gone, "", "")
         assert p.status == 503 && console_body(p).contains("The web console isn't available")
@@ -97,23 +97,23 @@ test "a console that cannot be served says why, and its pages say how to fix it,
         let other = console_body(p).find("If you build Mend from source") ?? 0
         assert first < other && console_body(p).contains("run mend server start again")
         // Half copied: a file shorter than its manifest says.
-        whole_build("/half", api.API_REVISION)
+        whole_build("/half", api.api_revision())
         console_put("/half/assets/app-1a2b.js", "console.lo")
-        assert console_why(load_console("/half")).contains("is not whole")
+        assert console_why(load_console("/half", api.api_revision())).contains("is not whole")
         // A compressed copy missing.
-        whole_build("/nobr", api.API_REVISION)
+        whole_build("/nobr", api.api_revision())
         std.sys.Fs.remove("/nobr/assets/app-1a2b.js.br") ?? ()
-        assert console_why(load_console("/nobr")).contains("app-1a2b.js.br")
+        assert console_why(load_console("/nobr", api.api_revision())).contains("app-1a2b.js.br")
         // Built for another API.
         whole_build("/old", "blood-api-0")
-        let old = console_why(load_console("/old"))
-        assert old.contains("blood-api-0") && old.contains(api.API_REVISION)
+        let old = console_why(load_console("/old", api.api_revision()))
+        assert old.contains("blood-api-0") && old.contains(api.api_revision())
         // Not a manifest.
-        whole_build("/junk", api.API_REVISION)
+        whole_build("/junk", api.api_revision())
         console_put("/junk/manifest.json", "{\"format\": ")
-        assert console_why(load_console("/junk")).contains("is not a console's manifest")
+        assert console_why(load_console("/junk", api.api_revision())).contains("is not a console's manifest")
         // Its files are never served meanwhile.
-        assert console_asset_for(load_console("/half"), "app-1a2b.js", "", "").status == 404
+        assert console_asset_for(load_console("/half", api.api_revision()), "app-1a2b.js", "", "").status == 404
     }
 }
 
@@ -121,14 +121,14 @@ test "a manifest that names a path outside the build, or no index.html, is refus
     provide { std.sys.MemFs } {
         for bad in ["../etc/passwd", "/etc/passwd", "assets/../index.html", ".env", "assets//x.js", "assets/x y.js"] {
             console_put("/web/index.html", INDEX)
-            let m = ConsoleManifest { format: CONSOLE_FORMAT, build: "b", api: api.API_REVISION, files: [entry_of("index.html", INDEX, "", ""), entry_of(bad, APP, "", "")] }
+            let m = ConsoleManifest { format: CONSOLE_FORMAT, build: "b", api: api.api_revision(), files: [entry_of("index.html", INDEX, "", ""), entry_of(bad, APP, "", "")] }
             console_put("/web/manifest.json", std.json.encode(m))
-            assert console_why(load_console("/web")).contains("does not serve")
+            assert console_why(load_console("/web", api.api_revision())).contains("does not serve")
         }
         console_put("/bare/assets/app.js", APP)
-        let m = ConsoleManifest { format: CONSOLE_FORMAT, build: "b", api: api.API_REVISION, files: [entry_of("assets/app.js", APP, "", "")] }
+        let m = ConsoleManifest { format: CONSOLE_FORMAT, build: "b", api: api.api_revision(), files: [entry_of("assets/app.js", APP, "", "")] }
         console_put("/bare/manifest.json", std.json.encode(m))
-        assert console_why(load_console("/bare")).contains("no index.html")
+        assert console_why(load_console("/bare", api.api_revision())).contains("no index.html")
     }
 }
 
@@ -138,9 +138,9 @@ test "a build larger than the bound is refused before it is all read" {
         for _ in 0u64..(CONSOLE_MAX_BYTES + 1) { big.push_byte('a') }
         let text = big.to_str() ?? ""
         console_put("/big/index.html", text)
-        let m = ConsoleManifest { format: CONSOLE_FORMAT, build: "b", api: api.API_REVISION, files: [entry_of("index.html", text, "", "")] }
+        let m = ConsoleManifest { format: CONSOLE_FORMAT, build: "b", api: api.api_revision(), files: [entry_of("index.html", text, "", "")] }
         console_put("/big/manifest.json", std.json.encode(m))
-        assert console_why(load_console("/big")).contains("larger than")
+        assert console_why(load_console("/big", api.api_revision())).contains("larger than")
     }
 }
 
@@ -178,7 +178,7 @@ priv fn frame_build(dir: str, frame: Vec<str>) needs { std.sys.Fs } {
     let m = ConsoleManifest {
         format: CONSOLE_FORMAT,
         build: "test-build",
-        api: api.API_REVISION,
+        api: api.api_revision(),
         files: [entry_of("index.html", INDEX, "", ""), entry_of("assets/app-1a2b.js", APP, "", ""), entry_of("terminal.html", FRAME_HTML, "", ""), entry_of("assets/terminal-9f8e.js", FRAME_JS, "", ""), entry_of("assets/terminal-9f8e.css", FRAME_CSS, "", "")],
         frame: frame.clone(),
     }
@@ -188,7 +188,7 @@ priv fn frame_build(dir: str, frame: Vec<str>) needs { std.sys.Fs } {
 test "the terminal's frame is its own page under its own policy, and only its files say any origin may load them" {
     provide { std.sys.MemFs } {
         frame_build("/web", ["assets/terminal-9f8e.css", "assets/terminal-9f8e.js", "terminal.html"])
-        let c = load_console("/web")
+        let c = load_console("/web", api.api_revision())
         assert c is .Ready { .. }
         // The console's pages may frame a page of their own origin, and nothing else.
         assert console_has(console_page_for(c, "", ""), "Content-Security-Policy: $CONSOLE_CSP")
@@ -212,12 +212,12 @@ test "the terminal's frame is its own page under its own policy, and only its fi
 test "a frame the build doesn't hold, or without its page, is a console not served" {
     provide { std.sys.MemFs } {
         frame_build("/missing", ["assets/terminal-0000.js", "terminal.html"])
-        assert console_why(load_console("/missing")).contains("terminal's frame that is not in the build")
+        assert console_why(load_console("/missing", api.api_revision())).contains("terminal's frame that is not in the build")
         frame_build("/pageless", ["assets/terminal-9f8e.js"])
-        assert console_why(load_console("/pageless")).contains("without its page")
+        assert console_why(load_console("/pageless", api.api_revision())).contains("without its page")
         // A build with no frame serves the console, and no frame page.
-        whole_build("/plain", api.API_REVISION)
-        let plain = load_console("/plain")
+        whole_build("/plain", api.api_revision())
+        let plain = load_console("/plain", api.api_revision())
         assert plain is .Ready { .. }
         assert console_frame_for(plain, "", "").status == 404
     }

@@ -1,0 +1,11 @@
+namespace nodeproto
+
+test "what a turn runs on is shown only as a plain name: Claude Code's brackets, never a blank or a control character" {
+    assert model_ok("claude-sonnet-5-6[1m]") && model_ok("gpt-5.4") && model_ok("")
+    assert !model_ok("a b") && !model_ok("a\u{1b}[31m") && !model_ok("x".repeat(101))
+    assert Body.Ran { model: "sonnet[1m]", effort: "high" }.problem() is .None
+    // An empty one is what stands in for one that can't be shown: it says nothing, and never a notice.
+    assert Body.Ran { model: "", effort: "" }.problem() is .None
+    assert told(Body.Ran { model: "a\nb", effort: "" }, 7) == Told.Instead { body: .Ran { model: "", effort: "" }, says: false }
+    assert Body.Ran { model: "a\nb", effort: "" }.problem() is .Some(_)
+}

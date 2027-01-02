@@ -1,0 +1,19 @@
+- main:
+  - heading "Choose your password" [level=1]
+  - paragraph: HOST
+  - paragraph: You sign in to Mend as ada. Choose a password for it; this link works once.
+  - form "Choose your password":
+    - group:
+      - text: Password
+      - group:
+        - textbox "Password"
+        - group:
+          - button "Show password"
+      - paragraph: Use at least 10 characters.
+    - group:
+      - text: Confirm password
+      - group:
+        - textbox "Confirm password"
+        - group:
+          - button "Show password"
+    - button "Set password"

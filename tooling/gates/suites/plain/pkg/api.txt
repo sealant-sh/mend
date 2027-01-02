@@ -6,6 +6,7 @@ api.a code block, a bare link and an empty line are passed over, and nothing lea
 api.a first name is the prompt's first line of words, without Markdown's marks
 api.a known kind with a field every server writes missing, or of the wrong type, is broken; an unknown kind is unknown
 api.a long first line is cut at a word, with an ellipsis, in characters
+api.a model or effort name is the agent's default, or plain text the agent decides on: Claude Code's own brackets too
 api.a name is cut by characters and bytes both, and shows no mark that turns or hides text
 api.a name is read from a bounded part of its line, so a line of any length costs alike
 api.a newer server's added field is ignored, and a word a field did not have is kept as it is
@@ -14,6 +15,7 @@ api.a repository URL that holds a login is refused, and one that names only a us
 api.a repository that needs a Git login, or moved, is said with what to do, and the command on its own
 api.a resize is the one control a client sends, within the bounds
 api.a size is from 1 to the bounds, and each side says which is wrong
+api.a start's steps in a person's words: which repository of how many only when there are several
 api.a terminal's id is 16 lowercase hex characters
 api.a ticket is 64 lowercase hex characters, and is found only beside the terminal's protocol
 api.a uuid is checked by shape

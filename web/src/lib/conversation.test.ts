@@ -4,7 +4,7 @@ import { consentWords } from "#/components/git-consent.tsx";
 import { safeUrl } from "#/components/rich-text.tsx";
 import { answerWords, requestOutcome } from "#/components/request-card.tsx";
 
-import { busy, type Conversation, EMPTY, fold, openRequest, prepend, type SessionEvent } from "./conversation.ts";
+import { busy, type Conversation, EMPTY, fold, modelWords, namesModel, openRequest, prepend, type SessionEvent } from "./conversation.ts";
 import { markdownBlocks } from "./markdown-blocks.ts";
 
 const all = (events: ReadonlyArray<SessionEvent>): Conversation => events.reduce(fold, EMPTY);
@@ -69,6 +69,37 @@ describe("a conversation folded from its record", () => {
     expect(waiting.waiting).toEqual({ words: "The prompt waits for a machine to connect.", turn: "t1" });
     expect(busy(waiting)).toBe(true);
     expect(fold(waiting, ev("turn.running", { turn_id: "t1" })).waiting).toBeNull();
+  });
+
+  it("keeps the step a turn's start is in, in the server's words, until the agent says anything", () => {
+    seq = 0;
+    const starting = all([
+      ev("turn.queued", { turn_id: "t1", ordinal: 1, prompt: "p" }),
+      ev("turn.running", { turn_id: "t1" }),
+      ev("turn.step", { turn_id: "t1", step: "workspace", words: "Preparing the workspace" }),
+      ev("turn.step", { turn_id: "t1", step: "code", words: "Getting the code: web, 2 of 3", name: "web", at: 2, of: 3 }),
+    ]);
+    expect(starting.turns.get("t1")?.step).toBe("Getting the code: web, 2 of 3");
+    // A step of a kind this console does not know is shown in its words all the same.
+    const newer = fold(starting, ev("turn.step", { turn_id: "t1", step: "warming", words: "Warming the caches" }));
+    expect(newer.turns.get("t1")?.step).toBe("Warming the caches");
+    // Once the agent said something, a late step shows nothing new.
+    const said = fold(fold(newer, ev("turn.text", { turn_id: "t1", text: "Hello" })), ev("turn.step", { turn_id: "t1", step: "agent", words: "Starting the agent" }));
+    expect(said.turns.get("t1")?.step).toBe("Warming the caches");
+    expect(said.turns.get("t1")?.parts.length).toBe(1);
+  });
+
+  it("keeps the start's last step through what the agent says it runs on, until its first words", () => {
+    seq = 0;
+    const c = all([
+      ev("turn.queued", { turn_id: "t1", ordinal: 1, prompt: "p" }),
+      ev("turn.running", { turn_id: "t1" }),
+      ev("turn.step", { turn_id: "t1", step: "agent", words: "Starting the agent" }),
+      ev("turn.step", { turn_id: "t1", step: "working", words: "The agent is working" }),
+      ev("turn.model", { turn_id: "t1", model: "", effort: "", ran_model: "gpt-5", ran_effort: "high" }),
+    ]);
+    expect(c.turns.get("t1")?.step).toBe("The agent is working");
+    expect(c.turns.get("t1")?.parts.length).toBe(0);
   });
 
   it("puts what happened to the session between turns, in order, with a warning where it needs one", () => {
@@ -311,5 +342,31 @@ describe("a merge request on GitLab", () => {
     seq = 0;
     const c = [ev("pull_request.changed", { pull_request: "p", forge: "gitlab", state: "open", head: "mend/x", base: "main", number: 12, url: "https://gitlab.com/o/r/-/merge_requests/12" })].reduce(fold, EMPTY);
     expect(c.entries.map((e) => (e.kind === "note" ? e.note.words : ""))).toEqual(["Merge request !12 is open: mend/x into main."]);
+  });
+});
+
+describe("what a turn ran on", () => {
+  const t = (model: string, effort: string, ranModel: string, ranEffort: string) => ({ model, effort, ranModel, ranEffort });
+  it("says it on the first turn, and then only when it changes", () => {
+    expect(modelWords(t("", "", "", ""))).toBe("");
+    expect(modelWords(t("sonnet", "high", "", ""))).toBe("");
+    const first = t("", "", "gpt-5.4", "medium");
+    expect(modelWords(first)).toBe("Ran on gpt-5.4, medium effort.");
+    // The same again: nothing under every turn.
+    expect(modelWords(t("", "", "gpt-5.4", "medium"), first)).toBe("");
+    expect(modelWords(t("", "high", "gpt-5.4", "high"), first)).toBe("Ran on gpt-5.4, high effort.");
+    // Claude doesn't say its effort where nothing was set: the chosen one stands in.
+    expect(modelWords(t("claude-opus-5-6", "low", "claude-opus-5-6", ""))).toBe("Ran on claude-opus-5-6, low effort.");
+  });
+  it("says what was asked for only when that isn't what ran: never for an alias the agent resolved", () => {
+    expect(modelWords(t("sonnet", "", "claude-sonnet-5-6", ""))).toBe("Ran on claude-sonnet-5-6.");
+    expect(modelWords(t("sonnet[1m]", "", "claude-sonnet-5-6[1m]", ""))).toBe("Ran on claude-sonnet-5-6[1m].");
+    expect(modelWords(t("default", "", "claude-opus-5-6", ""))).toBe("Ran on claude-opus-5-6.");
+    expect(modelWords(t("gpt-5.4", "high", "gpt-5.4-safe", "high"))).toBe("Ran on gpt-5.4-safe, high effort. Asked for gpt-5.4.");
+    expect(modelWords(t("gpt-5.4", "high", "gpt-5.4", "medium"))).toBe("Ran on gpt-5.4, medium effort. Asked for high effort.");
+    // A reroute says so even when the turn before ran the same.
+    const before = t("gpt-5.4", "", "gpt-5.4-safe", "");
+    expect(modelWords(t("gpt-5.4", "", "gpt-5.4-safe", ""), before)).toBe("Ran on gpt-5.4-safe. Asked for gpt-5.4.");
+    expect(namesModel("opus", "claude-opus-5-6") && !namesModel("gpt-5.4", "gpt-5.4-safe") && !namesModel("haiku", "claude-opus-5-6")).toBe(true);
   });
 });

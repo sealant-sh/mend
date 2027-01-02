@@ -1,0 +1,17 @@
+namespace store
+
+/// A turn's model and effort (docs/blood-agents.md, "Model and effort"):
+/// - a session's, chosen at its start or by its latest prompt, "" each for the agent's default;
+/// - each turn's, as its prompt chose them when it was queued, and what it ran on as the agent
+///   said it (`ran_model`, `ran_effort`; "" until it says, and `ran_effort` "" where it never does).
+/// Names are checked before they are kept (`api.model_problem`); the bound here is the last guard.
+pub const M0034_TURN_MODELS: str = r#"
+ALTER TABLE sessions
+  ADD COLUMN model text NOT NULL DEFAULT '' CHECK (length(model) <= 100),
+  ADD COLUMN effort text NOT NULL DEFAULT '' CHECK (length(effort) <= 100);
+ALTER TABLE turns
+  ADD COLUMN model text NOT NULL DEFAULT '' CHECK (length(model) <= 100),
+  ADD COLUMN effort text NOT NULL DEFAULT '' CHECK (length(effort) <= 100),
+  ADD COLUMN ran_model text NOT NULL DEFAULT '' CHECK (length(ran_model) <= 100),
+  ADD COLUMN ran_effort text NOT NULL DEFAULT '' CHECK (length(ran_effort) <= 100);
+"#

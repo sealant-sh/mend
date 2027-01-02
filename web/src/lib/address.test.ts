@@ -34,7 +34,9 @@ describe("what a look before adding means", () => {
   it("asks first when nothing is there or nothing answered, and notes a login needed or a look that couldn't tell, once", () => {
     expect(asksFirst({ reach: "not_found" })).toBe(true);
     expect(asksFirst({ reach: "unreachable" })).toBe(true);
-    for (const reach of ["readable", "private", "unclear", "local", "unchecked"]) expect(asksFirst({ reach })).toBe(false);
+    for (const reach of ["readable", "private", "login_refused", "unclear", "local", "unchecked"]) expect(asksFirst({ reach })).toBe(false);
+    rememberAdded("p3", { reach: "login_refused", host: "github.com" });
+    expect(takeAdded("p3")?.reach).toBe("login_refused");
     rememberAdded("p1", { reach: "private", host: "forge.test" });
     rememberAdded("p2", { reach: "readable" });
     expect(takeAdded("p1")?.host).toBe("forge.test");

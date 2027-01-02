@@ -1,0 +1,46 @@
+namespace store
+
+// A start's steps on Postgres (`note_step`). Tagged `db`: they need MEND_TEST_DATABASE_URL.
+
+/// The words of each step said of session `sid`, in order, one to a line.
+priv fn steps_of(sid: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce(string_agg(data->>'words', E'\\n' ORDER BY seq), '') FROM session_events WHERE session_id = $sid::uuid AND kind = 'turn.step'".scalar<str>()?
+}
+
+@tag("db")
+test "a start's step is said while its turn is open on the node that runs it, in a person's words, and nothing otherwise" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("start steps") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                let t = sending_turn(ada, sid, "one")?
+                let _ = sql"UPDATE sessions SET node_id = 'n1' WHERE id = $sid::uuid".exec()?
+                assert note_step(sid, "n1", t, "workspace", "", 0, 0)?
+                assert note_step(sid, "n1", t, "code", "web", 2, 3)?
+                assert note_step(sid, "n1", t, "agent", "", 0, 0)?
+                assert steps_of(sid)? == "Preparing the workspace\nGetting the code: web, 2 of 3\nStarting the agent"
+                let data = sql"SELECT data::text FROM session_events WHERE session_id = $sid::uuid AND kind = 'turn.step' ORDER BY seq LIMIT 1 OFFSET 1".scalar<str>()?
+                assert api.read_event("turn.step", data) == .Known(.Step(api.TurnStep { turn_id: t.clone(), step: "code", words: "Getting the code: web, 2 of 3", name: "web", at: 2, of: 3 }))
+                // Another node's word of it, or of another session's turn, says nothing.
+                assert !note_step(sid, "n2", t, "agent", "", 0, 0)?
+                let project = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let other = p_create_session(ada, project, "")? ?? fail sql.Error.NotFound
+                let _ = sql"UPDATE sessions SET node_id = 'n1' WHERE id = ${other.id}::uuid".exec()?
+                assert !note_step(other.id, "n1", t, "agent", "", 0, 0)?
+                // Nor does a step of a turn that settled.
+                let ended: Vec<nodeproto.Entry> = [nodeproto.Entry { pos: 1, turn: t.clone(), body: .Taken }, nodeproto.Entry { pos: 2, turn: t.clone(), body: .Ended { outcome: .Failed, reason: "no" } }]
+                let _ = apply_entries(sid, "n1", ended)? ?? fail sql.Error.NotFound
+                assert !note_step(sid, "n1", t, "agent", "", 0, 0)?
+                assert steps_of(sid)?.split("\n").len() == 3
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

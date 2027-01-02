@@ -57,6 +57,7 @@ pub fn words() -> Vec<str> {
         // Why the feeder ended a stream at its check of access.
         "credential_gone",
         "access_gone",
+        "server.first_link",
         // Terminals (terminal.blood, relay.blood): the target, and why one ended (`api.Ended`'s
         // words, and the relay's own).
         "server.terminal",
@@ -111,6 +112,7 @@ pub fn words() -> Vec<str> {
         // What a look at an address before a project is added found (`api.AddressCheck.reach`).
         "readable",
         "private",
+        "login_refused",
         "not_found",
         "unreachable",
         "unclear",

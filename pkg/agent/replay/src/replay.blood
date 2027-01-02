@@ -146,21 +146,29 @@ while IFS= read -r l; do
       dec=$$(printf '%s' "$$l" | sed -n 's/.*"decision":"\\([^"]*\\)".*/\\1/p')
       [ -n "$$aid" ] && printf '%s' "$$dec" > "/tmp/fake-codex.decision-$$aid" ;;
     *'"method":"initialize"'*) echo '{"id":'"$$id"',"result":{}}' ;;
+    # Its own list, as Codex 0.180.0 answers model/list: a default and one other.
+    *'"method":"model/list"'*)
+      echo '{"id":'"$$id"',"result":{"data":[{"id":"fake-codex","model":"fake-codex","displayName":"Fake Codex","description":"","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":""},{"reasoningEffort":"medium","description":""},{"reasoningEffort":"high","description":""}]},{"id":"fake-codex-mini","model":"fake-codex-mini","displayName":"Fake Codex mini","description":"","hidden":false,"isDefault":false,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low","description":""}]}],"nextCursor":null}}' ;;
     *'"method":"thread/start"'*)
       thread="thread-$$$$-$$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
       : > "$$hist/fake-$$thread.txt"
-      echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}' ;;
+      # As Codex 0.180.0: thread/start answers the model the thread runs on.
+      echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"},"model":"fake-codex","reasoningEffort":null}}' ;;
     *'"method":"thread/resume"'*)
       want=$$(printf '%s' "$$l" | sed -n 's/.*"threadId":"\\([^"]*\\)".*/\\1/p')
       # As Codex: a thread whose conversation is not in the home does not resume.
       if [ -f "$$hist/fake-$$want.txt" ]; then
-        thread="$$want"; echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"}}}'
+        thread="$$want"; echo '{"id":'"$$id"',"result":{"thread":{"id":"'"$$thread"'"},"model":"fake-codex","reasoningEffort":null}}'
       else
         echo '{"id":'"$$id"',"error":{"code":-32600,"message":"no rollout found for thread id '"$$want"'"}}'
       fi ;;
     *'"method":"turn/start"'*)
       n=$$((n+1)); u="u$$$$-$$n"
       text=$$(printf '%s' "$$l" | sed -n 's/.*"text":"\\([^"]*\\)".*/\\1/p')
+      # What the turn runs on, as Codex says it: the thread's settings, as its start named them.
+      m=$$(printf '%s' "$$l" | sed -n 's/.*"model":"\\([^"]*\\)".*/\\1/p')
+      e=$$(printf '%s' "$$l" | sed -n 's/.*"effort":"\\([^"]*\\)".*/\\1/p')
+      echo '{"method":"thread/settings/updated","params":{"threadId":"'"$$thread"'","threadSettings":{"model":"'"$${m:-fake-codex}"'","effort":"'"$${e:-medium}"'"}}}'
       [ "$$mode" = silent ] && continue
       if [ "$$text" = recall ]; then
         earlier=$$(tr '\\n' ' ' < "$$hist/fake-$$thread.txt" | sed 's/ $$//')
@@ -280,9 +288,26 @@ stream() {
   echo "$$x" >> /workspace/repo/changes.txt
   out '{"type":"result","subtype":"success","is_error":false,"result":"done","stop_reason":"end_turn","terminal_reason":"completed","session_id":"'"$$sid"'","user_message_uuid":"'"$$u"'","usage":{"input_tokens":25,"output_tokens":'"$$words"',"cache_read_input_tokens":3,"cache_creation_input_tokens":0}}'
 }
+# What it runs on, as 2.1.358's set_model, apply_flag_settings and get_settings say it: an alias as
+# it was given ("default" its own), and only an effort it knows.
+model=claude-fake
+effort=medium
 while IFS= read -r l; do
   printf '%s\\n' "$$l" >> $$log
   case "$$l" in
+    *'"subtype":"set_model"'*)
+      rid=$$(printf '%s' "$$l" | sed -n 's/.*"request_id":"\\([^"]*\\)".*/\\1/p')
+      model=$$(printf '%s' "$$l" | sed -n 's/.*"model":"\\([^"]*\\)".*/\\1/p')
+      [ "$$model" = default ] && model=claude-fake
+      out '{"type":"control_response","response":{"subtype":"success","request_id":"'"$$rid"'","response":{"model":"'"$$model"'"}}}' ;;
+    *'"subtype":"apply_flag_settings"'*)
+      rid=$$(printf '%s' "$$l" | sed -n 's/.*"request_id":"\\([^"]*\\)".*/\\1/p')
+      e=$$(printf '%s' "$$l" | sed -n 's/.*"effortLevel":"\\([^"]*\\)".*/\\1/p')
+      case "$$e" in low|medium|high|xhigh|max) effort="$$e" ;; '') effort=medium ;; esac
+      out '{"type":"control_response","response":{"subtype":"success","request_id":"'"$$rid"'","response":{}}}' ;;
+    *'"subtype":"get_settings"'*)
+      rid=$$(printf '%s' "$$l" | sed -n 's/.*"request_id":"\\([^"]*\\)".*/\\1/p')
+      out '{"type":"control_response","response":{"subtype":"success","request_id":"'"$$rid"'","response":{"applied":{"model":"'"$$model"'","effort":"'"$$effort"'"}}}}' ;;
     *'"subtype":"initialize"'*)
       rid=$$(printf '%s' "$$l" | sed -n 's/.*"request_id":"\\([^"]*\\)".*/\\1/p')
       if [ "$$resume" = 1 ] && [ ! -f "$$hist" ]; then

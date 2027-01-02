@@ -58,5 +58,19 @@ test "project add says what the look at an address found, with the command that 
     assert private.starts_with("forge.test:8443 needs a login to read it.")
     assert private.contains("mend connect github --host forge.test:8443")
     assert address_words(api.AddressCheck { reach: "private", host: "gitlab.com", words: "gitlab.com needs a login to read it" }).contains("mend connect gitlab")
+    let refused = address_words(api.AddressCheck { reach: "login_refused", host: "github.com", words: "github.com didn't accept your Git login: it may have expired. Connect it again" })
+    assert refused.starts_with("github.com didn't accept your Git login: it may have expired. Connect it again.") && refused.contains("mend connect github")
     assert address_words(api.AddressCheck { reach: "unreachable", host: "nowhere.test", words: "Mend couldn't reach nowhere.test: its name has no address" }) == "Mend couldn't reach nowhere.test: its name has no address."
+}
+
+test "a refused sign-in says what the account lacks: no login, or a login with no password yet, and how to set it here or elsewhere" {
+    // A login with no password, on a server nobody has one on: the link, or mend server password.
+    let here = not_yet_words(true, true, true)
+    assert here == " No password is set yet: run mend server status in a terminal for your sign-in link, or set one with mend server password."
+    assert not_yet_words(true, true, false).contains("mend-server set-password")
+    // A login and a password somewhere: nothing to add to "wrong login or password".
+    assert not_yet_words(true, false, true) == ""
+    // No login at all, as before.
+    assert not_yet_words(false, true, true).contains("mend server password --login NAME")
+    assert not_yet_words(false, false, false).contains("mend-server set-password")
 }

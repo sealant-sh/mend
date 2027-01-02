@@ -1,5 +1,13 @@
 namespace api
 
-// Written by `gates.py api --update` from `mend-server api-doc`; do not edit. The SHA-256 of
-// docs/api/openapi.json, the document a console's build was made from names it.
-pub const API_REVISION: str = "7ac5484850be0d1bf19b36a70d80ce5aaddd0016a8f525306f2ab7d384b701d3"
+/// The revision of the API: the SHA-256, as lowercase hex, of the document `openapi()` writes,
+/// which is docs/api/openapi.json byte for byte (`gates.py api`). A console's build names the one
+/// it was made from (web/scripts/revision.mjs hashes the same file). Worked out, never written down,
+/// so two changes to the API conflict only where they change it. It hashes the whole document:
+/// the server works it out once, as it starts.
+pub fn api_revision() -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(openapi()).view_of())
+    let out: Vec<u8> = Vec.with_capacity(32)
+    for b in digest { out.push(b) }
+    std.enc.hex_str(out.view_of())
+}

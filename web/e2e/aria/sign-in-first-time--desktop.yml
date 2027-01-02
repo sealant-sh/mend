@@ -1,0 +1,20 @@
+- paragraph: Mend
+- paragraph: HOST
+- main:
+  - heading "Sign in" [level=1]
+  - form "Sign in":
+    - group:
+      - text: Login
+      - textbox "Login"
+    - group:
+      - text: Password
+      - group:
+        - textbox "Password"
+        - group:
+          - button "Show password"
+      - paragraph: Forgot your password? Ask an owner of your organization for a reset link.
+    - paragraph:
+      - text: First time here? Run
+      - code: mend server status
+      - text: "on the machine Mend runs on: it prints your sign-in link."
+    - button "Sign in"

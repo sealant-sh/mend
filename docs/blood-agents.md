@@ -168,6 +168,72 @@ standard output and a line for each item on standard error (`· ran: …`, `· c
 tokens at the end, and an event kind it does not know as such; `--json` carries each event's data
 whole.
 
+## Model and effort
+
+A session's model and effort are chosen at its start (`SessionDraft.model`, `.effort`) and changed
+by a prompt for its turn and the ones after (`PromptDraft.model`, `.effort`; left out, the
+session's stay). "" each is the agent's default; `mend codex|claude|send --model M --effort E`,
+with `default` for "". A queued turn keeps what its prompt chose. Names are checked as text
+(`api.model_problem`: at most 100 bytes of letters, digits and `._:/@+-[]`, as Claude Code's own `sonnet[1m]`) and never put on a
+command line; whether the agent has one is the agent's to say.
+
+What the pinned agents say of it, read with no real login (Codex's schema generated with an empty
+`CODEX_HOME`; Claude run with a scratch home, an `apiKeyHelper` that prints a made-up key, and
+`ANTHROPIC_BASE_URL` at a port nothing listens on):
+
+- **Codex 0.180.0.** `model/list` gives each model's `model`, `displayName`, `isDefault`,
+  `hidden`, `defaultReasoningEffort`, `supportedReasoningEfforts` and `inputModalities`. `turn/start`
+  takes `model` and `effort`, kept "for this turn and subsequent turns", so leaving one out never
+  brings back the default. What runs is what `thread/settings/updated` says (`model`, `effort`), and
+  `model/rerouted` (`turnId`, `toModel`) when the provider moves a turn. A Turn carries no model.
+- **Claude Code 2.1.358.** `initialize`'s answer carries `models` (`value`: default, opus, fable,
+  sonnet, haiku; `resolvedModel`; `displayName`; `supportedEffortLevels`). `set_model` takes an
+  alias and answers the name it resolved; a model it doesn't know it asks the API about (offline:
+  "Network error · model not changed"). `apply_flag_settings` `{effortLevel}` answers success even
+  for an effort it doesn't know, and keeps the one it had; `null` puts back its default.
+  `get_settings` says what it applies (`applied.model`, `applied.effort`). Each main-agent
+  message carries `message.model` with `parent_tool_use_id` null; a subagent's carry the call that
+  made it, and Claude Code's own the model `<synthetic>`.
+
+What Mend does with it:
+
+- **Nothing chosen sends nothing.** With "" for both and nothing sent on this process, Claude is
+  sent the prompt alone and Codex a `turn/start` with neither, so a repository's own
+  `.claude/settings.json` or Codex config stands: `set_model "default"` was measured to override a
+  repository's `haiku` with `opus`.
+- **Each process is told again.** A new process (restart, another machine, a resumed conversation)
+  knows nothing of the last one's. Claude's first change on a process first reads what it applies
+  on its own (`get_settings`); "" later goes back to that model by name, and to `effortLevel: null`.
+  Codex names both in every `turn/start` once anything was chosen: "" is, on a thread this process
+  started, what `thread/start` answered; on a resumed thread, the model its `model/list` marks
+  default with that model's default effort, but only when the session chose something before
+  (`Run.named`, from its turns): a session that never chose sends nothing there either, and
+  doesn't wait for the list. A resumed thread that is named is ready only once the list answered
+  or failed, as resume may bring back the thread's last model (a rollout needs a real turn, so what
+  it does can't be seen offline); when the list fails, Codex's own default stands.
+- **A choice an agent doesn't take never runs on another model.** Claude's refusal, or an applied
+  model or effort other than the one chosen (the prompt goes only once `get_settings` agrees), or
+  Codex's refusal in `turn/start`, or Codex's default asked for when it is unknown, fails the turn in
+  the agent's own words, and its prompt is not sent. The choice stays the session's, so the words
+  end with the way out: `mend send <session> --model default --effort default`, as do a turn's
+  later failure over its model (the reason names it, or says "model"). A choice half taken (Claude
+  took the model, then not the effort; a stop between the steps) leaves the process naming both
+  and checking on every turn until a check agrees; Claude's own model is read once per process,
+  before anything is set. Codex, once anything was named on a process, goes on naming, also after
+  a refusal, as a refused start may have left the thread changed. An effort the new
+  model lacks is the agent's to refuse, the same way. A provider's reroute is not a refusal: the
+  turn goes on, and what ran is shown.
+- **What ran** comes back as `Body.Ran` and `turn.model` (`model`, `effort`, `ran_model`,
+  `ran_effort`), each time it changes: Codex's thread settings and reroutes; Claude's applied
+  settings when it takes a turn it set, then the main agent's own messages. `mend --json` passes
+  `turn.model` on. The console says what ran under the first turn that says it, and again only when
+  it changes; and what was asked for only when that isn't what ran (a reroute, another effort),
+  never for an alias the agent resolved (`sonnet` for `claude-sonnet-5-6`).
+
+Only a real login can show: whether either list changes with a subscription login rather than an
+API key; Codex's hidden models; and where each provider refuses a model it doesn't allow. The code
+is safe either way: an agent's own refusal fails the turn in its words.
+
 ## Logins
 
 `mend connect codex` signs Codex in with a login of Mend's own (`codex login --device-auth` in a

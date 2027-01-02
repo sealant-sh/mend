@@ -118,8 +118,11 @@ pub fn plan(f: RepoFacts) -> GitPlan {
 pub enum Look {
     /// git's advertisement.
     Git
-    /// 401, 403 or 404: not readable with what the look carried.
+    /// 403 or 404: not readable with what the look carried.
     Refused
+    /// 401: the host did not take the login the look carried (expired or revoked: GitHub answers a
+    /// bad token with 401 even for a public repository), or, with none, wants one.
+    Unauthorized
     /// No answer at all: `why` says which (no address for the name, no connection, a certificate
     /// that does not verify, an address the server may not reach).
     NoAnswer { why: str }
@@ -136,6 +139,7 @@ pub fn check_reach(l: Look, with_login: bool) -> str {
     match l {
         .Git => "readable",
         .Refused => if with_login { "not_found" } else { "private" },
+        .Unauthorized => if with_login { "login_refused" } else { "private" },
         .NoAnswer { .. } => "unreachable",
         .Slow | .Other { .. } => "unclear",
     }
@@ -146,6 +150,11 @@ pub fn check_words(l: Look, with_login: bool, u: RepoUrl, secs: u64) -> str {
     let host = u.authority()
     match l {
         .Git => "",
+        .Unauthorized => if with_login {
+            "$host didn't accept your Git login: it may have expired. Connect it again"
+        } else {
+            "$host needs a login to read it: it is private, or no repository is there, which it answers alike. Connect a Git login for $host, and Mend reads it with yours"
+        },
         .Refused => if with_login {
             "your Git login for $host reads no repository at ${u.path}: check the address, and that the login may read it"
         } else {

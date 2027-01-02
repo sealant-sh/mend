@@ -1,0 +1,185 @@
+namespace mend.server
+
+// A session of several repositories saved on one machine and brought back on another
+// (docs/blood-repositories.md, "3. As built"): one save holds the whole top directory, so each
+// repository, the note and the links come back as they were saved; one git can't read, or one
+// the person removed, is said once by name and never brought in again; the session's own
+// repositories come back, never one its project gained since; and no later start of the
+// workspace brings its code in again, whatever its first repository is. Its checkpoints are
+// refused in words, and a landing of it ends refused at once, never waiting. Tagged `db` and
+// `resume`: it kills node A, so it runs in CI's job of that name.
+
+/// Each name of the top directory but what is inside a `.git`, its kind and where a link goes;
+/// every file's hash; then each repository's commit, or `none`.
+priv const SEVERAL_LISTING: str = r#"cd /workspace/repo && { LC_ALL=C find . -mindepth 1 -path '*/.git' -prune -o -printf '%p %y %l\n'; } | LC_ALL=C sort && LC_ALL=C find . -path '*/.git' -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum && for d in */; do printf -- '--- %s ' "$d"; GIT_OPTIONAL_LOCKS=0 git -c safe.directory='*' -C "$d" rev-parse -q --verify 'HEAD^{commit}' || echo none; done"#
+
+/// Node B of a test of several repositories, its stand-in agents run from repository `first` (as
+/// `bg_node_several` runs node A's), saying to `log`.
+priv fn bg_node_b_several(r: Rig, b: NodeB, port: u16, first: str, log: str) -> Bg needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let env: Vec<str> = []
+    for e in env_b(r, b) {
+        if e.starts_with("MEND_NODE_CODEX=") { env.push("MEND_NODE_CODEX=bash /workspace/repo/$first/fake-codex.sh") }
+        else if e.starts_with("MEND_NODE_CLAUDE=") { env.push("MEND_NODE_CLAUDE=bash /workspace/repo/$first/fake-claude.sh") }
+        else { env.push(e.clone()) }
+    }
+    start_bg([r.kit.node.clone(), "serve", "--server", "http://127.0.0.1:$port", "--token-file", b.token.clone(), "--image", r.kit.image.clone()], env, log)?
+}
+
+/// A session of `api`, `web` and `docs` saved on node A, node A's machine dead, and the session
+/// brought back on node B. With `first` "unborn", api is on a branch with no commit when it is
+/// saved and docs was removed; with "deleted", api was removed. Its stand-in agents run from web.
+priv fn several_moved(name: str, first: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let .Some(kit) = needs_node(name) else { return node_unset() }
+    let .Some(r) = rig_said(kit, mut failures) else { return report(failures) }
+    let urls: Vec<str> = []
+    let made: Result<(), std.sys.IoError> = try {
+        for n in ["api", "web", "docs"] {
+            let d = rig_path(r, n)
+            std.sys.Fs.make_dir_all(d)?
+            make_repo(d, "normal", 4)?
+            urls.push(d)
+        }
+        // web has a command of its own, linked up at the top.
+        let _ = sh_run("set -e; cd '${rig_path(r, "web")}'; mkdir -p .claude/commands; printf 'say hi\\n' > .claude/commands/hi.md; git add -A; git commit -qm command")?
+    }
+    if made is .Err(e) {
+        failures.push("the repositories: ${std.text.show(e)}")
+        end_rig(r)
+        return report(failures)
+    }
+    let port = match try free_port(r) {
+        .Ok(p) => p,
+        .Err(e) => {
+            failures.push("a free port: ${std.text.show(e)}")
+            end_rig(r)
+            return report(failures)
+        },
+    }
+    let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "$SEVERAL_ENV=1"], node_env: [], sid: "", starts: 0 }
+    let srv = match try bg_server_env(s) {
+        .Ok(b) => b,
+        .Err(e) => {
+            failures.push("the server: ${std.text.show(e)}")
+            end_rig(r)
+            return report(failures)
+        },
+    }
+    let node = match try bg_node_several(r, port, s.node_log, "web", []) {
+        .Ok(b) => b,
+        .Err(e) => {
+            kill_bg(srv)
+            failures.push("node A: ${std.text.show(e)}")
+            end_rig(r)
+            return report(failures)
+        },
+    }
+    let made_b: Option<NodeB> = try node_b(r)
+    let .Some(b) = made_b else {
+        end_saving(s, srv, node, ["node B could not be made"])
+        return false
+    }
+    let log_b = rig_path(r, "node-b.log")
+    let nb: Option<Bg> = .None
+    let ran = try {
+        // The person's own login for the agent: no session runs without one.
+        connect_test_login(port, r.key, "codex")?
+        let p = several_project(port, r.key, "trio", urls, mut failures)?
+        s.sid = session_in(port, r.key, p, mut failures)?
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed on node A")
+        check(mut failures, wait_chains(port, r.key, s.sid, 3, 180_000), "every chain registered once")
+        let since = chain_places(r, s.sid)
+        // The work: in web, in the note, at the top; a repository removed; api, with "unborn", on
+        // a branch with no commit.
+        let work = if first == "unborn" {
+            "set -e; cd /workspace/repo; printf 'web work\\n' > web/work.txt; printf '\\nmy note\\n' >> AGENTS.md; printf 'top\\n' > mine.txt; rm -rf docs; cd api; git switch -q --orphan fresh; printf 'new\\n' > new.txt"
+        } else {
+            "set -e; cd /workspace/repo; printf 'web work\\n' > web/work.txt; printf '\\nmy note\\n' >> AGENTS.md; printf 'top\\n' > mine.txt; rm -rf api"
+        }
+        let did = in_workspace(r, s.sid, "agent", work)?
+        check(mut failures, did.status == (std.sys.Exit.Code { code: 0 }), "the work is made: ${did.stderr}")
+        check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
+        check(mut failures, wait_shipped(r, s.sid, since, 300_000), "node A saved the work and shipped everything its workspace holds")
+        let before = in_workspace(r, s.sid, "root", SEVERAL_LISTING)?
+        check(mut failures, before.status == (std.sys.Exit.Code { code: 0 }) && before.stdout.contains("./web/work.txt") && before.stdout.contains("./.claude/commands"), "listed node A's workspace: ${before.stdout} ${before.stderr}")
+        // The project gains a repository, as no route does yet: this session is not of it.
+        let extra = db_text(r, "WITH x AS (INSERT INTO repositories (project_id, url, position) VALUES ('$p'::uuid, '${rig_path(r, "extra")}', 4) RETURNING name) SELECT name FROM x")
+        check(mut failures, extra == "extra", "the project gained a repository: $extra")
+        // Node A's machine dies; node B comes up.
+        kill_machine_a(r, node, s.sid)
+        nb = .Some(bg_node_b_several(r, b, port, "web", log_b)?)
+        check(mut failures, wait_machine_away(port, r.key, "test", 120_000), "the server says node A is not connected")
+        check(mut failures, turn(s, "third", mut failures)? == "completed", "the turn after the move completed on node B")
+        let after = in_workspace_b(r, b, s.sid, "root", SEVERAL_LISTING)?
+        let gone = missing_lines(before.stdout, after.stdout)
+        check(mut failures, gone.is_empty(), "node B has what node A had: each repository, the note with the person's line, the links; missing:\n${std.text.join(gone, "\n")}\nnode B has:\n${after.stdout}")
+        check(mut failures, !after.stdout.contains("./extra"), "the repository the project gained is not in the moved session's workspace")
+        let said_b = std.sys.Fs.read_text(log_b) ?? ""
+        let removed = if first == "unborn" { "docs" } else { "api" }
+        let words = "$removed was not in the workspace when it was last saved, so it is not there now"
+        check(mut failures, count_of(said_b, words) == 1, "node B said once that $removed is not there: ${count_of(said_b, words)}")
+        let record = call(port, "GET", "/sessions/${s.sid}/record", r.key, "")?
+        check(mut failures, record.status == 200 && record.body.contains(words), "the session's record says it: ${record.status}")
+        check(mut failures, !said_b.contains("the repository's code came in") && !said_b.contains("bringing"), "node B brought no code in: it came back from the saves")
+        if first == "unborn" {
+            check(mut failures, after.stdout.contains("--- api/ none"), "api is back on its branch with no commit")
+            check(mut failures, !said_b.contains("git can't read its HEAD"), "a branch with no commit is nothing to say")
+        }
+        // A further start of the same workspace, node B started again: it clears nothing.
+        let _ = in_workspace_b(r, b, s.sid, "agent", "printf 'after\\n' > /workspace/repo/web/after.txt")?
+        if nb is .Some(x) { kill_bg(x) }
+        let log_b2 = rig_path(r, "node-b2.log")
+        nb = .Some(bg_node_b_several(r, b, port, "web", log_b2)?)
+        check(mut failures, turn(s, "fourth", mut failures)? == "completed", "a turn after node B started again completed")
+        let again = in_workspace_b(r, b, s.sid, "root", "cat /workspace/repo/web/after.txt /workspace/repo/web/work.txt /workspace/repo/mine.txt && grep -c 'my note' /workspace/repo/AGENTS.md")?
+        check(mut failures, again.stdout == "after\nweb work\ntop\n1\n", "a further start cleared nothing: ${again.stdout} ${again.stderr}")
+        let said_b2 = std.sys.Fs.read_text(log_b2) ?? ""
+        check(mut failures, !said_b2.contains("the repository's code came in") && count_of(said_b2, words) == 0, "and brought nothing in, or said the restore's words again")
+        if first == "unborn" {
+            // No checkpoint of it is made: each is refused in words, none waits.
+            let other = db_text(r, "SELECT count(*)::text FROM checkpoints c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = '${s.sid}'::uuid AND (c.state <> 'refused' OR c.why <> ${std.json.encode(store.SEVERAL_CHECKPOINT).replace("\"", "'")})")
+            let refused = db_text(r, "SELECT count(*)::text FROM checkpoints c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = '${s.sid}'::uuid")
+            check(mut failures, other == "0" && refused != "0" && refused != "", "every checkpoint of the session is refused in words: $refused, $other otherwise")
+            // A landing ends refused within seconds, in words.
+            let t0 = now_ns()
+            let landed = land_now(s, "trio")?
+            if landing_of(landed) is .Some(l) {
+                let done = wait_landing(s, l.id, 120_000)
+                let ms = (now_ns() - t0) / 1_000_000
+                check(mut failures, done is .Some(d) && d.state == "refused" && d.why == store.SEVERAL_LANDING, "the landing ended refused in words: ${std.text.show(done)}")
+                check(mut failures, ms < 60_000, "within seconds: $ms ms")
+                std.sys.Stdio.eprintln("several: a landing of a session of several ended refused in $ms ms")
+            } else {
+                failures.push("the landing was not taken: ${landed.status} ${landed.body}")
+            }
+            // An export is refused, saying when the code was last saved and that the workspace is
+            // left as it is.
+            let ex = call(port, "POST", "/sessions/${s.sid}/export", r.key, "{\"workspace\":\"any\"}")?
+            check(mut failures, ex.status == 409 && ex.body.contains("\"several\"") && ex.body.contains("exporting them isn't offered yet") && ex.body.contains("last saved at") && ex.body.contains("left as it is"), "an export is refused in true words: ${ex.status} ${ex.body}")
+        }
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    if nb is .Some(x) { kill_bg(x) }
+    if !failures.is_empty() { std.sys.Stdio.eprintln("node B said:\n${std.sys.Fs.read_text(log_b) ?? ""}\nand after it started again:\n${std.sys.Fs.read_text(rig_path(r, "node-b2.log")) ?? ""}") }
+    end_b(r, b)
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 1_800_000)
+test "a session of several saved on one machine comes back whole on another, its first repository on a branch with no commit and one the person removed said once and not brought in again, none its project gained since, no later start bringing its code in again, and a landing ending refused at once" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert several_moved("a session of several saved on one machine comes back whole on another, its first repository on a branch with no commit", "unborn")
+    }
+}
+
+@tag("db")
+@tag("resume")
+@timeout(ms: 1_800_000)
+test "a session of several whose first repository the person removed comes back on another machine with the rest, says so once, and no later start brings its code in again" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert several_moved("a session of several whose first repository the person removed comes back on another machine", "deleted")
+    }
+}

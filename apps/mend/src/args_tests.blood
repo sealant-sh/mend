@@ -35,6 +35,14 @@ test "every command reads its flags and operands" {
     assert parsed(["saves", "1a2b", "--json"])? == Cmd.Saves { session: "1a2b", json: true }
     assert (try parsed(["stop", "1a2b", "--no-wait"])).is_err()
     assert parsed(["sessions"])? == Cmd.Sessions { json: false }
+    // A model and an effort: names the agent decides on, `default` its own; never a blank or a
+    // control character.
+    assert parsed(["claude", "--model", "sonnet", "--effort", "high", "hi"])? == Cmd.Codex { project: "", prompt: .Some("hi"), json: false, agent: "claude", model: "sonnet", effort: "high" }
+    assert parsed(["codex", "--model", "default", "hi"])? == Cmd.Codex { project: "", prompt: .Some("hi"), json: false, model: "", effort: "" }
+    assert parsed(["send", "1a2b", "--effort", "default", "more"])? == Cmd.Send { session: "1a2b", prompt: .Some("more"), json: false, model: .None, effort: .Some("") }
+    assert parsed(["send", "1a2b", "more"])? == Cmd.Send { session: "1a2b", prompt: .Some("more"), json: false }
+    assert (try parsed(["codex", "--model", "gpt 5", "hi"])).is_err()
+    assert (try parsed(["send", "1a2b", "--model", "a\u{7}b", "x"])).is_err()
     assert parsed(["rename", "1a2b", "the", "login", "page"])? == Cmd.Rename { session: "1a2b", title: "the login page" }
     assert parsed(["rename", "1a2b", "the login page"])? == Cmd.Rename { session: "1a2b", title: "the login page" }
     assert (try parsed(["rename", "1a2b"])).is_err()

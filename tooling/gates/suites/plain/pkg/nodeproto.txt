@@ -10,6 +10,7 @@ nodeproto.a project's variables and secrets name each once, hold no NUL, keep to
 nodeproto.a reason too long for the server is kept to its head and its end, where a cause is, and said cut, on character boundaries
 nodeproto.a refusal names a known kind, a host the proxy read, and something to say
 nodeproto.a refused entry's place says what a person reads only where it was the agent's doing, keeps a turn's end and its outcome, and ends the turn only where the agent waits
+nodeproto.a start's step names a session, a turn and a step the server knows, with a place among no more than 64
 nodeproto.a terminal's messages carry its id, its size and a ticket that never shows, and refuse what they may not hold
 nodeproto.a terminal's stop and end say one of the words a terminal ends in
 nodeproto.a truncated, extended or other-version message is refused, never half read
@@ -20,3 +21,4 @@ nodeproto.each reason the node takes from docker, the guest, the agent or a logi
 nodeproto.every message survives encoding and passes its own checks
 nodeproto.ids, sizes and positions are checked
 nodeproto.logins never place a file out of the home, and answers name a known decision
+nodeproto.what a turn runs on is shown only as a plain name: Claude Code's brackets, never a blank or a control character

@@ -80,6 +80,16 @@ pub struct Want {
     pub served: bool = false
     /// `Serve.end_in_start`, for tests: '' for none.
     pub end_in_start: str = ""
+    /// The turn each step of the start is said for as it begins (`say_step`): '' for a start no one
+    /// waits on (a person's `mend-node run`, a workspace opened with no turn to run).
+    pub step_turn: str = ""
+}
+
+/// Says on `up` that the start of `w`'s workspace begins its step `step` (`api.step_words`), for
+/// showing only. A send to a link that closed is dropped, since nothing waits on it.
+pub fn say_step(up: std.sync.Channel<Up>, w: Want, step: str, name: str = "", at: u32 = 0, of: u32 = 0) {
+    if w.step_turn.is_empty() { return }
+    let _ = up.send(.Step { session: w.session.clone(), turn: w.step_turn.clone(), step: step.clone(), name: name.clone(), at, of })
 }
 
 /// What a workspace saves: its code and the agent's sessions in `user`'s home, as worktree
@@ -133,6 +143,18 @@ pub fn say_open_network(dir: str, id: str) needs { std.Log, std.sys.Fs } {
 /// crash at any point: the container is found by its name and labels, and code that did not
 /// finish going in is brought in again.
 pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { linux.Sys, std.sys.Net, std.sys.Threads, std.sys.Poll, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+    // No one hears its steps: `wanted.step_turn` is '', so nothing is sent on `none`.
+    let none: std.sync.Channel<Up> = std.sync.Channel.new(1)
+    let opened = try open_workspace_saying(ctx, wanted, none)
+    std.sync.Channel.close_drain(move none, { move _ => () })
+    match move opened {
+        .Ok(x) => x,
+        .Err(b) => fail b,
+    }
+}
+
+/// `open_workspace`, saying each step of the start on `up` as it begins (`say_step`).
+pub fn open_workspace_saying(ctx: Ctx, wanted: Want, up: std.sync.Channel<Up>) -> (WorkspaceRecord, guesthost.Conn<runtime.Channel>) needs { linux.Sys, std.sys.Net, std.sys.Threads, std.sys.Poll, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     let dir = workspace_dir(ctx.root, wanted.id)
     let on_disk = load_workspace(dir)?
     // A record with nothing behind it at the runtime and no base (a node that died during the
@@ -165,10 +187,17 @@ pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Con
     // Recorded before the launch, so a node that crashes during it still knows the workspace.
     save_workspace(dir, rec)?
     let parent = telemetry.passed_parent(w.trace)
-    start_image(w, ctx.runtime, parent)?
-    let ws = start_runtime(ctx, w, parent)?
-    if ws.open_network { say_open_network(dir, w.id) }
-    let c = start_guest(w, ctx.runtime, parent)?
+    say_step(up, w, "workspace")
+    let made = try {
+        start_image(w, ctx.runtime, parent)?
+        let ws = start_runtime(ctx, w, parent)?
+        if ws.open_network { say_open_network(dir, w.id) }
+        start_guest(w, ctx.runtime, parent)?
+    }
+    let c = match move made {
+        .Ok(c) => c,
+        .Err(b) => fail at_step(b, api.step_words("workspace", "", 0, 0)),
+    }
     if !rec.base.is_empty() {
         // Its code is in it already: nothing is cloned or restored.
         std.Log.span_at(.Info, "node.start", parent, "start.clone", [.Str(telemetry.RUNTIME, ctx.runtime), .Str(telemetry.SESSION_ID, w.session)]).end_with(.Ok, [.Str(telemetry.OUTCOME, "skipped")])
@@ -178,13 +207,15 @@ pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Con
         std.Log.span_at(.Info, "node.start", parent, "start.clone", [.Str(telemetry.RUNTIME, ctx.runtime), .Str(telemetry.SESSION_ID, w.session)]).end_with(.Ok, [.Str(telemetry.OUTCOME, "later")])
     }
     if brings_code(w, rec.base) {
+        // A project of several says each of its repositories as it begins it (`bring_all`).
+        if w.repos.len() <= 1 { say_step(up, w, "code") }
         let based = if !w.from.is_empty() {
             std.Log.log(.Info, "node.slot", "restoring ${w.id} from the saves of ${w.from}")
             try start_restore_local(mut c, w, ctx.runtime, parent)
         } else {
             std.Log.log(.Info, "node.slot", "bringing ${w.repo} into ${w.id}")
             end_in_start_for_test(w)
-            try start_clone(mut c, w, ctx.runtime, scratch_dir(ctx.root), parent)
+            try start_clone(mut c, w, ctx.runtime, scratch_dir(ctx.root), parent, up)
         }
         let brought = w.from.is_empty()
         match based {
@@ -194,7 +225,7 @@ pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Con
             },
             .Err(e) => {
                 hang_up(c)
-                fail e
+                fail at_step(e, api.step_words("code", "", 0, 0))
             },
         }
         let saved = try save_workspace(dir, rec)
@@ -203,7 +234,7 @@ pub fn open_workspace(ctx: Ctx, wanted: Want) -> (WorkspaceRecord, guesthost.Con
             fail e
         }
     }
-    if !w.repo_was.is_empty() && is_url(w.repo) { follow_origin(mut c, w) }
+    follow_origin(mut c, w)
     (rec, c)
 }
 
@@ -219,14 +250,29 @@ pub fn brings_code(w: Want, base: str) -> bool { base.is_empty() && !w.no_code &
 /// bounded (`timeout`, `FOLLOW_SECS`: `exec` waits for as long as a process runs) and runs no hook
 /// and no fsmonitor its config names.
 pub fn follow_origin(mut c: guesthost.Conn<runtime.Channel>, w: Want) needs { std.Log, std.sys.Clock, std.sys.Random } {
-    let got = try exec(mut c, w.user, follow_git(["remote", "get-url", "origin"]), "/", [])
+    if w.repos.len() > 1 {
+        // A session of several: each repository in its own directory, by its own earlier addresses.
+        for r in w.repos {
+            if !r.was.is_empty() && is_url(r.url) { follow_origin_at(mut c, w, "$REPO/${r.name}", r.name, r.url, r.was) }
+        }
+        return
+    }
+    if !w.repo_was.is_empty() && is_url(w.repo) { follow_origin_at(mut c, w, REPO, "", w.repo, w.repo_was) }
+}
+
+/// `follow_origin` for the repository at `dir` (`name`, '' for a session of one's), whose address
+/// is `repo` and earlier addresses `was`.
+priv fn follow_origin_at(mut c: guesthost.Conn<runtime.Channel>, w: Want, dir: str, name: str, repo: str, was: Vec<str>) needs { std.Log, std.sys.Clock, std.sys.Random } {
+    let got = try exec(mut c, w.user, follow_git_in(dir, ["remote", "get-url", "origin"]), "/", [])
     let .Ok(r) = got else { return }
     if !r.ok() { return }
     let origin = std.text.from_utf8_lossy(r.out.view_of()).trim()
-    if origin == w.repo || !follows(origin, w.repo_was) { return }
-    let set = try exec(mut c, w.user, follow_git(["remote", "set-url", "origin", w.repo.clone()]), "/", [])
+    if origin == repo || !follows(origin, was) { return }
+    let set = try exec(mut c, w.user, follow_git_in(dir, ["remote", "set-url", "origin", repo.clone()]), "/", [])
     let done = set is .Ok(s) && s.ok()
-    std.Log.log(.Info, "node.slot", if done { "workspace ${w.id}: its origin follows its repository's new address" } else { "workspace ${w.id}: its origin could not be set to its repository's new address" }, [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.OUTCOME, if done { "followed" } else { "kept" })])
+    let whose = if name.is_empty() { "its repository's" } else { "$name's" }
+    let its = if name.is_empty() { "its" } else { "$name's" }
+    std.Log.log(.Info, "node.slot", if done { "workspace ${w.id}: $its origin follows $whose new address" } else { "workspace ${w.id}: $its origin could not be set to $whose new address" }, [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.OUTCOME, if done { "followed" } else { "kept" })])
 }
 
 // Each step of a workspace's start is a span of its own under the turn's trace, as the steps ran:
@@ -279,7 +325,7 @@ priv fn start_guest(w: Want, rt: str, parent: Option<std.log.SpanContext>) -> gu
 }
 
 /// The session's repository cloned into the workspace, and the guest told what to save.
-priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, scratch_root: str, parent: Option<std.log.SpanContext>) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, scratch_root: str, parent: Option<std.log.SpanContext>, up: std.sync.Channel<Up>) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     let sp = std.Log.span_at(.Info, "node.start", parent, "start.clone", [.Str(telemetry.RUNTIME, rt), .Str(telemetry.SESSION_ID, w.session)])
     defer sp.end()
     errdefer sp.mark_error()
@@ -289,7 +335,7 @@ priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, sc
     }
     let keep = KeepAt { root: w.keep_root.clone(), project: w.project.clone(), guest: w.keep_guest.clone(), path: w.keep_path.clone(), workspace: w.id.clone(), tokens: w.keep_tokens.clone(), clone_trace: w.clone_trace.clone() }
     // A project of several: each repository into `REPO/<name>` (several.blood). Of one: `REPO`.
-    let b = if w.repos.len() > 1 { bring_all(mut c, w, scratch_root, keep)? } else { bring_code(mut c, w.user, w.repo, scratch_root, keep)? }
+    let b = if w.repos.len() > 1 { bring_all(mut c, w, scratch_root, keep, up)? } else { bring_code(mut c, w.user, w.repo, scratch_root, keep)? }
     c.keep(keep_of(w.user, if w.worktree.is_empty() { w.id.clone() } else { w.worktree.clone() }, w.epoch)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }
     b
 }
@@ -625,8 +671,11 @@ priv fn printable(p: [u8]) -> str {
 pub const FOLLOW_SECS: u64 = 10
 
 /// git in the workspace's repository with `args`, under `timeout`, running no hook or fsmonitor.
-pub fn follow_git(args: Vec<str>) -> Vec<str> {
-    let argv: Vec<str> = ["timeout", "-s", "KILL", "$FOLLOW_SECS", "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", REPO]
+pub fn follow_git(args: Vec<str>) -> Vec<str> { follow_git_in(REPO, args) }
+
+/// `follow_git` in the repository at `dir`.
+pub fn follow_git_in(dir: str, args: Vec<str>) -> Vec<str> {
+    let argv: Vec<str> = ["timeout", "-s", "KILL", "$FOLLOW_SECS", "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", dir.clone()]
     for a in args { argv.push(a.clone()) }
     argv
 }

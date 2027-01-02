@@ -111,11 +111,17 @@ test "cli rows N: each command that needs a turn, run as built" {
             for agent in ["codex", "claude"] {
                 let known = session_ids(call(s.port, "GET", "/summaries", s.r.key, "")?.body)
                 let bg = rig_path(s.r, "ask-$agent")
-                let (o1, c1) = answered(at, "$agent --ask --json tool", "$bg-1", "", "--accept", s.port, s.r.key, agent, known)?
+                let (o1, c1) = answered(at, "$agent --ask --model default --effort high --json tool", "$bg-1", "", "--accept", s.port, s.r.key, agent, known)?
                 let sid = new_session_of(call(s.port, "GET", "/summaries", s.r.key, "")?.body, agent, known)
                 check(mut failures, !sid.is_empty() && c1 == "0" && o1.contains("turn.request") && o1.contains("completed") && ran_tool(s.r, sid) == "1", "48: $agent: mend answer --accept: asked, ran, completed: $c1 ran ${ran_tool(s.r, sid)} ${said_tail(o1)}")
-                let (o2, c2) = answered(at, "send $sid --json tool", "$bg-2", sid, "--accept-session", s.port, s.r.key, agent, known)?
+                // 78: the effort chosen at the start ran, as the stand-in says it; then back to
+                // each default by `default`.
+                let first = call(s.port, "GET", "/sessions/$sid", s.r.key, "")?.body
+                check(mut failures, first.contains("\"effort\":\"high\"") && first.contains("\"ran_effort\":\"high\"") && ran_efforts(o1).contains("high"), "78: $agent --model default --effort high: chosen and what ran, in the server's answer and in mend's --json: $first / ${ran_efforts(o1)}")
+                let (o2, c2) = answered(at, "send $sid --model default --effort default --json tool", "$bg-2", sid, "--accept-session", s.port, s.r.key, agent, known)?
                 check(mut failures, c2 == "0" && o2.contains("turn.request") && ran_tool(s.r, sid) == "2", "48: $agent: mend answer --accept-session: asked, ran: $c2 ran ${ran_tool(s.r, sid)} ${said_tail(o2)}")
+                let back = call(s.port, "GET", "/sessions/$sid", s.r.key, "")?.body
+                check(mut failures, back.contains("\"session\":{") && back.contains("\"ran_effort\":\"medium\"") && ran_efforts(o2).contains("medium"), "78: mend send --model default --effort default: back to each default, and that ran: $back / ${ran_efforts(o2)}")
                 let (o3ok, o3, o3err) = at_run(at, "send $sid --json tool", "")?
                 check(mut failures, o3ok && !o3.contains("turn.request") && ran_tool(s.r, sid) == "3", "48: $agent: accepted for the session, it is not asked again, and runs: ran ${ran_tool(s.r, sid)} ${said_tail(o3)}$o3err")
                 let known2 = session_ids(call(s.port, "GET", "/summaries", s.r.key, "")?.body)
@@ -182,6 +188,19 @@ priv fn answered(at: str, args: str, bg: str, sid: str, answer: str, port: u16, 
     }
     let _ = wait_for_ms(180_000, { => !(std.sys.Fs.read_text("$bg.code") ?? "").is_empty() })
     ("${std.sys.Fs.read_text("$bg.out") ?? ""}${std.sys.Fs.read_text("$bg.err") ?? ""}${std.sys.Fs.read_text("$bg.answer") ?? ""}", (std.sys.Fs.read_text("$bg.code") ?? "").trim())
+}
+
+/// The `ran_effort` of each `turn.model` event in mend's `--json` lines, read as JSON.
+priv fn ran_efforts(out: str) -> Vec<str> {
+    let said: Vec<str> = []
+    for line in out.lines() {
+        let doc = (try std.json.Doc.parse_bytes(std.bytes.of_str(line).view_of())).ok() ?? continue
+        let root = doc.root()
+        if (root.get("event") ?? continue).as_str() != .Some("turn.model") { continue }
+        let data = root.get("data") ?? continue
+        said.push((data.get("ran_effort") ?? continue).as_str() ?? "")
+    }
+    said
 }
 
 /// How many times the stand-in ran its command in session `sid`'s workspace.

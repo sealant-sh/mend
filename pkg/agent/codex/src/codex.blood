@@ -5,14 +5,16 @@ pub const MAX_LINE: u64 = 67108864
 priv const MAX_PENDING: u64 = 128
 
 @derive(Copy, Eq, Show)
-pub enum Error { Busy, NotReady, WrongTurn, UnknownApproval, Limit, IdExhausted, Closed }
+/// `NoDefault`: the agent's default model was asked for after another was set on this process,
+/// and Codex has not said which model is its default.
+pub enum Error { Busy, NotReady, WrongTurn, UnknownApproval, Limit, IdExhausted, Closed, NoDefault }
 
 pub struct Request { pub id: u64, pub bytes: Vec<u8> }
 pub struct Output { pub events: Vec<agent.Event> = [], pub bytes: std.bytes.Bytes = std.bytes.Bytes.new() }
 
 priv enum Opening { Start { cwd: str }, Resume { thread_id: str, cwd: str } }
 @derive(Copy)
-priv enum Pending { Initialize, Open, Start, Steer, Interrupt }
+priv enum Pending { Initialize, Open, Start, Steer, Interrupt, Models }
 
 /// Only replies can move Waiting to Running. Notifications can end that exact Running turn.
 @derive(Eq, Hash, Show)
@@ -51,6 +53,28 @@ pub struct State {
     priv thread_id: Option<str>
     priv turn: Dispatch
     priv ignored: u64
+    /// Codex's own list (`model/list`): each model's name, its default effort, and which is the
+    /// default. Asked once on each process, as it opens.
+    priv models: Vec<(str, str)>
+    priv default_model: str
+    /// Whether anything was named on this process: from then on every turn names both, also
+    /// after a refusal, as a refused start may have left the thread's settings changed. And
+    /// whether the session chose anything before this process (`Run.named`): only then is a
+    /// resumed thread held for the list, and named.
+    priv named: bool
+    /// A model was named on this process: only then does going back need Codex's default's name.
+    priv named_model: bool
+    priv session_named: bool
+    /// A thread started by this process, and what `thread/start` answered it runs on: its default
+    /// here. A resumed thread's default is the list's, and it is ready only once the list has
+    /// answered or failed (`held`), as resume may bring back the thread's last model.
+    priv started_here: bool
+    priv start_model: str
+    priv start_effort: str
+    priv listed: bool
+    priv held: str
+    priv running_model: str
+    priv running_effort: str
 }
 
 /// Supply a fresh secret SipHash key from the host. The adapter itself needs no capabilities.
@@ -59,7 +83,9 @@ pub fn State.new(key: std.crypto.SipKey, max_line: u64 = MAX_LINE) -> State {
         line: std.bytes.Bytes.new(), max_line, dropping: false, closed: false, next_id: 1,
         pending: std.SecureMap.with_key(key), approvals: std.SecureMap.with_key(key),
         early_ends: std.SecureMap.with_key(key), opening: .None, thread_id: .None,
-        turn: .Idle, ignored: 0,
+        turn: .Idle, ignored: 0, models: [], default_model: "", named: false, named_model: false, session_named: false, started_here: false,
+        start_model: "", start_effort: "", listed: false, held: "", running_model: "",
+        running_effort: "",
     }
 }
 
@@ -92,17 +118,51 @@ pub fn State.start_thread(mut s: State, cwd: str) -> Request fails { Error } {
     open(mut s, .Start { cwd: cwd.clone() })?
 }
 
-pub fn State.resume_thread(mut s: State, thread_id: str, cwd: str) -> Request fails { Error } {
+/// `named`: the session chose a model or effort in an earlier turn, which the thread may still run
+/// on. Only then is it ready once the list has answered, and its default named.
+pub fn State.resume_thread(mut s: State, thread_id: str, cwd: str, named: bool = false) -> Request fails { Error } {
+    s.session_named = named
     open(mut s, .Resume { thread_id: thread_id.clone(), cwd: cwd.clone() })?
 }
 
 priv fn input(text: str) -> str { "[{\"type\":\"text\",\"text\":${std.json.encode(text)},\"text_elements\":[]}]" }
 
-pub fn State.start_turn(mut s: State, text: str) -> Request fails { Error } {
+/// The default effort Codex's list gives model `m`, or "".
+priv fn default_effort(s: State, m: str) -> str {
+    for (name, effort) in s.models { if name == m { return effort.clone() } }
+    ""
+}
+
+/// Starts a turn with `text` on `model` at `effort`, "" each for Codex's default. On a thread this
+/// process started, nothing chosen and nothing sent sends nothing: the workspace's own config
+/// stands. Otherwise both are named, as Codex keeps a turn's model for the turns after it: ""
+/// is, on a thread started here, what `thread/start` answered; on a resumed one, the model
+/// Codex's list marks its default, with that model's default effort.
+pub fn State.start_turn(mut s: State, text: str, model: str = "", effort: str = "") -> Request fails { Error } {
     if s.closed { fail .Closed }
     let .Some(thread) = s.thread_id else { fail .NotReady }
     if s.turn != Dispatch.Idle { fail .Busy }
-    let req = request(mut s, "turn/start", "{\"threadId\":${std.json.encode(thread)},\"input\":${input(text)}}", .Start)?
+    // Nothing chosen now, nothing named on this process, and nothing chosen before it by a session
+    // this thread was resumed for: the workspace's own config stands.
+    let before = !s.started_here && s.session_named
+    let nothing = model.is_empty() && effort.is_empty() && !s.named && !before
+    let chosen = ""
+    // A resumed thread whose list failed: Codex's own default, as nothing else says which it is.
+    if !nothing && !(before && !s.named && model.is_empty() && effort.is_empty() && s.default_model.is_empty()) {
+        // What thread/start answered, where it named one; else the list's default.
+        let base = if s.started_here && !s.start_model.is_empty() { s.start_model.clone() } else { s.default_model.clone() }
+        // A model is named when one is chosen, or to go back from one named on this process, or
+        // for a resumed thread the session chose on before; an effort alone leaves Codex's model.
+        let m = if !model.is_empty() { model.clone() } else if s.named_model || before { base.clone() } else { "" }
+        // Its default asked for, and unknown: Codex would go on with the model named before.
+        if m.is_empty() && s.named_model { fail .NoDefault }
+        let own_effort = if s.started_here && model.is_empty() && !s.start_effort.is_empty() { s.start_effort.clone() } else { default_effort(s, if m.is_empty() { base } else { m.clone() }) }
+        let e = if !effort.is_empty() { effort.clone() } else if !m.is_empty() || s.named { own_effort } else { "" }
+        chosen = "${if m.is_empty() { "" } else { ",\"model\":${std.json.encode(m)}" }}${if e.is_empty() { "" } else { ",\"effort\":${std.json.encode(e)}" }}"
+        if !m.is_empty() { s.named_model = true }
+        if !chosen.is_empty() { s.named = true }
+    }
+    let req = request(mut s, "turn/start", "{\"threadId\":${std.json.encode(thread)},\"input\":${input(text)}$chosen}", .Start)?
     s.turn = dispatch(s.turn, .Send { request_id: req.id }) ?? s.turn
     req
 }
@@ -279,10 +339,13 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
     if n.get("error") is .Some(error) {
         if n.get("result").is_some() { fail Bad { reason: "reply has both result and error" } }
         let reason = text(error, "message")?
+        // No list: its default stays unknown, and a turn that asks for it says so.
+        if pending is .Models { return listed(mut s, mut out) }
         if pending is .Start {
             s.turn = dispatch(s.turn, .Reject { request_id: id }) ?? s.turn
             s.early_ends.clear()
-            // Codex's own answer, and a no: it will not run this prompt.
+            // Codex's own answer, and a no: it will not run this prompt. What it named may have
+            // changed the thread all the same: the next turn names again.
             out.events.push(.TurnRefused { request_id: id, reason })
             return
         }
@@ -300,25 +363,72 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
                 .Resume { thread_id, cwd } => request(mut s, "thread/resume", "{\"threadId\":${std.json.encode(thread_id)},\"cwd\":${std.json.encode(cwd)},\"excludeTurns\":true}", .Open)?,
             } } catch { _ => fail Bad { reason: "cannot open thread" } }
             out.bytes.push_bytes(req.bytes)
+            // Codex's own list, for its default model: asked on each process.
+            let list = try request(mut s, "model/list", "{}", .Models)
+            if list is .Ok(l) { out.bytes.push_bytes(l.bytes) }
         },
         .Open => {
             let thread = text(field(result, "thread")?, "id")?
+            let resumed = s.opening is .Some(.Resume { .. })
+            s.running_model = optional_text(result, "model")?
+            s.running_effort = optional_text(result, "reasoningEffort")?
+            if !resumed {
+                s.started_here = true
+                s.start_model = s.running_model.clone()
+                s.start_effort = s.running_effort.clone()
+            }
             s.thread_id = .Some(thread.clone())
             s.opening = .None
-            out.events.push(.SessionReady { thread_id: thread })
+            if resumed && s.session_named && !s.listed { s.held = thread } else { out.events.push(.SessionReady { thread_id: thread }) }
         },
         .Start => {
             let turn = text(field(result, "turn")?, "id")?
             let .Some(next) = dispatch(s.turn, .Reply { request_id: id, turn_id: turn.clone() }) else { fail Bad { reason: "unexpected turn reply" } }
             s.turn = next
             out.events.push(.TurnStarted { request_id: id, turn_id: turn.clone() })
+            if !s.running_model.is_empty() { out.events.push(.ModelRan { turn_id: turn.clone(), model: s.running_model.clone(), effort: s.running_effort.clone() }) }
             if s.early_ends.remove(turn) is .Some(outcome) { end_turn(mut s, turn, outcome, mut out) }
             s.early_ends.clear()
         },
         .Steer => { let _ = text(result, "turnId")? },
         .Interrupt => (),
+        .Models => {
+            models(mut s, result)?
+            listed(mut s, mut out)
+        },
     }
 }
+
+/// Codex's list: the model it marks default, and each model's default effort. At most
+/// `MAX_MODELS`; a list with none marked default leaves the default unknown.
+priv fn models(mut s: State, result: std.json.DocNode) fails { Bad } {
+    let data = field(result, "data")?
+    array(data)?
+    s.models = []
+    s.default_model = ""
+    let it = data.elems()
+    while it.next(data) is .Some(m) {
+        if s.models.len() >= MAX_MODELS { break }
+        object(m)?
+        let name = optional_text(m, "model")?
+        let id = if name.is_empty() { text(m, "id")? } else { name }
+        let effort = optional_text(m, "defaultReasoningEffort")?
+        if m.get("isDefault") is .Some(d) && d.as_bool() == .Some(true) { s.default_model = id.clone() }
+        s.models.push((id, effort))
+    }
+}
+
+/// The list answered, or failed: a resumed thread held for it is ready.
+priv fn listed(mut s: State, mut out: Output) {
+    s.listed = true
+    if !s.held.is_empty() {
+        out.events.push(.SessionReady { thread_id: s.held.clone() })
+        s.held = ""
+    }
+}
+
+/// The most models of Codex's list this adapter keeps.
+pub const MAX_MODELS: u64 = 200
 
 priv fn end_turn(mut s: State, turn: str, outcome: agent.Outcome, mut out: Output) {
     if s.turn is .Running { request_id, turn_id } && turn_id == turn {
@@ -366,7 +476,7 @@ priv fn notification(mut s: State, method: str, n: std.json.DocNode, mut out: Ou
         "turn/started" | "turn/completed" | "item/started" | "item/completed" |
         "item/agentMessage/delta" | "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" |
         "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" |
-        "turn/plan/updated" | "thread/tokenUsage/updated" => (),
+        "turn/plan/updated" | "thread/tokenUsage/updated" | "thread/settings/updated" | "model/rerouted" => (),
         _ => { count_ignored(mut s)
             return
         },
@@ -376,6 +486,18 @@ priv fn notification(mut s: State, method: str, n: std.json.DocNode, mut out: Ou
     if s.thread_id != .Some(thread) { return }
     match method {
         "turn/started" => { let _ = text(field(p, "turn")?, "id")? },
+        // What the thread runs on now, as Codex says it: for the turn running, if one is.
+        "thread/settings/updated" => {
+            let settings = field(p, "threadSettings")?
+            s.running_model = optional_text(settings, "model")?
+            s.running_effort = optional_text(settings, "effort")?
+            if s.turn is .Running { turn_id, .. } { out.events.push(.ModelRan { turn_id: turn_id.clone(), model: s.running_model.clone(), effort: s.running_effort.clone() }) }
+        },
+        // The provider moved the turn to another model: it goes on, on that one.
+        "model/rerouted" => {
+            s.running_model = text(p, "toModel")?
+            out.events.push(.ModelRan { turn_id: text(p, "turnId")?, model: s.running_model.clone(), effort: s.running_effort.clone() })
+        },
         "turn/completed" => {
             let turn = field(p, "turn")?
             let id = text(turn, "id")?

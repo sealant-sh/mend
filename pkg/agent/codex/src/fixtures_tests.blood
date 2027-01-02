@@ -7,19 +7,20 @@ priv fn session_fixture() -> str {
     """
     {"id":1,"result":{"userAgent":"codex/0.180.0","codexHome":"/agent","platformFamily":"unix","platformOs":"linux"}}
     {"id":2,"result":{"thread":{"id":"thread-1","turns":[]}}}
+    {"id":3,"result":{"data":[{"id":"gpt-5.4","model":"gpt-5.4","displayName":"GPT-5.4","description":"","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":""},{"reasoningEffort":"medium","description":""},{"reasoningEffort":"high","description":""}]},{"id":"gpt-5.4-mini","model":"gpt-5.4-mini","displayName":"GPT-5.4 mini","description":"","hidden":false,"isDefault":false,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low","description":""}]}],"nextCursor":null}}
     """
 }
 
 priv fn accepted_fixture() -> str {
     """
-    {"id":3,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    {"id":4,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
     {"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
     """
 }
 
 priv fn normal_fixture() -> str {
     """
-    {"id":3,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    {"id":4,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
     {"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
     {"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"message-1","text":"","phase":"final_answer"},"startedAtMs":0}}
     {"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"message-1","delta":"Hello, λ 👋"}}
@@ -30,7 +31,7 @@ priv fn normal_fixture() -> str {
 
 priv fn approval_fixture() -> str {
     """
-    {"id":3,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    {"id":4,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
     {"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"commandExecution","id":"command-1","command":"printf hello","commandActions":[],"cwd":"/workspace","status":"inProgress","aggregatedOutput":null},"startedAtMs":0}}
     {"id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"command-1","reason":"Run this command?","command":"printf hello","cwd":"/workspace","startedAtMs":0}}
     """
@@ -46,14 +47,14 @@ priv fn approval_end_fixture() -> str {
 
 priv fn interrupt_fixture() -> str {
     """
-    {"id":4,"result":{}}
+    {"id":5,"result":{}}
     {"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"interrupted","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
     """
 }
 
 priv fn failed_fixture() -> str {
     """
-    {"id":3,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    {"id":4,"result":{"turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
     {"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"itemsView":"notLoaded","status":"failed","error":{"message":"model unavailable","codexErrorInfo":"other"},"startedAt":null,"completedAt":null,"durationMs":null}}}
     """
 }
@@ -62,6 +63,7 @@ priv fn resume_fixture() -> str {
     """
     {"id":1,"result":{}}
     {"id":2,"result":{"thread":{"id":"thread-1","turns":[{"id":"historical-turn","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}]}}}
+    {"id":3,"result":{"data":[{"id":"gpt-5.4","model":"gpt-5.4","displayName":"GPT-5.4","description":"","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":""},{"reasoningEffort":"medium","description":""},{"reasoningEffort":"high","description":""}]},{"id":"gpt-5.4-mini","model":"gpt-5.4-mini","displayName":"GPT-5.4 mini","description":"","hidden":false,"isDefault":false,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low","description":""}]}],"nextCursor":null}}
     """
 }
 
@@ -84,8 +86,9 @@ priv fn recorded_fixture() -> str {
     {"id":1,"result":{"userAgent":"codex/0.180.0","codexHome":"/home/agent/.codex","platformFamily":"unix","platformOs":"linux"}}
     {"method":"skills/changed","params":{},"emittedAtMs":0}
     {"id":2,"result":{"thread":{"id":"id-1","environments":[{"environmentId":"local","cwd":"/workspace","runtimeWorkspaceRoots":["/workspace"]}],"extra":null,"sessionId":"id-1","forkedFromId":null,"attachedToThreadId":null,"parentThreadId":null,"preview":"","ephemeral":true,"section":null,"sectionEnteredAt":null,"projectId":null,"historyMode":"paginated","modelProvider":"openai","model":"gpt-6.3-astra","reasoningEffort":"medium","createdAt":0,"updatedAt":0,"recencyAt":0,"status":{"type":"idle"},"path":null,"cwd":"/workspace","cliVersion":"0.180.0","originator":"mend_blood_probe","source":"vscode","canAcceptDirectInput":true,"threadSource":null,"agentNickname":null,"agentRole":null,"gitInfo":null,"name":null,"daybreakEnabled":null,"daybreakProgramPropagationEnrolled":false,"turns":[]},"model":"gpt-6.3-astra","modelProvider":"openai","serviceTier":"default","disabledPluginIds":[],"cwd":"/workspace","runtimeWorkspaceRoots":["/workspace"],"instructionSources":[],"approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false},"activePermissionProfile":null,"reasoningEffort":"medium","multiAgentMode":"explicitRequestOnly"}}
+    {"id":3,"result":{"data":[{"id":"gpt-5.4","model":"gpt-5.4","displayName":"GPT-5.4","description":"","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":""},{"reasoningEffort":"medium","description":""},{"reasoningEffort":"high","description":""}]},{"id":"gpt-5.4-mini","model":"gpt-5.4-mini","displayName":"GPT-5.4 mini","description":"","hidden":false,"isDefault":false,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low","description":""}]}],"nextCursor":null}}
     {"method":"thread/started","params":{"thread":{"id":"id-1","environments":[{"environmentId":"local","cwd":"/workspace","runtimeWorkspaceRoots":["/workspace"]}],"extra":null,"sessionId":"id-1","forkedFromId":null,"attachedToThreadId":null,"parentThreadId":null,"preview":"","ephemeral":true,"section":null,"sectionEnteredAt":null,"projectId":null,"historyMode":"paginated","modelProvider":"openai","model":"gpt-6.3-astra","reasoningEffort":"medium","createdAt":0,"updatedAt":0,"recencyAt":0,"status":{"type":"idle"},"path":null,"cwd":"/workspace","cliVersion":"0.180.0","originator":"mend_blood_probe","source":"vscode","canAcceptDirectInput":true,"threadSource":null,"agentNickname":null,"agentRole":null,"gitInfo":null,"name":null,"daybreakEnabled":null,"daybreakProgramPropagationEnrolled":false,"turns":[]}},"emittedAtMs":0}
-    {"id":3,"result":{"turn":{"id":"id-2","clientTurnId":null,"rootTurnId":"id-2","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+    {"id":4,"result":{"turn":{"id":"id-2","clientTurnId":null,"rootTurnId":"id-2","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
     {"method":"thread/status/changed","params":{"threadId":"id-1","status":{"type":"active","activeFlags":[]}},"emittedAtMs":0}
     {"method":"turn/started","params":{"threadId":"id-1","turn":{"id":"id-2","clientTurnId":null,"rootTurnId":"id-2","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":0,"completedAt":null,"durationMs":null}},"emittedAtMs":0}
     {"method":"item/started","params":{"item":{"type":"userMessage","id":"id-3","clientId":null,"content":[{"type":"text","text":"Reply with exactly: hello from codex","text_elements":[]}],"startedAtMs":0,"completedAtMs":null},"threadId":"id-1","turnId":"id-2","startedAtMs":0},"emittedAtMs":0}

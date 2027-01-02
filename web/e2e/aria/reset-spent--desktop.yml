@@ -2,7 +2,7 @@
 - paragraph: HOST
 - main:
   - heading "Set a new password" [level=1]
-  - alert: This reset link can't be used. It was already used, a newer link replaced it, or it expired. A reset link works once, for 24 hours.
+  - alert: This reset link can't be used. It was already used, or it expired. A reset link works once, for 24 hours.
   - paragraph: Ask an owner of your organization for a new link. The operator of this server can make one too. Mend doesn't send email, so they copy the link and send it to you.
   - paragraph: If you already set a new password with this link, sign in with it.
   - link "Sign in":

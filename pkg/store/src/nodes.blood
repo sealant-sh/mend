@@ -203,6 +203,17 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
                     let _ = tx.exec(sql"UPDATE turns SET usage = jsonb_build_object('input', $a::bigint, 'output', $b::bigint, 'cached', $c::bigint, 'reasoning', $r::bigint) WHERE id = $turn_id::uuid")?
                     let _ = append_event(tx, session_id, turn_id, "turn.usage", sql"jsonb_build_object('turn_id', $turn_id::text, 'usage', jsonb_build_object('input', $a::bigint, 'output', $b::bigint, 'cached', $c::bigint, 'reasoning', $r::bigint))")?
                 },
+                // What the turn runs on, as the agent says it: kept, and on the record when it
+                // changes, beside what its prompt chose.
+                .Ran { model, effort } => {
+                    // An empty one stands in for a name the node couldn't show: nothing to keep.
+                    if model.is_empty() { continue }
+                    let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
+                    if !t.held || t.phase != session.Phase.Running { continue }
+                    let changed = tx.scalar_opt<str>(sql"UPDATE turns SET ran_model = $model, ran_effort = $effort WHERE id = $turn_id::uuid AND (ran_model, ran_effort) IS DISTINCT FROM ($model, $effort) RETURNING id::text")?
+                    if changed.is_none() { continue }
+                    let _ = append_event(tx, session_id, turn_id, "turn.model", sql"(SELECT jsonb_build_object('turn_id', $turn_id::text, 'model', model, 'effort', effort, 'ran_model', ran_model, 'ran_effort', ran_effort) FROM turns WHERE id = $turn_id::uuid)")?
+                },
                 .Request { id, ask, kind, title, reason, questions, data } => {
                     let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
                     if !t.held || t.phase != session.Phase.Running { continue }
@@ -237,6 +248,21 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
         let at = pos.to_i64()
         let _ = tx.exec(sql"UPDATE node_logs SET pos = $at WHERE session_id = $session_id::uuid AND node_id = $node")?
         .Some(Applied { upto: pos, skipped, gap: false, running, settled, outcomes, refused_logins })
+    })?
+}
+
+/// A step of the start turn `turn_id` waits for, as node `node` says it (`ToServer.Step`), for
+/// showing only: a `turn.step` event in a person's words while the turn is open and the session on
+/// that node, nothing otherwise. Decides nothing. Returns whether it was said.
+pub fn note_step(session_id: str, node: str, turn_id: str, step: str, name: str, at: u32, of: u32) -> bool needs { sql.Db } fails { sql.Error } {
+    let words = api.step_words(step, name, at, of)
+    let n = without_nul(name)
+    let (a, o) = (at.to_i64(), of.to_i64())
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND node_id = $node FOR UPDATE")? else { return false }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM turns WHERE id = $turn_id::uuid AND session_id = $session_id::uuid AND phase <> 'settled'")? else { return false }
+        let _ = append_event(tx, session_id, turn_id, "turn.step", sql"jsonb_build_object('turn_id', $turn_id::text, 'step', $step::text, 'words', $words::text, 'name', $n::text, 'at', $a::bigint, 'of', $o::bigint)")?
+        true
     })?
 }
 

@@ -359,6 +359,61 @@ priv fn new_reset(tx: sql.Tx, person: str, by: str, token_sha256: Vec<u8>) needs
     let _ = tx.exec(sql"INSERT INTO password_resets (person_id, token_sha256, created_by, expires_at) VALUES ($person::uuid, $token_sha256, $who::uuid, now() + make_interval(hours => $hours::integer))")?
 }
 
+/// What a first sign-in link came to: made, for `login`; or none, as the person has a password.
+@derive(Eq, Show)
+pub enum FirstLink { Made { login: str }, HasPassword, NotFound }
+
+/// The login a person named `name` is given when they have none: the first word of their name, in
+/// lower case, as `login_ok` takes it, or `me`.
+pub fn login_from_name(name: str) -> str {
+    let w = (name.trim().split(" ").get_cloned(0) ?? "").lower()
+    let out = ""
+    for i in 0u64..w.len() {
+        let b = w.byte(i)
+        // ASCII alone: a byte past it is never a character boundary's whole character.
+        let alnum = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        if alnum || (!out.is_empty() && (b == '.' || b == '_' || b == '-')) { out = "$out${w[i..i + 1]}" }
+        if out.len() >= 48 { break }
+    }
+    if out.is_empty() { "me" } else { out }
+}
+
+/// A link for `person`'s first sign-in, kept as `token_sha256` alone: a reset link they make for
+/// themselves (`new_reset`), made only while they have no password, so it ends the one before it
+/// and never comes once they have one. One with no login is given one from their name first,
+/// unique among logins (`login_from_name`, then `-2`, `-3`), so the link can say whom they sign in as.
+pub fn first_link(person: str, token_sha256: Vec<u8>) -> FirstLink needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        let rows = tx.query_as<FirstRow>(sql"SELECT name, coalesce(login, '') AS login, password_hash IS NOT NULL AS has FROM people WHERE id = $person::uuid AND disabled_at IS NULL FOR UPDATE")?
+        let .Some(row) = rows.get_cloned(0) else { return FirstLink.NotFound }
+        if row.has { return FirstLink.HasPassword }
+        let login = row.login.clone()
+        if login.is_empty() {
+            let base = login_from_name(row.name)
+            let n: i64 = 1
+            loop {
+                let want = if n == 1 { base.clone() } else { "$base-$n" }
+                if !tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM people WHERE login = $want)")? {
+                    let _ = tx.exec(sql"UPDATE people SET login = $want WHERE id = $person::uuid")?
+                    login = want
+                    break
+                }
+                n += 1
+            }
+        }
+        new_reset(tx, person, person, token_sha256)?
+        FirstLink.Made { login }
+    })?
+}
+
+@derive(sql.Row)
+priv struct FirstRow { name: str, login: str, has: bool }
+
+/// Whether the server waits for its first password: nobody has one yet.
+pub fn first_run() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT NOT EXISTS (SELECT 1 FROM people WHERE password_hash IS NOT NULL)".scalar<bool>()?
+}
+
 /// The operator's reset link for any account (`OperatorWrite`), recorded in each of its
 /// organizations' logs.
 pub fn operator_reset(g: access.Grant, person: str, token_sha256: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
@@ -392,6 +447,13 @@ pub fn use_reset(token_sha256: Vec<u8>, password_hash: str) -> Option<(str, Vec<
         if n != 1 { return .None }
         .Some((person.clone(), set_password_in(tx, person, password_hash, "", person, "reset link")?))
     })?
+}
+
+/// Whether a reset link that no longer works was replaced: a newer one of the same person's was
+/// made after it. A page says so, and where the newer one comes from; any other (used, expired, a
+/// password set another way) is spent.
+pub fn reset_replaced(token_sha256: Vec<u8>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM password_resets r JOIN password_resets n ON n.person_id = r.person_id AND n.created_at > r.created_at WHERE r.token_sha256 = $token_sha256 AND r.used_at IS NULL AND r.revoked_at IS NOT NULL)".scalar<bool>()?
 }
 
 /// Whether a reset link is one that would work now, without using it.
@@ -434,6 +496,39 @@ pub fn set_shared(g: access.Grant, shared: bool) -> Visibility needs { sql.Db } 
 /// What a rename came to.
 @derive(Copy, Eq, Show)
 pub enum Renamed { Done, Unchanged, NotFound }
+
+/// Names organization `g` is for (`RenameOrg`) `name`, already checked and trimmed, under the
+/// organization's lock. Audited with the old and new name: what everyone in it reads, and what an
+/// invitation shows, changed.
+pub fn rename_org(g: access.Grant, name: str) -> Renamed needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.RenameOrg { return Renamed.NotFound }
+    let org = g.org()
+    let by = g.person()
+    sql.tx({ mut tx =>
+        if !org_lock(tx, org)? || !hold(tx, g)? { return Renamed.NotFound }
+        let .Some(now) = tx.scalar_opt<str>(sql"SELECT name FROM organizations WHERE id = $org::uuid FOR UPDATE")? else { return Renamed.NotFound }
+        if now == name { return Renamed.Unchanged }
+        let _ = tx.exec(sql"UPDATE organizations SET name = $name WHERE id = $org::uuid")?
+        audit(tx, org, by, api.AuditAction.OrganizationRenamed, org, sql"jsonb_build_object('from', $now::text, 'to', $name::text)")?
+        Renamed.Done
+    })?
+}
+
+/// What a new organization of `person`'s own is named until an owner renames it: theirs, as a
+/// team, so an invitation reads as joining a team and not a person.
+pub fn team_name(person: str) -> str {
+    let n = person.trim()
+    if n.is_empty() { return "My team" }
+    // Within the names an organization may have (`api.MAX_NAME_BYTES`): a name at the limit is cut
+    // at a character's edge to leave room for "'s team".
+    let room = api.MAX_NAME_BYTES - 7
+    if n.len() > room {
+        let cut = room
+        while cut > 0 && !n.is_char_boundary(cut) { cut -= 1 }
+        n = n[0..cut].trim()
+    }
+    if n.ends_with("s") || n.ends_with("S") { "$n' team" } else { "$n's team" }
+}
 
 /// Names project `g` is for (`RenameProject`) `name`, already checked and trimmed. Under the
 /// project's row: the summaries' trigger on its name moves every list that shows it. Audited with no

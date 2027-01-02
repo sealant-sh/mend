@@ -85,6 +85,37 @@ priv fn kept_queued(p: str) -> str { "the repository of project $p is fetched in
 
 /// The node's words of each project in `watched` (a name and its id), each project's alone: for a
 /// failure, before anything long.
+/// What the node did from its start's clone of project `p` (from byte `from` of its log) until
+/// now, for a background fetch that did not keep it: each record of the ship, the saves, the keep
+/// and the slot, with its time and target, the most recent 80, and how many others there were.
+priv fn kept_between(log: str, from: u64, p: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(log) ?? ""
+    let part = if from < text.len() { text[from..text.len()] } else { "" }
+    let shown: Vec<str> = []
+    let others: u64 = 0
+    let started = false
+    for l in part.lines() {
+        if !started {
+            started = l.contains(CLONED_MS)
+            if !started { continue }
+        }
+        let target = json_field(l, "target")
+        let msg = json_field(l, "msg")
+        let mine = target == "node.ship" || target == "node.drive" || target == "node.keep" || target == "node.slot" || target == "node.start" || msg.contains(p)
+        if !mine {
+            others += 1
+            continue
+        }
+        let ts = json_field(l, "ts")
+        let at = if ts.len() >= 23 { ts[11..23].clone() } else { ts.clone() }
+        shown.push("  $at $target ${if msg.len() > 200 { msg[0..msg.floor_char_boundary(200)].clone() } else { msg.clone() }}")
+    }
+    let from_i = if shown.len() > 80 { shown.len() - 80 } else { 0 }
+    let last: Vec<str> = []
+    for i in from_i..shown.len() { last.push(shown[i].clone()) }
+    "${std.text.join(last, "\n")}\n  ($others other records, ${from_i} earlier ones left out)"
+}
+
 priv fn kept_by_project(log: str, watched: Vec<(str, str)>) -> str {
     let out: Vec<str> = []
     for (name, id) in watched {
@@ -153,6 +184,7 @@ priv fn kept_first_turn(port: u16, key: str, sid: str, mut failures: Vec<str>) -
 priv fn kept_said_more(log: str, marker: str, before: u64, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } { wait_said(log, marker, before + 1, ms) }
 
 @tag("db")
+@tag("keptforge")
 @timeout(ms: 3_600_000)
 test "a forge's repository is kept on the machine as the forge lists it for each person: a pull request's head never comes, a second session takes the kept pack, and one the forge refuses gets nothing of it" {
     provide { linux.Sys, std.sys.Host, ossl.Sys } {
@@ -232,6 +264,8 @@ test "a forge's repository is kept on the machine as the forge lists it for each
         check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
         check(mut failures, wait_said(node_log, "MEND_NODE_TEST_BRIDGE_TOKENS is set", 1, 60_000), "the node says at start that its test hook is set")
         let watched: Vec<(str, str)> = []
+        // What each size whose background fetch kept nothing left, said last (`kept_between`).
+        let fetch_failed: Vec<str> = []
         let ran: Option<()> = try {
             let base = "https://forge.test:${f.https}/smart"
             let basic = lend_basic()
@@ -311,7 +345,18 @@ test "a forge's repository is kept on the machine as the forge lists it for each
                 // on a person's machine.
                 std.sys.Stdio.eprintln("kept: beside the first start on $mib MiB the node wrote: ${kept_window(node_log, window_from)}")
                 let first_ms = kept_last_ms(node_log, CLONED_MS)
-                check(mut failures, wait_said(node_log, kept_ready(p), 1, 1_200_000), "the background kept the $mib MiB repository")
+                let kept_it = wait_said(node_log, kept_ready(p), 1, 1_200_000)
+                check(mut failures, kept_it, "the background kept the $mib MiB repository")
+                if !kept_it {
+                    // Now, as it failed: the host's load and memory, git's own words as the node
+                    // kept them, and what the node did from the start's clone to here.
+                    let host = sh_out("cat /proc/loadavg; grep -E '^(MemAvailable|Dirty|Writeback):' /proc/meminfo | tr -s ' '")
+                    let said: Vec<str> = []
+                    for l in (std.sys.Fs.read_text(node_log) ?? "").lines() {
+                        if l.contains(p) && (l.contains("is not kept for a day") || l.contains("fetch in the background") || l.contains("ran out of time")) { said.push("  ${json_field(l, "ts")} ${json_field(l, "msg")}") }
+                    }
+                    fetch_failed.push("kept: the $mib MiB round kept nothing. The host then: ${host.replace("\n", "; ")}\nkept: the node of its fetch, in git's words:\n${std.text.join(said, "\n")}\nkept: what the node did from the start's clone to here:\n${kept_between(node_log, window_from, p)}")
+                }
                 let two = session_in(port, r.key, p, mut failures)?
                 check(mut failures, kept_first_turn(port, r.key, two, mut failures)? == "completed", "her second turn on $mib MiB completed")
                 let from_kept = kept_now(node_log, KEPT_MS) == kept_before + 1 && kept_now(node_log, kept_used(p)) == 1
@@ -460,6 +505,8 @@ test "a forge's repository is kept on the machine as the forge lists it for each
             let msgs: Vec<str> = []
             for l in keep_lines { msgs.push(json_field(l, "msg")) }
             std.sys.Stdio.eprintln("--- node.keep\n${std.text.join(msgs, "\n")}\n---")
+            // Last of all, where a cut output keeps it: what a failed background fetch left.
+            if !fetch_failed.is_empty() { std.sys.Stdio.eprintln("--- the background fetch that kept nothing\n${std.text.join(fetch_failed, "\n")}\n---") }
         }
         end_rig(r)
         let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")

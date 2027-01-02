@@ -24,16 +24,79 @@ priv fn echoed(line: str) -> Option<(str, str)> {
     .Some((t, uuid))
 }
 
+/// Claude 2.1.358 as measured with a made-up key and no network (docs/blood-agents.md, "Model and
+/// effort"): what `set_model` resolves each alias to, and what `get_settings` says it applies. An
+/// effort it doesn't know is taken with a success, and kept as it was.
+priv struct Stand { model: str, effort: str, refuse_model: str }
+
+priv fn stand() -> Stand { Stand { model: "claude-opus-5-6", effort: "medium", refuse_model: "" } }
+
+priv fn resolved(alias: str) -> str {
+    match alias { "default" | "opus" => "claude-opus-5-6", "sonnet" => "claude-sonnet-5-6", "haiku" => "claude-haiku-5-5", "fable" => "claude-fable-5-2", _ => alias.clone() }
+}
+
+/// The stand-in's answer to one control request line, or "" for any other line.
+priv fn answer_of(mut c: Stand, line: str) -> str {
+    let doc = (try std.json.Doc.parse_bytes(std.bytes.of_str(line).view_of())).ok() ?? return ""
+    let root = doc.root()
+    if (root.get("type") ?? return "").as_str() != .Some("control_request") { return "" }
+    let id = (root.get("request_id") ?? return "").as_str() ?? return ""
+    let req = root.get("request") ?? return ""
+    let subtype = (req.get("subtype") ?? return "").as_str() ?? return ""
+    let ok = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${std.json.encode(id)},\"response\":"
+    match subtype {
+        "set_model" => {
+            let alias = (req.get("model") ?? return "").as_str() ?? ""
+            if alias == c.refuse_model {
+                return "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":${std.json.encode(id)},\"error\":\"Network error. Please check your internet connection · model not changed\"}}"
+            }
+            c.model = resolved(alias)
+            "$ok{\"model\":${std.json.encode(c.model)}}}}"
+        },
+        "apply_flag_settings" => {
+            let level = req.get("settings") ?? return ""
+            let e = level.get("effortLevel")
+            if e is .Some(v) && v.is_null() { c.effort = "medium" }
+            else if e is .Some(v) && v.as_str() is .Some(t) && (t == "low" || t == "medium" || t == "high" || t == "xhigh" || t == "max") { c.effort = t }
+            "$ok{}}}"
+        },
+        "get_settings" => "$ok{\"applied\":{\"model\":${std.json.encode(c.model)},\"effort\":${std.json.encode(c.effort)}}}}}",
+        _ => "",
+    }
+}
+
+/// Starts turn `uuid` as the node does, the stand-in answering each step of its setting: every
+/// byte written, and the events the answers gave.
+priv fn started(mut s: State, mut c: Stand, text: str, uuid: str, model: str = "", effort: str = "") -> (str, Vec<agent.Event>) fails { Error } {
+    let wrote = std.bytes.Bytes.new()
+    let events: Vec<agent.Event> = []
+    let req = s.start_turn(text, uuid, model, effort)?
+    let pending = std.bytes.to_str(req.bytes) ?? ""
+    wrote.push_str(pending)
+    for _ in 0u64..8 {
+        let reply = ""
+        for l in pending.lines() { let a = answer_of(mut c, l); if !a.is_empty() { reply = a } }
+        if reply.is_empty() { break }
+        let out = s.feed(std.bytes.of_str("$reply\n").view_of())
+        pending = out.bytes.to_str() ?? ""
+        wrote.push_str(pending)
+        events.append_move(move out.events)
+    }
+    (wrote.to_str() ?? "", events)
+}
+
 /// Feeds a recorded transcript line by line, starting each turn just before Claude's echo of it,
 /// as the node does. Returns every event and every byte the adapter wrote.
 priv fn replay(mut s: State, transcript: str) -> (Vec<agent.Event>, str) fails { Error } {
+    let c = stand()
     let events: Vec<agent.Event> = []
     let wrote = std.bytes.Bytes.new()
     for line in transcript.lines() {
         if line.is_empty() { continue }
         if echoed(line) is .Some((t, uuid)) {
-            let req = s.start_turn(t, uuid)?
-            wrote.push_bytes(req.bytes)
+            let (w, es) = started(mut s, mut c, t, uuid)?
+            wrote.push_str(w)
+            events.append_move(move es)
         }
         let out = s.feed(std.bytes.of_str("$line\n").view_of())
         wrote.push_bytes(out.bytes.view_of())
@@ -67,11 +130,16 @@ test "argv runs stream-json with the session's own id, and resumes by it" {
 
 test "a recorded session of three turns: tools, a question and a file, each ended once" {
     let s = opened("7f595725-bcb1-4d75-aa8c-f886ba53c4de")?
+    let c = stand()
     let events: Vec<agent.Event> = []
     let wrote = std.bytes.Bytes.new()
     for line in recorded_tools().lines() {
         if line.is_empty() { continue }
-        if echoed(line) is .Some((t, uuid)) { wrote.push_bytes(s.start_turn(t, uuid)?.bytes) }
+        if echoed(line) is .Some((t, uuid)) {
+            let (w, es) = started(mut s, mut c, t, uuid)?
+            wrote.push_str(w)
+            events.append_move(move es)
+        }
         let out = s.feed(std.bytes.of_str("$line\n").view_of())
         for e in out.events {
             // Answer the question the way the recorder did.
@@ -111,10 +179,11 @@ test "a recorded session of three turns: tools, a question and a file, each ende
 
 test "a recorded approval names the file, and accepting it allows the input unchanged" {
     let s = opened("76f847e0-3023-4720-9b12-356226843664")?
+    let c = stand()
     let asked: Vec<agent.Event> = []
     for line in recorded_ask().lines() {
         if line.is_empty() { continue }
-        if echoed(line) is .Some((t, uuid)) { let _ = s.start_turn(t, uuid)? }
+        if echoed(line) is .Some((t, uuid)) { let _ = started(mut s, mut c, t, uuid)? }
         let out = s.feed(std.bytes.of_str("$line\n").view_of())
         for e in out.events {
             if e is .RequestOpened { id, ask, .. } {
@@ -131,11 +200,12 @@ test "a recorded approval names the file, and accepting it allows the input unch
 
 test "a recorded interrupt ends the turn interrupted, and the next turn completes" {
     let s = opened("94ba1e19-5f64-4e6c-aa78-67a5f2e9843a")?
+    let c = stand()
     let events: Vec<agent.Event> = []
     let interrupted = false
     for line in recorded_interrupt().lines() {
         if line.is_empty() { continue }
-        if echoed(line) is .Some((t, uuid)) { let _ = s.start_turn(t, uuid)? }
+        if echoed(line) is .Some((t, uuid)) { let _ = started(mut s, mut c, t, uuid)? }
         // The recorder asked for the stop after the first piece of the reply.
         if !interrupted && line.contains("\"content_block_delta\"") {
             let req = s.interrupt("00000000-0000-4000-8000-000000000011")?
@@ -167,10 +237,11 @@ test "a recorded transcript fed one byte at a time gives the same events" {
     let whole = opened("7f595725-bcb1-4d75-aa8c-f886ba53c4de")?
     let (expected, _) = replay(mut whole, recorded_resume())?
     let s = opened("7f595725-bcb1-4d75-aa8c-f886ba53c4de")?
+    let c = stand()
     let events: Vec<agent.Event> = []
     for line in recorded_resume().lines() {
         if line.is_empty() { continue }
-        if echoed(line) is .Some((t, uuid)) { let _ = s.start_turn(t, uuid)? }
+        if echoed(line) is .Some((t, uuid)) { let _ = started(mut s, mut c, t, uuid)? }
         let data = std.bytes.of_str("$line\n")
         for i in 0..data.len() {
             let out = s.feed(data.view_of()[i..i + 1])

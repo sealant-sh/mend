@@ -48,6 +48,9 @@ pub fn told(b: Body, pos: u64) -> Told {
         .Taken => .Instead { body: .Taken, says: false },
         .Saving => .Instead { body: .Saving, says: false },
         .Usage { .. } => .Instead { body: .Usage { input: 0, output: 0, cached: 0, reasoning: 0 }, says: false },
+        // What the turn ran on, in a name that can't be shown: the node's record only, and the
+        // server an empty one it keeps nothing of. Never a notice.
+        .Ran { .. } => .Instead { body: .Ran { model: "", effort: "" }, says: false },
         // The agent's words and what it did: a notice where they were, and the turn goes on.
         .Text { .. } | .Item { .. } | .Thread { .. } => .Instead { body: untold_notice(pos, UNTOLD_WORDS), says: true },
         // The server settles the turn on it: never a notice, or the turn would run on for ever.
@@ -90,6 +93,6 @@ pub fn turn_event(b: Body) -> Option<session.Event> {
     match b {
         .Taken => .Some(.Acknowledge),
         .Ended { outcome, .. } => .Some(.Settle { outcome: session_outcome(outcome) }),
-        .Text { .. } | .Checkpoint { .. } | .Base { .. } | .Thread { .. } | .Item { .. } | .Usage { .. } | .Request { .. } | .Answered { .. } | .LoginRefused { .. } | .Saving => .None,
+        .Text { .. } | .Checkpoint { .. } | .Base { .. } | .Thread { .. } | .Item { .. } | .Usage { .. } | .Ran { .. } | .Request { .. } | .Answered { .. } | .LoginRefused { .. } | .Saving => .None,
     }
 }

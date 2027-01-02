@@ -46,3 +46,106 @@ test "a project is renamed by its creator or an owner who sees it, by key too, a
         checked?
     }
 }
+
+@tag("db")
+test "a new organization is its first owner's team, an owner renames it, audited, and the old ones named after their only owner become their team" {
+    assert team_name("Ada Lovelace") == "Ada Lovelace's team"
+    assert team_name(" James ") == "James' team"
+    assert team_name("") == "My team"
+    // A name at the longest a person's may be still makes a name an organization may have, cut at a
+    // character's edge.
+    let longest = team_name("A".repeat(200))
+    assert longest.len() <= api.MAX_NAME_BYTES && longest.ends_with("'s team")
+    let wide = team_name("é".repeat(100))
+    assert wide.len() <= api.MAX_NAME_BYTES && wide.ends_with("'s team")
+    assert api.RenameDraft { name: longest.clone() }.problem() == ""
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("organization renames") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, org, _) = two_people()?
+                assert sql"SELECT name FROM organizations WHERE id = $org::uuid".scalar<str>()? == "Ada's team"
+                // Its owner renames it, once; the same name again is unchanged; a member gets no grant.
+                let g = grant_as(ada, .RenameOrg, "")? ?? fail sql.Error.NotFound
+                assert rename_org(g, "Analytical Engines")? == Renamed.Done
+                assert sql"SELECT name FROM organizations WHERE id = $org::uuid".scalar<str>()? == "Analytical Engines"
+                assert rename_org(g, "Analytical Engines")? == Renamed.Unchanged
+                assert grant_as(carol, .RenameOrg, "")? is .None
+                assert rename_org(grant_as(ada, .ReadOrg, "")? ?? fail sql.Error.NotFound, "nope")? == Renamed.NotFound
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'organization.renamed' AND organization_id = $org::uuid AND detail->>'from' = 'Ada''s team' AND detail->>'to' = 'Analytical Engines'".scalar<i64>()? == 1
+                // Named as every first organization was: after its only owner. Only that one changes.
+                let grace = create_person("Grace Hopper", Vec.filled<u8>(32, 0x61), "")?.id
+                let bob = create_person("Bob", Vec.filled<u8>(32, 0x62), "")?.id
+                let dan = create_person("Dan", Vec.filled<u8>(32, 0x63), "")?.id
+                // The longest name a person may have: made, with an organization's name that fits.
+                let long = create_person("L".repeat(200), Vec.filled<u8>(32, 0x64), "")?.id
+                let long_org = sql"SELECT o.name FROM organizations o JOIN memberships m ON m.organization_id = o.id WHERE m.person_id = $long::uuid".scalar<str>()?
+                assert long_org.len() <= api.MAX_NAME_BYTES && long_org.ends_with("'s team")
+                let g_org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $grace::uuid".scalar<str>()?
+                let b_org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $bob::uuid".scalar<str>()?
+                let d_org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $dan::uuid".scalar<str>()?
+                let _ = sql"UPDATE organizations SET name = 'Grace Hopper' WHERE id = $g_org::uuid".exec()?
+                let _ = sql"UPDATE organizations SET name = 'Acme' WHERE id = $b_org::uuid".exec()?
+                let _ = sql"UPDATE organizations SET name = 'Dan' WHERE id = $d_org::uuid".exec()?
+                // Dan's has two owners: whose team it is would be a guess.
+                let _ = sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($d_org::uuid, $carol::uuid, 'owner')".exec()?
+                let _ = sql"${sql.frag(M0032_TEAM_NAMES)}".exec()?
+                assert sql"SELECT name FROM organizations WHERE id = $g_org::uuid".scalar<str>()? == "Grace Hopper's team"
+                assert sql"SELECT name FROM organizations WHERE id = $b_org::uuid".scalar<str>()? == "Acme"
+                assert sql"SELECT name FROM organizations WHERE id = $d_org::uuid".scalar<str>()? == "Dan"
+                assert sql"SELECT name FROM organizations WHERE id = $org::uuid".scalar<str>()? == "Analytical Engines"
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a first sign-in link is made only while nobody has a password, gives a login from the name, ends the one before it, and works once" {
+    assert login_from_name("Ada Lovelace") == "ada"
+    assert login_from_name("  Émile Zola") == "mile"
+    assert login_from_name("") == "me"
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("first sign-in links") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                assert first_run()?
+                let ada = create_person("Ada Lovelace", Vec.filled<u8>(32, 0x41), "")?.id
+                // Someone already signs in as ada: hers is the next free one.
+                let _ = sql"INSERT INTO people (name, login) VALUES ('Other', 'ada')".exec()?
+                let one = Vec.filled<u8>(32, 1)
+                let two = Vec.filled<u8>(32, 2)
+                assert first_link(ada, one.clone())? == FirstLink.Made { login: "ada-2" }
+                assert reset_open(one.clone())?
+                // A second link ends the first, and keeps the login.
+                assert first_link(ada, two.clone())? == FirstLink.Made { login: "ada-2" }
+                assert !reset_open(one.clone())?
+                assert reset_replaced(one.clone())? && !reset_replaced(two.clone())?
+                assert reset_open(two.clone())?
+                // Used once: the password is set, the link is spent, and none is made again.
+                assert use_reset(two.clone(), "$$scrypt$$test")? is .Some(_)
+                assert use_reset(two.clone(), "$$scrypt$$again")? is .None
+                // Spent by its use, not replaced.
+                assert !reset_replaced(two.clone())?
+                assert !first_run()?
+                assert first_link(ada, Vec.filled<u8>(32, 3))? == FirstLink.HasPassword
+                assert first_link("00000000-0000-4000-8000-000000000000", Vec.filled<u8>(32, 4))? == FirstLink.NotFound
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

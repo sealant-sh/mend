@@ -139,9 +139,39 @@ const STATES: ReadonlyArray<State> = [
   {
     name: "sign-in",
     says: "Sign in, as a signed-out visit finds it",
-    reach: async ({ page, server }) => {
+    reach: async ({ page, server, ada }) => {
+      // Someone has a password here: the ordinary page, with no first-time line.
+      expect(ada.login).toBe("ada");
       await page.goto(`${server.url}/sign-in`);
       await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+      await expect(page.getByText(/^No account\?/)).toBeVisible();
+    },
+  },
+  {
+    name: "sign-in-first-time",
+    says: "Sign in on a server nobody has a password on yet: where the first sign-in link comes from",
+    reach: async ({ page, server }) => {
+      // The server as a new one answers: nobody has a password yet.
+      await page.route("**/auth/first-run", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "waiting" }) }));
+      await page.goto(`${server.url}/sign-in`);
+      await expect(page.getByText(/^First time here\?/)).toBeVisible();
+    },
+  },
+  {
+    name: "first-sign-in",
+    says: "The first sign-in link mend server start prints: choose your password, as whom",
+    reach: async ({ page, server }) => {
+      await page.goto(`${server.url}/reset?first=ada#${"ab".repeat(32)}`);
+      await expect(page.getByRole("heading", { name: "Choose your password" })).toBeVisible();
+    },
+  },
+  {
+    name: "settings-organization",
+    says: "Settings › Organization: its name, and Rename… for an owner",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/organization`);
+      await expect(page.getByText("Ada Lovelace's team", { exact: true })).toBeVisible();
     },
   },
   {
@@ -569,6 +599,30 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "session-model-ran",
+    says: "What each turn ran on: said on the first, not again while it stays the same, and with what was asked for when the provider moved the turn",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      const e = (turn: string, kind: string, data: unknown) => appendEvent(pg, server, sid, turn, kind, data);
+      const turn = async (text: string, reply: string, ran: { model?: string; effort?: string; ran_model: string; ran_effort: string }, body: Record<string, string> = {}) => {
+        const t = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text, ...body })).body.id;
+        e(t, "turn.running", { turn_id: t });
+        e(t, "turn.model", { turn_id: t, model: ran.model ?? "", effort: ran.effort ?? "", ran_model: ran.ran_model, ran_effort: ran.ran_effort });
+        e(t, "turn.text", { turn_id: t, text: reply });
+        e(t, "turn.settled", { turn_id: t, outcome: "completed" });
+      };
+      await turn("Why does the cart total skip the discount?", "The discount is taken after tax.", { ran_model: "gpt-5.4", ran_effort: "medium" });
+      await turn("Fix it.", "Fixed: the discount now comes off first.", { ran_model: "gpt-5.4", ran_effort: "medium" });
+      await turn("Check the security of the checkout form too.", "The form escapes every field.", { model: "gpt-5.4", effort: "high", ran_model: "gpt-5.4-safe", ran_effort: "high" }, { model: "gpt-5.4", effort: "high" });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("article", { name: "Turn 1" })).toContainText("Ran on gpt-5.4, medium effort.");
+      await expect(page.getByRole("article", { name: "Turn 2" })).not.toContainText("Ran on");
+      await expect(page.getByRole("article", { name: "Turn 3" })).toContainText("Ran on gpt-5.4-safe, high effort. Asked for gpt-5.4.");
+    },
+  },
+  {
     name: "session-request",
     says: "The agent asks to run a command: Approve once, Always allow in this session, Deny",
     reach: async ({ page, server, ada, pg }) => {
@@ -595,6 +649,45 @@ const STATES: ReadonlyArray<State> = [
       await signIn(page, server, ada);
       await page.goto(`${server.url}/s/${sid}`);
       await expect(page.getByRole("button", { name: "Send answer" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-start-step",
+    says: "A first turn's start, in its step: getting the second of three repositories",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Fix the cart total when a discount applies." })).body.id;
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "workspace", words: "Preparing the workspace" });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "code", words: "Getting the code: api, 1 of 3", name: "api", at: 1, of: 3 });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "code", words: "Getting the code: web, 2 of 3", name: "web", at: 2, of: 3 });
+      // The rig has no machine, so the server says no machine can take it; a start in its steps is
+      // on a machine that took it, and never says both.
+      pg.sql(server.db, `UPDATE sessions SET waiting = false, waiting_code = '' WHERE id = '${sid}'`);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("status").filter({ hasText: "Getting the code: web, 2 of 3…" })).toBeVisible();
+      await expect(page.getByText("No machine can run it yet.")).toHaveCount(0);
+    },
+  },
+  {
+    name: "session-start-failed",
+    says: "A first turn whose start failed, naming the step it failed in",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Fix the cart total when a discount applies." })).body.id;
+      const reason = 'the workspace could not be opened, in its step "Getting the code: docs, 2 of 3": repository docs (/src/docs) couldn\'t be brought in: it is not there';
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "workspace", words: "Preparing the workspace" });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "code", words: "Getting the code: api, 1 of 3", name: "api", at: 1, of: 3 });
+      appendEvent(pg, server, sid, turn, "turn.step", { turn_id: turn, step: "code", words: "Getting the code: docs, 2 of 3", name: "docs", at: 2, of: 3 });
+      appendEvent(pg, server, sid, turn, "turn.settled", { turn_id: turn, outcome: "failed", reason });
+      pg.sql(server.db, `UPDATE turns SET phase = 'settled', outcome = 'failed', settled_at = now() WHERE id = '${turn}'`);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("article", { name: "Turn 1" })).toContainText('in its step "Getting the code: docs, 2 of 3"');
     },
   },
   {

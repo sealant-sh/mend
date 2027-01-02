@@ -1,0 +1,22 @@
+- main:
+  - link "Back to Inbox":
+    - /url: /
+  - heading "Fix the cart total" [level=1]
+  - button "Rename the session"
+  - paragraph: checkout · Codex
+  - status
+  - text: Failed
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+    - tab "Saves"
+    - tab "Terminal"
+  - tabpanel "Conversation":
+    - article "Turn 1":
+      - paragraph: Fix the cart total when a discount applies.
+      - paragraph: "The turn failed: the workspace could not be opened, in its step \"Getting the code: docs, 2 of 3\": repository docs (/src/docs) couldn't be brought in: it is not there"
+    - paragraph: The agent's turn failed.
+  - textbox "Message to the agent":
+    - /placeholder: Reply to the agent
+  - text: Codex
+  - button "Send" [disabled]
