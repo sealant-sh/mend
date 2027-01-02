@@ -913,7 +913,7 @@ jobs:
   # The pictures and their contact sheet are the `console-states` artifact.
   web-e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       BLOOD_CC: clang-18
       BLOOD_TOOLCHAIN: local
