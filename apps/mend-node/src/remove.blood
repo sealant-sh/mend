@@ -121,7 +121,7 @@ priv fn remove_issued(reach: Reach, root: str, a: nodeproto.RemovalAsk, up: std.
     let sp = std.Log.span_at(.Info, "node.remove", .None, "removal")
     defer sp.end()
     let ws = a.workspace.clone()
-    if !nodeproto.is_uuid(a.session) || ws != workspace_of(a.session) || a.inc == 0 { return }
+    if !nodeproto.is_uuid(a.session) || !runtime.valid_id(ws) || a.inc == 0 { return }
     let .Some(l) = load_ledger(root, ws) else {
         std.Log.log(.Error, "node.remove", "workspace $ws: its ledger file cannot be read; its removal waits", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.remove.remove_issued")])
         return
@@ -313,7 +313,7 @@ priv fn catch_up(reach: Reach, root: str, up: std.sync.Channel<Up>, forgot: std.
 
 /// Fences a discarded workspace's asks up to `f.upto`, then says so.
 priv fn fence_one(reach: Reach, root: str, f: nodeproto.FenceAsk) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, ossl.Sys } {
-    if !nodeproto.is_uuid(f.session) || f.workspace != workspace_of(f.session) { return }
+    if !nodeproto.is_uuid(f.session) || !runtime.valid_id(f.workspace) { return }
     let applied = try ledger_apply(root, f.workspace, .Fence { inc: f.inc, upto: f.upto })
     if applied.is_err() { return }
     let word = nodeproto.FencedWord { session: f.session.clone(), workspace: f.workspace.clone(), inc: f.inc, upto: f.upto }

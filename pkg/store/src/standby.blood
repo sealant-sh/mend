@@ -1,0 +1,218 @@
+namespace store
+
+// Hot standby pool in Postgres (`m0038_standbys`). Every pool transition delegates to
+// `pkg/standby`'s pure functions under the row's lock.
+//
+// Global lock order (extending `removal.blood`):
+//   sessions -> worktrees -> workspaces -> standbys
+// `claim_standby` locks `sessions`, checks `workspaces`, then locks one `standbys` row with
+// `FOR UPDATE SKIP LOCKED`, inserts the `workspaces` row, and marks the standby `claimed` in the
+// same transaction. Every other standby writer locks only `standbys` rows and never acquires
+// `sessions` or `workspaces` after `standbys`, so deadlocks are impossible and `Claimed` is
+// strictly terminal for the pool.
+
+@derive(sql.Row, Eq, Show)
+pub struct StandbyRow {
+    pub id: str
+    pub node_id: str
+    pub name: str
+    pub image: str
+    pub image_id: str
+    pub state: str
+    pub retire_token: i64
+    pub retire_reason: str
+    pub next_token: i64
+    pub session_id: str
+    pub workspace_id: str
+}
+
+priv fn standby_select() -> str {
+    "SELECT id::text AS id, node_id, name, image, image_id, state, retire_token, retire_reason, next_token, coalesce(session_id::text, '') AS session_id, coalesce(workspace_id::text, '') AS workspace_id FROM standbys"
+}
+
+/// Converts a SQL row to `standby.Row`, mapping its `image_id` string to `img_tag` (0 when empty).
+pub fn StandbyRow.to_row(s: StandbyRow, img_tag: u32) -> standby.Row {
+    let reason = standby.retire_reason_from_str(s.retire_reason)
+    let st: standby.State = match s.state {
+        "ready" => .Ready,
+        "claimed" => .Claimed,
+        "retiring" => .Retiring { token: u32_of(s.retire_token) },
+        "retired" => .Retired { reason },
+        _ => .Warming,
+    }
+    standby.Row { state: st, image: img_tag, reason, next_token: u32_of(s.next_token) }
+}
+
+priv fn write_standby_state(tx: sql.Tx, id: str, r: standby.Row, image_id: str) needs { sql.Db } fails { sql.Error } {
+    let (st, tok, reason): (str, i64, str) = match r.state {
+        .Warming => ("warming", 0, ""),
+        .Ready => ("ready", 0, ""),
+        .Claimed => ("claimed", 0, ""),
+        .Retiring { token } => ("retiring", token.to_i64(), r.reason.as_str()),
+        .Retired { reason: why } => ("retired", 0, why.as_str()),
+    }
+    let nt = r.next_token.to_i64()
+    let is_ready = st == "ready"
+    let is_retiring = st == "retiring"
+    let is_retired = st == "retired"
+    let _ = tx.exec(sql"UPDATE standbys SET state = $st, image_id = $image_id, retire_token = $tok, retire_reason = $reason, next_token = $nt, ready_at = CASE WHEN $is_ready AND ready_at IS NULL THEN now() ELSE ready_at END, retiring_at = CASE WHEN $is_retiring AND retiring_at IS NULL THEN now() ELSE retiring_at END, retired_at = CASE WHEN $is_retired AND retired_at IS NULL THEN now() ELSE retired_at END WHERE id = $id::uuid")?
+}
+
+/// Allocates a new `warming` standby row for `node` on `image`, with a globally unique `b-<hex>`
+/// workspace name. Inserted BEFORE `StandbyWarm` is sent to the node.
+pub fn warm_standby(node: str, image: str) -> StandbyRow needs { sql.Db } fails { sql.Error } {
+    let select = standby_select()
+    sql.tx({ mut tx =>
+        let id = tx.scalar<str>(sql"WITH g AS (SELECT gen_random_uuid() AS id) INSERT INTO standbys (id, node_id, name, image) SELECT id, $node, 'b-' || replace(id::text, '-', ''), $image FROM g RETURNING id::text")?
+        tx.query_one<StandbyRow>(sql"${sql.frag(select)} WHERE id = $id::uuid")?
+    })?
+}
+
+pub fn standby_row(id: str) -> Option<StandbyRow> needs { sql.Db } fails { sql.Error } {
+    let select = standby_select()
+    sql"${sql.frag(select)} WHERE id = $id::uuid".query_opt<StandbyRow>()?
+}
+
+pub fn standby_by_name(node: str, name: str) -> Option<StandbyRow> needs { sql.Db } fails { sql.Error } {
+    let select = standby_select()
+    sql"${sql.frag(select)} WHERE node_id = $node AND name = $name".query_opt<StandbyRow>()?
+}
+
+/// All live (non-claimed, non-retired) standbys on `node`.
+pub fn live_standbys(node: str) -> Vec<StandbyRow> needs { sql.Db } fails { sql.Error } {
+    let select = standby_select()
+    sql"${sql.frag(select)} WHERE node_id = $node AND state IN ('warming', 'ready', 'retiring') ORDER BY created_at ASC, id ASC".query_as<StandbyRow>()?
+}
+
+/// Input to `standby_ready`.
+@derive(Eq, Show)
+pub struct StandbyReadyIn {
+    pub id: str
+    pub node: str
+    pub image_id: str
+    pub current_image_id: str
+}
+
+/// Records `StandbyReady` from `r.node` for standby `r.id` on `r.image_id`, against the node's
+/// current expected `r.current_image_id`. Only `warming` transitions (`ready` if matching,
+/// `retiring` with `image_changed` if stale). Late `StandbyReady` on `retiring`, `claimed`, or
+/// `retired` leaves the row unchanged.
+pub fn standby_ready(arg: StandbyReadyIn) -> Option<StandbyRow> needs { sql.Db } fails { sql.Error } {
+    let select = standby_select()
+    sql.tx({ mut tx =>
+        let id = arg.id.clone()
+        let node = arg.node.clone()
+        let .Some(s) = tx.query_opt<StandbyRow>(sql"${sql.frag(select)} WHERE id = $id::uuid AND node_id = $node FOR UPDATE")? else { return .None }
+        let cur_tag: u32 = if arg.current_image_id.is_empty() { 0 } else { 1 }
+        let got_tag: u32 = if arg.image_id.is_empty() { 0 } else if arg.image_id == arg.current_image_id { 1 } else { 2 }
+        let had_tag: u32 = if s.image_id.is_empty() { 0 } else if s.image_id == arg.current_image_id { 1 } else { 2 }
+        let r = s.to_row(had_tag)
+        let next = r.ready(got_tag, cur_tag)
+        if next == r { return .Some(s) }
+        let stored_img = if next.state == .Ready { arg.image_id.clone() } else { s.image_id.clone() }
+        write_standby_state(tx, id, next, stored_img)?
+        tx.query_opt<StandbyRow>(sql"${sql.frag(select)} WHERE id = $id::uuid")?
+    })?
+}
+
+/// Begins retiring an unbound standby (`warming` or `ready`). Refused (`None`) for `claimed`,
+/// `retiring`, or `retired`.
+pub fn standby_retire(id: str, reason: standby.RetireReason) -> Option<(StandbyRow, u32)> needs { sql.Db } fails { sql.Error } {
+    let select = standby_select()
+    sql.tx({ mut tx =>
+        let .Some(s) = tx.query_opt<StandbyRow>(sql"${sql.frag(select)} WHERE id = $id::uuid FOR UPDATE")? else { return .None }
+        let tag: u32 = if s.image_id.is_empty() { 0 } else { 1 }
+        let r = s.to_row(tag)
+        let .Some((next, tok)) = r.retire(reason) else { return .None }
+        write_standby_state(tx, id, next, s.image_id)?
+        let updated = tx.query_one<StandbyRow>(sql"${sql.frag(select)} WHERE id = $id::uuid")?
+        .Some((updated, tok))
+    })?
+}
+
+/// Completes retirement of a `retiring` standby when `node` answers for `token`. `Removed` and
+/// `Gone` transition to `retired`; `Bound` (node defense-in-depth refusal) is never marked
+/// `retired`.
+pub fn standby_complete_retire(id: str, node: str, token: u32, outcome: standby.RetireOutcome) -> Option<StandbyRow> needs { sql.Db } fails { sql.Error } {
+    let select = standby_select()
+    sql.tx({ mut tx =>
+        let .Some(s) = tx.query_opt<StandbyRow>(sql"${sql.frag(select)} WHERE id = $id::uuid AND node_id = $node FOR UPDATE")? else { return .None }
+        let tag: u32 = if s.image_id.is_empty() { 0 } else { 1 }
+        let r = s.to_row(tag)
+        let .Some(next) = r.complete_retire(token, outcome) else { return .None }
+        write_standby_state(tx, id, next, s.image_id)?
+        tx.query_opt<StandbyRow>(sql"${sql.frag(select)} WHERE id = $id::uuid")?
+    })?
+}
+
+/// Writes off every unbound (`warming`, `ready`, `retiring`) standby on a forgotten node.
+/// `claimed` standbys belong to `workspaces` / `pkg/removal` and are untouched.
+pub fn standby_forget_node(node: str) -> u64 needs { sql.Db } fails { sql.Error } {
+    let select = standby_select()
+    sql.tx({ mut tx =>
+        let rows = tx.query_as<StandbyRow>(sql"${sql.frag(select)} WHERE node_id = $node AND state IN ('warming', 'ready', 'retiring') ORDER BY id FOR UPDATE")?
+        let n: u64 = 0
+        for s in rows {
+            let tag: u32 = if s.image_id.is_empty() { 0 } else { 1 }
+            let r = s.to_row(tag)
+            let .Some(next) = r.forget() else { continue }
+            write_standby_state(tx, s.id, next, s.image_id)?
+            n += 1
+        }
+        n
+    })?
+}
+
+/// Outcome of an atomic standby claim for a session on a node.
+@derive(Eq, Show)
+pub enum ClaimResult {
+    /// Claimed standby `standby_id` (`name`) and created its live `workspaces` row (`workspace_id`,
+    /// `inc`) in the same transaction.
+    Claimed { standby_id: str, workspace_id: str, name: str, inc: u64 }
+    /// The session already has a live workspace on this node; no standby was claimed.
+    AlreadyHasWorkspace { workspace_id: str, name: str, inc: u64 }
+    /// No `ready` standby on `current_image_id` is available on this node.
+    NoneReady
+    /// The session does not exist.
+    NoSession
+}
+
+@derive(sql.Row)
+priv struct LiveWsBrief { id: str, name: str, inc: i64 }
+
+/// Atomically claims one `ready` standby on `node` (matching `current_image_id`) for `session`,
+/// creating the session's `workspaces` row (`name = standby.name`) and transitioning the standby
+/// to `claimed` in one transaction under lock order `sessions -> workspaces -> standbys`.
+pub fn claim_standby(session: str, node: str, current_image_id: str) -> ClaimResult needs { sql.Db } fails { sql.Error } {
+    if current_image_id.is_empty() { return .NoneReady }
+    let select = standby_select()
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session::uuid FOR UPDATE")? else { return ClaimResult.NoSession }
+        if tx.query_opt<LiveWsBrief>(sql"SELECT id::text AS id, name, inc FROM workspaces WHERE session_id = $session::uuid AND node_id = $node AND removal <> 'removed' FOR UPDATE")? is .Some(w) {
+            return ClaimResult.AlreadyHasWorkspace { workspace_id: w.id, name: w.name, inc: w.inc.to_u64() }
+        }
+        let .Some(sb) = tx.query_opt<StandbyRow>(sql"${sql.frag(select)} WHERE node_id = $node AND state = 'ready' AND image_id = $current_image_id ORDER BY created_at ASC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED")? else {
+            return ClaimResult.NoneReady
+        }
+        let r = sb.to_row(1)
+        let .Some(_) = r.claim(1) else { return ClaimResult.NoneReady }
+        let name = sb.name.clone()
+        let wid = tx.scalar<str>(sql"INSERT INTO workspaces (session_id, node_id, name, inc) SELECT $session::uuid, $node, $name, coalesce(max(inc), 0) + 1 FROM workspaces WHERE session_id = $session::uuid AND node_id = $node RETURNING id::text")?
+        let inc = tx.scalar<i64>(sql"SELECT inc::bigint FROM workspaces WHERE id = $wid::uuid")?
+        let _ = append_event(tx, session, "", "workspace.placed", sql"jsonb_build_object('node', $node::text, 'machine', coalesce((SELECT n.name FROM nodes n WHERE n.id::text = $node::text), ''), 'workspace', $name::text, 'inc', $inc::bigint)")?
+        let sbid = sb.id.clone()
+        let _ = tx.exec(sql"UPDATE standbys SET state = 'claimed', session_id = $session::uuid, workspace_id = $wid::uuid, claimed_at = now() WHERE id = $sbid::uuid")?
+        ClaimResult.Claimed { standby_id: sbid, workspace_id: wid, name, inc: inc.to_u64() }
+    })?
+}
+
+@derive(sql.Row, Copy, Eq, Show)
+pub struct StandbyCounts {
+    pub warming: i64
+    pub ready: i64
+    pub retiring: i64
+}
+
+pub fn standby_counts(node: str) -> StandbyCounts needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FILTER (WHERE state = 'warming')::bigint AS warming, count(*) FILTER (WHERE state = 'ready')::bigint AS ready, count(*) FILTER (WHERE state = 'retiring')::bigint AS retiring FROM standbys WHERE node_id = $node".query_one<StandbyCounts>()?
+}

@@ -5,6 +5,7 @@ store.a Brokered secret keeps its rule and placeholder, its value changes the pr
 store.a call of pull_request carries its title and description byte for byte to one pull request, asked once its landing pushed, and each call's end is audited at most twenty a turn
 store.a call of the next turn is taken once the turn of a landing still asking is over, unless its person said yes in time
 store.a capture registered a day after its upload keeps its manifest, whenever the deletes of that upload come
+store.a claimed standby feeds straight into open_ask, record_status, and report_removed under its b- name
 store.a cursor that is not one is refused, and another cluster's is stale
 store.a database migrated past what this program knows is refused, and an older one is migrated
 store.a delete the store refuses is tried again later, and the trash says why
@@ -130,9 +131,11 @@ store.the idle stop: due after its time with nothing asked, stops as a person's 
 store.the last owner stays, and leaving one's only organization is refused
 store.the lease: the first holder takes it, keeps its epoch, and another takes it only by force with the heads
 store.the migrations make every table, apply once and stay recorded
+store.the standby conformance check catches a planted DB trigger bug
 store.the store's abandon of a workspace that never held its worktree, and its placement, take the model's every step
 store.the store's ledger writers take the model's every step, from every state of the small space
 store.the store's ledger writers take the model's steps along seeded walks at the full bounds
+store.the store's standby writers take the standby model's every step from every reachable state
 store.the terminals a server that died left open are closed as lost at the next start, once
 store.two asks of one branch moments apart, into the default branch and into it by name, are one pull request, and a row that would be a second is settled as the one there
 store.what metrics read of the database: the queue and its oldest, and only sessions whose save failed as work at risk, aged from the first failure

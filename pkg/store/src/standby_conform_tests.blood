@@ -1,0 +1,256 @@
+namespace store
+
+// Conformance of `pkg/store`'s Postgres standby writers against `standby.model.StandbyModel`,
+// plus planted DB trigger faults and atomic claim / workspace-creation tests. Tagged `db`.
+
+priv fn sb_store_acts() -> Vec<standby.model.Act> {
+    [
+        .SrvRecvReady,
+        .SrvRecvLost,
+        .SrvRetire { reason: .TargetLowered },
+        .SrvRetire { reason: .ImageChanged },
+        .SrvClaim { session: 1 },
+        .SrvClaim { session: 2 },
+        .SrvRecvRetired,
+        .SrvForgetNode,
+    ]
+}
+
+priv fn sb_act_name(a: standby.model.Act) -> str { verify.Named.action_name(standby.model.StandbyModel {}, a) }
+
+priv fn img_str(img: u8) -> str {
+    if img == 1 { "sha256:img-1" } else if img == 2 { "sha256:img-2" } else { "" }
+}
+
+priv fn img_tag_of(s: str) -> u32 {
+    if s == "sha256:img-1" { 1 } else if s == "sha256:img-2" { 2 } else { 0 }
+}
+
+priv struct SbBench {
+    sb_id: str
+    sb_name: str
+    s1: str
+    s2: str
+}
+
+priv fn sb_bench() -> SbBench needs { sql.Db } fails { sql.Error } {
+    let _ = migrate()?
+    let ada = create_person("Ada", key_of(1), "")?
+    let project = p_create_project(ada.id, "web", ["/tmp/repo"])?
+    let s1 = (p_create_session(ada.id, project.id, "")? ?? fail sql.Error.NotFound).id
+    let s2 = (p_create_session(ada.id, project.id, "")? ?? fail sql.Error.NotFound).id
+    let sb = warm_standby("n1", "mend-base:test")?
+    SbBench { sb_id: sb.id, sb_name: sb.name, s1, s2 }
+}
+
+priv fn sb_session_of(b: SbBench, s: u8) -> str { if s == 1 { b.s1.clone() } else { b.s2.clone() } }
+
+/// Sets the Postgres standby row (and any claimed `workspaces` row) to model state `w`, marking
+/// the writer as `test` so planted DB trigger faults ignore test setup.
+priv fn set_sb_state(b: SbBench, w: standby.model.World) needs { sql.Db } fails { sql.Error } {
+    let (sb_id, sb_name, s1, s2) = (b.sb_id.clone(), b.sb_name.clone(), b.s1.clone(), b.s2.clone())
+    sql.tx({ mut tx =>
+        let _ = tx.exec(sql"SELECT set_config('mend.writer', 'test', true)")?
+        let _ = tx.exec(sql"UPDATE standbys SET state = 'warming', image_id = '', retire_token = 0, retire_reason = '', next_token = 1, session_id = NULL, workspace_id = NULL, ready_at = NULL, claimed_at = NULL, retiring_at = NULL, retired_at = NULL WHERE id = $sb_id::uuid")?
+        let _ = tx.exec(sql"DELETE FROM workspace_asks WHERE workspace_id IN (SELECT id FROM workspaces WHERE session_id IN ($s1::uuid, $s2::uuid))")?
+        let _ = tx.exec(sql"DELETE FROM workspaces WHERE session_id IN ($s1::uuid, $s2::uuid)")?
+        let wid_opt: Option<str> = if w.ws_row && w.claimed_by != 0 {
+            let sid = sb_session_of(b, w.claimed_by)
+            .Some(tx.scalar<str>(sql"INSERT INTO workspaces (session_id, node_id, name, inc) VALUES ($sid::uuid, 'n1', $sb_name, 1) RETURNING id::text")?)
+        } else {
+            .None
+        }
+        let (st, tok, reason): (str, i64, str) = match w.row.state {
+            .Warming => ("warming", 0, ""),
+            .Ready => ("ready", 0, ""),
+            .Claimed => ("claimed", 0, ""),
+            .Retiring { token } => ("retiring", token.to_i64(), w.row.reason.as_str()),
+            .Retired { reason: why } => ("retired", 0, why.as_str()),
+        }
+        let img = img_str(w.row.image.to_u8())
+        let nt = w.row.next_token.to_i64()
+        match wid_opt {
+            .Some(wid) if st == "claimed" => {
+                let sid = sb_session_of(b, w.claimed_by)
+                let _ = tx.exec(sql"UPDATE standbys SET state = 'claimed', image_id = $img, retire_token = 0, retire_reason = '', next_token = $nt, session_id = $sid::uuid, workspace_id = $wid::uuid, claimed_at = now() WHERE id = $sb_id::uuid")?
+            },
+            _ => {
+                let _ = tx.exec(sql"UPDATE standbys SET state = $st, image_id = $img, retire_token = $tok, retire_reason = $reason, next_token = $nt WHERE id = $sb_id::uuid")?
+            },
+        }
+    })?
+}
+
+priv fn sb_edge(m: standby.model.StandbyModel, b: SbBench, s: standby.model.World, a: standby.model.Act) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    // Check both accepted and refused server actions against Postgres.
+    let stepped = standby.model.step_raw(m, s, a)
+    let want: standby.model.World = match stepped {
+        .Some(n) => n,
+        .None => {
+            // Only test refused transitions when their wire precondition is present (or it's a
+            // direct server action like SrvClaim / SrvRetire / SrvForgetNode).
+            let testable = match a {
+                .SrvRecvReady => s.ready_wire != 0,
+                .SrvRecvLost => s.lost_wire,
+                .SrvRecvRetired => s.retired_tok != 0,
+                .SrvClaim { .. } | .SrvForgetNode => true,
+                .SrvRetire { reason } => reason != .ImageChanged || (s.row.state == .Ready && s.row.image != s.current_img.to_u32()),
+                _ => false,
+            }
+            if !testable { return .None }
+            // Skip if the model refused solely due to `max_tokens` bound.
+            if (a is .SrvRetire { .. } || a == .SrvRecvLost || a == .SrvRecvReady) && s.row.next_token > m.max_tokens { return .None }
+            s
+        },
+    }
+    set_sb_state(b, s)?
+    match a {
+        .SrvRecvReady => { let _ = standby_ready(StandbyReadyIn { id: b.sb_id.clone(), node: "n1", image_id: img_str(s.ready_wire), current_image_id: img_str(s.current_img) })? },
+        .SrvRecvLost => { let _ = standby_retire(b.sb_id, .Lost)? },
+        .SrvRetire { reason } => { let _ = standby_retire(b.sb_id, reason)? },
+        .SrvClaim { session } => { let _ = claim_standby(sb_session_of(b, session), "n1", img_str(s.current_img))? },
+        .SrvRecvRetired => { let _ = standby_complete_retire(b.sb_id, "n1", s.retired_tok, s.retired_out)? },
+        .SrvForgetNode => { let _ = standby_forget_node("n1")? },
+        _ => return .None,
+    }
+    let .Some(got_sb) = standby_row(b.sb_id)? else { return .Some("standby row vanished") }
+    let got_row = got_sb.to_row(img_tag_of(got_sb.image_id))
+    let got_ws = sql"SELECT EXISTS (SELECT 1 FROM workspaces WHERE node_id = 'n1' AND name = ${b.sb_name} AND removal <> 'removed')".scalar<bool>()?
+    let got_claimed: u8 = if got_sb.session_id == b.s1 { 1 } else if got_sb.session_id == b.s2 { 2 } else { 0 }
+    let said: str = ""
+    if got_row != want.row { said.push("row: store=${std.text.show(got_row)}, model=${std.text.show(want.row)}") }
+    if got_ws != want.ws_row { said.push("${if said.is_empty() { "" } else { "; " }}ws_row: store=$got_ws, model=${want.ws_row}") }
+    if got_claimed != want.claimed_by { said.push("${if said.is_empty() { "" } else { "; " }}claimed_by: store=$got_claimed, model=${want.claimed_by}") }
+    if said.is_empty() { .None } else { .Some("${sb_act_name(a)} from ${std.text.show(s.row)}: $said") }
+}
+
+priv fn sb_conform_whole(m: standby.model.StandbyModel, b: SbBench) -> (u64, Vec<str>) needs { sql.Db } {
+    let ex = verify.spec<standby.model.StandbyModel, standby.model.World, standby.model.Act>(m).try_explore(.{ name: "standby-pg" })
+    let space = ex.space
+    let bad: Vec<str> = []
+    let edges: u64 = 0
+    let seen: Set<str> = Set.new()
+    for i in 0u64..space.states_len() {
+        let .Some(s) = space.get_cloned(i) else { continue }
+        for a in sb_store_acts() {
+            let key = "${std.text.show(s.row)}|${s.ws_row}|${s.claimed_by}|${s.current_img}|${s.ready_wire}|${s.lost_wire}|${s.retired_tok}|${std.text.show(s.retired_out)}|${std.text.show(a)}"
+            if !seen.insert(key) { continue }
+            let r = try sb_edge(m, b, s, a)
+            let said = match r {
+                .Ok(.None) => { edges += 1; continue },
+                .Ok(.Some(x)) => x,
+                .Err(e) => "${sb_act_name(a)} from ${std.text.show(s.row)}: store error ${std.text.show(e)}",
+            }
+            edges += 1
+            if bad.len() < 10 { bad.push(said) }
+        }
+    }
+    (edges, bad)
+}
+
+/// Planted DB fault: a trigger that silently leaves `next_token` unincremented on retire.
+priv const FAULT_SB_NEXT_TOKEN: str = r#"
+CREATE FUNCTION test_sb_keep_next_token() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('mend.writer', true) IS DISTINCT FROM 'test' THEN NEW.next_token := OLD.next_token; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER test_sb_keep_next_token BEFORE UPDATE ON standbys FOR EACH ROW EXECUTE FUNCTION test_sb_keep_next_token();
+"#
+
+priv fn sb_conform_with(url: str, fault: str) -> (u64, Vec<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { ControlError, sql.Error } {
+    let (base, db, pool) = scratch_pool(url, 2)?
+    let got = try {
+        let b = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { sb_bench() catch { e => fail ControlError.Db { why: std.text.show(e) } } }
+        if !fault.is_empty() {
+            let config = base.clone()
+            config.database = db.clone()
+            let admin = provide { tls.Disabled, crypto.Unaudited } { pg.connect(config) catch { e => fail ControlError.Db { why: describe(e) } } }
+            let planted = provide { tls.Disabled } { try admin.simple_query(fault) }
+            provide { tls.Disabled } { admin.close() }
+            if planted.is_err() { fail ControlError.Db { why: "the standby fault was not planted" } }
+        }
+        provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { sb_conform_whole(standby.model.StandbyModel {}, b) }
+    }
+    provide { tls.Disabled } { pool.close() }
+    drop_scratch(base, db)?
+    if got is .Err(ControlError.Db { why }) { std.sys.Stdio.eprintln("standby conformance did not run: $why") }
+    got?
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "the store's standby writers take the standby model's every step from every reachable state" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("standby conformance") else {
+            assert database_unset()
+            return
+        }
+        let (edges, bad) = sb_conform_with(url, "")?
+        std.sys.Stdio.eprintln("standby conformance: $edges steps of the store's against the model's")
+        for b in bad { std.sys.Stdio.eprintln("differs: $b") }
+        assert edges > 50
+        assert bad.is_empty()
+    }
+}
+
+@tag("db")
+@timeout(ms: 600_000)
+test "the standby conformance check catches a planted DB trigger bug" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("standby conformance, fault") else {
+            assert database_unset()
+            return
+        }
+        let (_, bad) = sb_conform_with(url, FAULT_SB_NEXT_TOKEN)?
+        assert !bad.is_empty()
+    }
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a claimed standby feeds straight into open_ask, record_status, and report_removed under its b- name" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("standby claim to removal") else {
+            assert database_unset()
+            return
+        }
+        let (base, db, pool) = scratch_pool(url, 2)?
+        let res = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } { try {
+            let (_, sid, _) = a_session()?
+            let sb = warm_standby("n1", "mend-base:test")?
+            assert standby.is_standby_name(sb.name)
+            let .Some(ready) = standby_ready(StandbyReadyIn { id: sb.id.clone(), node: "n1", image_id: "sha256:img-1", current_image_id: "sha256:img-1" })? else { fail sql.Error.NotFound }
+            assert ready.state == "ready"
+            // Claim atomically creates the workspaces row under `b-...` and marks the standby claimed.
+            let ClaimResult.Claimed { standby_id, workspace_id, name, inc } = claim_standby(sid, "n1", "sha256:img-1")? else { fail sql.Error.NotFound }
+            assert standby_id == sb.id && name == sb.name && inc == 1
+            // A second claim for the same session sees AlreadyHasWorkspace and does not claim another.
+            let sb2 = warm_standby("n1", "mend-base:test")?
+            let _ = standby_ready(StandbyReadyIn { id: sb2.id.clone(), node: "n1", image_id: "sha256:img-1", current_image_id: "sha256:img-1" })?
+            assert claim_standby(sid, "n1", "sha256:img-1")? == ClaimResult.AlreadyHasWorkspace { workspace_id: workspace_id.clone(), name: name.clone(), inc: 1 }
+            // `open_ask` reuses the claimed workspace row with its `b-...` name.
+            let .Opened { workspace: asked_ws, inc: asked_inc, ask, .. } = open_ask(sid, "n1", "turn", "t1")? else { fail sql.Error.NotFound }
+            assert asked_ws == name && asked_inc == 1 && ask == 1
+            // `record_status` matches the `b-...` workspace name and rejects a mismatched name.
+            assert record_status(StatusIn { session: sid.clone(), node: "n1", workspace: "s-wrong", inc: 1, saved: false, taken: 1, seq: 1 })? is .None
+            assert record_status(StatusIn { session: sid.clone(), node: "n1", workspace: name.clone(), inc: 1, saved: false, taken: 1, seq: 1 })? == .Some(removal.Label.Kept)
+            // `standby_retire` and `standby_forget_node` never touch the claimed standby.
+            assert standby_retire(sb.id, .Lost)? is .None
+            assert standby_forget_node("n1")? == 1 // only sb2 (ready) was forgotten
+            assert (standby_row(sb.id)? ?? fail sql.Error.NotFound).state == "claimed"
+            assert (standby_row(sb2.id)? ?? fail sql.Error.NotFound).state == "retired"
+            // Removal works cleanly under the `b-...` name via `pkg/removal`.
+            let _ = move_session(sid, "n1", "n2", "moved")?
+            assert abandon_never_held(workspace_id)?
+            let .Some(tok) = authorize_removal(workspace_id, (workspace_row(workspace_id)? ?? fail sql.Error.NotFound).version)? else { fail sql.Error.NotFound }
+            assert issue_removal(workspace_id, tok)?
+            assert !report_removed(sid, "n1", 1, tok.to_u64(), .Acted, "s-wrong")?
+            assert report_removed(sid, "n1", 1, tok.to_u64(), .Acted, name)?
+            assert (workspace_row(workspace_id)? ?? fail sql.Error.NotFound).removal == "removed"
+        } }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, db)?
+        res?
+    }
+}

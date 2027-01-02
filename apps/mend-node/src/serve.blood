@@ -468,7 +468,7 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
             let why = terminal_problem(d.root, session, inc)
             let again = if attach { attach_problem(d.root, session, id, inc) } else { "" }
             let refused = if !why.is_empty() { why } else if !again.is_empty() { again } else {
-                let ws = workspace_of(session)
+                let ws = session_workspace(d.root, session)
                 let rec: Option<WorkspaceRecord> = load_workspace(workspace_dir(d.root, ws)) ?? .None
                 let user = match rec { .Some(r) => r.user.clone(), .None => "" }
                 let env = terminal_env(user, env_of(env_held(d, session)))
@@ -546,7 +546,7 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
             // A slot is started for a policy alone only for a workspace here that runs on: never
             // for one not here, nor for one whose removal is being acted on, whose session the
             // remover lets go. The book keeps it, and the next slot started for the session takes it.
-            if seated || net_wakes(d.root, workspace_of(session)) { route(mut d, inboxes, session, m) }
+            if seated || net_wakes(d.root, session_workspace(d.root, session)) { route(mut d, inboxes, session, m) }
         },
         .Env { session, revision, env, direct_revision, brokered, version } => on_env(mut d, inboxes, session, EnvNow { revision, vars: env, direct_revision, brokered, version }),
         .Tools { session, token, tools } => on_tools(mut d, inboxes, session, ToolsNow { token, tools }),
@@ -925,7 +925,7 @@ priv fn run_link(q: telemetry.export.Queue, cfg: Serve, srv: Server, token_file:
                     // proxy's word: the server shows it in effect from this. A workspace not here is
                     // asked nothing; past the hello's budget the rest say 0, which the server
                     // answers by sending the policy again.
-                    let ws = workspace_of(id)
+                    let ws = session_workspace(d.root, id)
                     let wait = if here.contains(ws) { hello_look_ms(now_ms() - looks_from) } else { 0 }
                     let at = if wait > 0 { runtime.Runtime.network_at(ws, wait) } else { runtime.NetAt {} }
                     marks.push(nodeproto.Mark { session: id.clone(), last: mine.last, login: login_held(d.root, id), git: git_held(d.root, id), network: if at.on { at.serial } else { 0 }, running: here.lookup(ws) ?? false })

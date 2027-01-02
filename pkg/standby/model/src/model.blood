@@ -1,0 +1,357 @@
+namespace standby.model
+
+// Exhaustive model of one standby workspace (`b-1`) across server, Postgres, wire, and node:
+// - Two competing sessions (1 and 2) racing to claim `b-1`
+// - Reconciler retiring on target drop, drain, or image upgrade (image 1 -> 2)
+// - Delayed/reordered wire messages: StandbyWarm, StandbyRetire, Run(b-1), StandbyReady,
+//   StandbyLost, StandbyRetired
+// - Standby dying mid-warm or while Ready (`NodeDie`), putting `StandbyLost` on the wire where it
+//   can cross an atomic `Claim` + `Run(b-1)`: the node persists binding to `b-1` under lock first,
+//   tears down the broken runtime under that lock, and cold-boots fresh under the SAME `b-1` name
+//   (never falling back to `s-<session>`), while the server ignores `StandbyLost` on `Claimed`
+// - Node crashes (`NodeRestart`: keeps on-disk `node_bound` + `node_work`, turns mid-warm boot into
+//   a Dead on-disk remnant reported by `Hello` so `StandbyRetire` cleans it up) and server restarts
+//   (`ServerRestart`: re-sends in-flight `StandbyRetire` or `Run`)
+// - Operator `forget-node` (`SrvForgetNode`)
+// - Four planted bugs (`verify.breaks`) proving the model catches SLNT-823, late-ready revival,
+//   double-claim, and missing node bind-check.
+
+/// What the node's runtime holds for workspace `b-1`.
+@derive(Copy, Eq, Hash, Show)
+pub enum NodeRuntime {
+    /// No container/VM/files on disk.
+    Absent
+    /// Booting container/VM + closed proxy.
+    Warming
+    /// Running with clean guest + closed proxy, unbound.
+    RunningClean
+    /// Died or crashed mid-warm; remnant on disk until removed or cold-rebuilt on Run.
+    Dead
+    /// Bound to a session and running session work (either via standby hit or cold-rebuilt b-1).
+    RunningWork
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct World {
+    /// Postgres `standbys` row.
+    pub row: standby.Row = standby.Row {}
+    /// Postgres `workspaces` row for `b-1` (inserted atomically with `Claimed`).
+    pub ws_row: bool = false
+    /// Session that claimed `b-1` on the server (0 = none, 1 or 2).
+    pub claimed_by: u8 = 0
+    /// The node's current expected image id (1, upgrades to 2 at most once).
+    pub current_img: u8 = 1
+    /// Whether `StandbyWarm` was sent to the node.
+    pub warm_sent: bool = true
+    /// Token of `StandbyRetire` in flight to the node (0 = none).
+    pub retire_sent: u32 = 0
+    /// Ghost: whether a `StandbyRetire` was ever issued for this standby.
+    pub retire_ever: bool = false
+    /// Session id of `Run(b-1)` in flight to the node (0 = none, 1 or 2).
+    pub run_sent: u8 = 0
+    /// Image id of `StandbyReady` in flight to the server (0 = none, 1 or 2).
+    pub ready_wire: u8 = 0
+    /// `StandbyLost` in flight to the server (can cross `Run`).
+    pub lost_wire: bool = false
+    /// Token of `StandbyRetired` in flight to the server (0 = none).
+    pub retired_tok: u32 = 0
+    pub retired_out: standby.RetireOutcome = .Removed
+    /// Node runtime state and image.
+    pub node_rt: NodeRuntime = .Absent
+    pub node_img: u8 = 0
+    /// Node on-disk binding under workspace lock (0 = unbound standby, 1 or 2 = bound session).
+    pub node_bound: u8 = 0
+    /// Whether the workspace has run or holds session work.
+    pub node_work: bool = false
+    /// Ghost: node hit a clean standby on Run.
+    pub hit: bool = false
+    /// Ghost: `StandbyLost` crossed `Run` — node tore down dead runtime and cold-booted under `b-1`.
+    pub miss_rebuilt: bool = false
+    /// Ghost: a standby discard destroyed a claimed, ws_row, bound, or working workspace.
+    pub discarded_claimed: bool = false
+    /// Ghost: a standby was claimed twice.
+    pub double_claimed: bool = false
+    /// Ghost: a retiring/retired standby (or one with `retire_ever`) was claimed.
+    pub claimed_retiring: bool = false
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Act {
+    NodeWarmStart
+    NodeWarmReady
+    NodeDie
+    SrvRecvReady
+    SrvRecvLost
+    ImageUpgrade
+    SrvRetire { reason: standby.RetireReason }
+    SrvClaim { session: u8 }
+    NodeBindOnRun
+    NodeExecRetire
+    SrvRecvRetired
+    SrvForgetNode
+    NodeRestart
+    ServerRestart
+    /// For testing node defense-in-depth alone: simulates a spurious/stale `StandbyRetire` arriving
+    /// at the node after it bound `b-1` to a session.
+    SpuriousRetire
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct StandbyModel {
+    pub max_tokens: u32 = 2
+    /// Enables `SpuriousRetire` to exercise the node's bind-check defense-in-depth.
+    pub spurious_retire: bool = false
+    /// Planted bug (SLNT-823): `SrvRecvLost` overwrites `Claimed` -> `Retiring` and sends discard.
+    pub mutant_overwrite_claimed: bool = false
+    /// Planted bug: late `StandbyReady` revives `Retiring` back to `Ready`.
+    pub mutant_revive_retiring: bool = false
+    /// Planted bug: `SrvClaim` does not check `state == Ready` and allows claiming `Claimed`.
+    pub mutant_double_claim: bool = false
+    /// Planted bug: node executes `StandbyRetire` without checking on-disk `node_bound`.
+    pub mutant_node_retire_without_bind_check: bool = false
+}
+
+/// Pure transition of `StandbyModel`, exposed so `pkg/store` conformance tests can drive the exact
+/// same server-side steps against Postgres.
+pub fn step_raw(m: StandbyModel, s: World, a: Act) -> Option<World> {
+    let n = s
+    match a {
+        .NodeWarmStart => {
+            if !s.warm_sent || s.node_rt != .Absent || s.node_bound != 0 { return .None }
+            n.warm_sent = false
+            n.node_rt = .Warming
+            n.node_img = s.current_img
+        },
+        .NodeWarmReady => {
+            if s.node_rt != .Warming { return .None }
+            n.node_rt = .RunningClean
+            n.ready_wire = s.node_img
+        },
+        .NodeDie => {
+            if s.node_rt != .Warming && s.node_rt != .RunningClean { return .None }
+            n.node_rt = .Dead
+            n.lost_wire = true
+        },
+        .SrvRecvReady => {
+            if s.ready_wire == 0 { return .None }
+            let img = s.ready_wire.to_u32()
+            n.ready_wire = 0
+            if m.mutant_revive_retiring && s.row.state is .Retiring { .. } {
+                n.row.state = .Ready
+                n.row.image = img
+                return .Some(n)
+            }
+            let next = s.row.ready(img, s.current_img.to_u32())
+            if next.state is .Retiring { token } && !(s.row.state is .Retiring { .. }) {
+                if token > m.max_tokens { return .None }
+                n.retire_sent = token
+                n.retire_ever = true
+            }
+            n.row = next
+        },
+        .SrvRecvLost => {
+            if !s.lost_wire { return .None }
+            n.lost_wire = false
+            if m.mutant_overwrite_claimed && s.row.state == .Claimed {
+                let tok = s.row.next_token
+                if tok > m.max_tokens { return .None }
+                n.row.state = .Retiring { token: tok }
+                n.row.reason = .Lost
+                n.row.next_token = tok + 1
+                n.retire_sent = tok
+                n.retire_ever = true
+                return .Some(n)
+            }
+            if s.row.retire(.Lost) is .Some((next, tok)) {
+                if tok > m.max_tokens { return .None }
+                n.row = next
+                n.retire_sent = tok
+                n.retire_ever = true
+            }
+        },
+        .ImageUpgrade => {
+            if s.current_img >= 2 { return .None }
+            n.current_img = 2
+        },
+        .SrvRetire { reason } => {
+            if reason == .ImageChanged && (s.row.state != .Ready || s.row.image == s.current_img.to_u32()) { return .None }
+            let .Some((next, tok)) = s.row.retire(reason) else { return .None }
+            if tok > m.max_tokens { return .None }
+            n.row = next
+            n.retire_sent = tok
+            n.retire_ever = true
+        },
+        .SrvClaim { session } => {
+            if session != 1 && session != 2 { return .None }
+            if m.mutant_double_claim && s.row.state == .Claimed && s.claimed_by != session {
+                n.double_claimed = true
+                n.claimed_by = session
+                n.run_sent = session
+                return .Some(n)
+            }
+            let .Some(next) = s.row.claim(s.current_img.to_u32()) else { return .None }
+            if s.retire_ever || s.row.state is .Retiring { .. } || s.row.state is .Retired { .. } { n.claimed_retiring = true }
+            if s.claimed_by != 0 { n.double_claimed = true }
+            n.row = next
+            n.ws_row = true
+            n.claimed_by = session
+            n.run_sent = session
+        },
+        .NodeBindOnRun => {
+            if s.run_sent == 0 { return .None }
+            let sid = s.run_sent
+            n.run_sent = 0
+            // Persist binding under workspace lock FIRST (fences any late StandbyRetire).
+            if s.node_bound != 0 && s.node_bound != sid {
+                n.double_claimed = true
+                return .Some(n)
+            }
+            n.node_bound = sid
+            if s.node_rt == .RunningClean {
+                n.hit = true
+            } else if s.node_rt != .RunningWork {
+                // StandbyLost crossed Run (or warm never finished): tear down broken runtime under
+                // the same lock and cold-boot fresh under the SAME name `b-1`.
+                n.miss_rebuilt = true
+            }
+            n.node_rt = .RunningWork
+            n.node_work = true
+        },
+        .NodeExecRetire => {
+            if s.retire_sent == 0 { return .None }
+            let tok = s.retire_sent
+            n.retire_sent = 0
+            // Node defense-in-depth: refuse StandbyRetire if already bound on disk.
+            if s.node_bound != 0 && !m.mutant_node_retire_without_bind_check {
+                n.retired_tok = tok
+                n.retired_out = .Bound
+                return .Some(n)
+            }
+            let was_present = s.node_rt != .Absent
+            if s.ws_row || s.claimed_by != 0 || s.node_bound != 0 || s.node_work { n.discarded_claimed = true }
+            n.node_rt = .Absent
+            n.node_img = 0
+            n.node_bound = 0
+            n.node_work = false
+            n.warm_sent = false
+            n.retired_tok = tok
+            n.retired_out = if was_present { .Removed } else { .Gone }
+        },
+        .SrvRecvRetired => {
+            if s.retired_tok == 0 { return .None }
+            let tok = s.retired_tok
+            let out = s.retired_out
+            n.retired_tok = 0
+            if s.row.complete_retire(tok, out) is .Some(next) { n.row = next }
+        },
+        .SrvForgetNode => {
+            let .Some(next) = s.row.forget() else { return .None }
+            n.row = next
+            n.retire_sent = 0
+        },
+        .NodeRestart => {
+            // Node crashes & restarts: keeps on-disk `node_bound` and `node_work`. Any in-progress
+            // Warming becomes a Dead on-disk remnant; Hello re-reports unbound `b-*` directories.
+            if s.node_rt == .Warming { n.node_rt = .Dead }
+            if n.node_bound == 0 {
+                if n.node_rt == .RunningClean { n.ready_wire = n.node_img }
+                if n.node_rt == .Dead { n.lost_wire = true }
+            }
+            if n == s { return .None }
+        },
+        .ServerRestart => {
+            // Server crashes & restarts: keeps Postgres (`row`, `ws_row`, `claimed_by`), re-sends
+            // pending Retire or Run on reconnect.
+            let changed = false
+            if s.row.state is .Retiring { token } && s.retire_sent != token {
+                n.retire_sent = token
+                changed = true
+            }
+            if s.ws_row && s.claimed_by != 0 && s.node_bound == 0 && s.run_sent == 0 {
+                n.run_sent = s.claimed_by
+                changed = true
+            }
+            if !changed { return .None }
+        },
+        .SpuriousRetire => {
+            if !m.spurious_retire || s.node_bound == 0 || s.retire_sent != 0 { return .None }
+            let tok = s.row.next_token
+            if tok > m.max_tokens { return .None }
+            n.retire_sent = tok
+        },
+    }
+    .Some(n)
+}
+
+impl verify.Named<Act> for StandbyModel {
+    fn action_name(_m: StandbyModel, a: Act) -> str {
+        match a {
+            .NodeWarmStart => "node_warm_start",
+            .NodeWarmReady => "node_warm_ready",
+            .NodeDie => "node_die",
+            .SrvRecvReady => "srv_recv_ready",
+            .SrvRecvLost => "srv_recv_lost",
+            .ImageUpgrade => "image_upgrade",
+            .SrvRetire { .. } => "srv_retire",
+            .SrvClaim { .. } => "srv_claim",
+            .NodeBindOnRun => "node_bind_on_run",
+            .NodeExecRetire => "node_exec_retire",
+            .SrvRecvRetired => "srv_recv_retired",
+            .SrvForgetNode => "srv_forget_node",
+            .NodeRestart => "node_restart",
+            .ServerRestart => "server_restart",
+            .SpuriousRetire => "spurious_retire",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for StandbyModel {
+    fn init(_m: StandbyModel, mut out: Vec<World>) { out.push(World {}) }
+
+    fn actions(m: StandbyModel, s: World, mut out: Vec<Act>) {
+        if s.warm_sent && s.node_rt == .Absent && s.node_bound == 0 { out.push(.NodeWarmStart) }
+        if s.node_rt == .Warming { out.push(.NodeWarmReady) }
+        if s.node_rt == .Warming || s.node_rt == .RunningClean { out.push(.NodeDie) }
+        if s.ready_wire != 0 { out.push(.SrvRecvReady) }
+        if s.lost_wire { out.push(.SrvRecvLost) }
+        if s.current_img < 2 { out.push(.ImageUpgrade) }
+        if s.row.state == .Warming || s.row.state == .Ready {
+            out.push(.SrvRetire { reason: .TargetLowered })
+            if s.row.state == .Ready && s.row.image != s.current_img.to_u32() { out.push(.SrvRetire { reason: .ImageChanged }) }
+        }
+        if s.row.state == .Ready || (m.mutant_double_claim && s.row.state == .Claimed) {
+            out.push(.SrvClaim { session: 1 })
+            out.push(.SrvClaim { session: 2 })
+        }
+        if s.run_sent != 0 { out.push(.NodeBindOnRun) }
+        if s.retire_sent != 0 { out.push(.NodeExecRetire) }
+        if s.retired_tok != 0 { out.push(.SrvRecvRetired) }
+        if s.row.state == .Warming || s.row.state == .Ready || s.row.state is .Retiring { .. } { out.push(.SrvForgetNode) }
+        out.push(.NodeRestart)
+        out.push(.ServerRestart)
+        if m.spurious_retire && s.node_bound != 0 && s.retire_sent == 0 { out.push(.SpuriousRetire) }
+    }
+
+    fn step(m: StandbyModel, s: World, a: Act) -> Option<World> { step_raw(m, s, a) }
+
+    fn check(_m: StandbyModel, s: World, mut broken: Vec<verify.FailureId>) {
+        // 1. SLNT-823 promise: a standby discard never deletes a claimed, ws_row, bound, or
+        // working workspace, and a Retiring/Retired standby row never coexists with a claim or work.
+        let retiring_with_claim = (s.row.state is .Retiring { .. } || s.row.state is .Retired { .. }) && (s.ws_row || s.claimed_by != 0 || s.node_bound != 0 || s.node_work)
+        if s.discarded_claimed || retiring_with_claim {
+            broken.push(verify.FailureId.invariant("state", .Custom("discarded a claimed or working workspace")))
+        }
+        // 2. No double claim.
+        if s.double_claimed || (s.claimed_by != 0 && s.node_bound != 0 && s.node_bound != s.claimed_by) {
+            broken.push(verify.FailureId.invariant("state", .Custom("claimed twice")))
+        }
+        // 3. No claim of a retiring/retired standby (or one for which StandbyRetire was ever issued).
+        if s.claimed_retiring {
+            broken.push(verify.FailureId.invariant("state", .Custom("claimed a retiring or retired standby")))
+        }
+        // 4. A Ready row never has a session, workspaces row, or bound work.
+        if s.row.state == .Ready && (s.ws_row || s.claimed_by != 0 || s.node_bound != 0 || s.node_work) {
+            broken.push(verify.FailureId.invariant("state", .Custom("ready row with session or workspace")))
+        }
+    }
+}

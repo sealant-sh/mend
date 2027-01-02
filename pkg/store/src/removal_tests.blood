@@ -59,7 +59,7 @@ test "asks open before they are sent, a status closes what it covers, and a save
                 // The first ask was the held session's; a turn's is the second, and the same
                 // again for the same turn.
                 assert opened_ask(open_ask(sid, "n1", "turn", "t1")?) == (1, 2)
-                assert open_ask(sid, "n1", "turn", "t1")? == AskOpened.Opened { inc: 1, ask: 2, again: true }
+                assert open_ask(sid, "n1", "turn", "t1")? == AskOpened.Opened { workspace: workspace_name(sid), inc: 1, ask: 2, again: true }
                 // The guest's status before it took the turn's ask leaves that ask open.
                 assert record_status(st(sid, "n1", 1, true, 1, 1))? == .Some(.Saving)
                 // A node answers for its own workspaces alone.

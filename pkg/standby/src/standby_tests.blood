@@ -1,0 +1,112 @@
+namespace standby
+
+test "standby names have the b- prefix and valid workspace shape" {
+    let n = name_of("12345678-90AB-CDEF-1234-567890ABCDEF")
+    assert n == "b-1234567890abcdef1234567890abcdef"
+    assert is_standby_name(n)
+    assert valid_workspace_name(n)
+    assert !is_standby_name("s-1234567890abcdef1234567890abcdef")
+    assert valid_workspace_name("s-1234567890abcdef1234567890abcdef")
+    assert !is_standby_name("b-")
+    assert !valid_workspace_name("")
+    assert !valid_workspace_name("-bad")
+    assert !valid_workspace_name("b-UPPER")
+}
+
+test "warming becomes ready only on matching image, and retires on stale image" {
+    let w = Row {}
+    assert w.claim(1) is .None
+    let ready = w.ready(1, 1)
+    assert ready.state == State.Ready && ready.image == 1
+    let stale = w.ready(1, 2)
+    assert stale.state == State.Retiring { token: 1 } && stale.reason == RetireReason.ImageChanged && stale.next_token == 2
+}
+
+test "claimed is strictly terminal for the pool" {
+    let ready = (Row {}).ready(1, 1)
+    let .Some(claimed) = ready.claim(1) else {
+        assert false
+        return
+    }
+    assert claimed.state == State.Claimed
+    // Nothing in the pool may ever claim, retire, revive, or forget a Claimed row.
+    assert claimed.claim(1) is .None
+    assert claimed.retire(.Lost) is .None
+    assert claimed.retire(.ImageChanged) is .None
+    assert claimed.retire(.Drained) is .None
+    assert claimed.retire(.TargetLowered) is .None
+    assert claimed.ready(1, 1) == claimed
+    assert claimed.complete_retire(1, .Removed) is .None
+    assert claimed.forget() is .None
+}
+
+test "retiring never revives to ready and never claims, and Bound never marks retired" {
+    let w = Row {}
+    let .Some((ret, tok)) = w.retire(.TargetLowered) else {
+        assert false
+        return
+    }
+    assert tok == 1 && ret.state == State.Retiring { token: 1 }
+    // Late ready on the wire is ignored.
+    assert ret.ready(1, 1) == ret
+    // Claim and second retire are refused.
+    assert ret.claim(1) is .None
+    assert ret.retire(.Lost) is .None
+    // Wrong token or Bound outcome does not mark retired.
+    assert ret.complete_retire(2, .Removed) is .None
+    assert ret.complete_retire(1, .Bound) is .None
+    let .Some(done) = ret.complete_retire(1, .Removed) else {
+        assert false
+        return
+    }
+    assert done.state == State.Retired { reason: .TargetLowered }
+    assert done.forget() is .None
+}
+
+test "forget writes off warming, ready, and retiring, but leaves claimed alone" {
+    let w = Row {}
+    assert w.forget() is .Some(Row { state: .Retired { reason: .Forgotten }, .. })
+    let r = w.ready(1, 1)
+    assert r.forget() is .Some(Row { state: .Retired { reason: .Forgotten }, .. })
+    let .Some((ret, _)) = r.retire(.Drained) else {
+        assert false
+        return
+    }
+    assert ret.forget() is .Some(Row { state: .Retired { reason: .Forgotten }, .. })
+    let .Some(c) = r.claim(1) else {
+        assert false
+        return
+    }
+    assert c.forget() is .None
+}
+
+test "warm_count respects target, max_sessions, retiring standbys, and memory/disk headroom" {
+    let base = PoolRoom { target: 2, connected: true, image_ready: true, max_sessions: 2, active_sessions: 0, active_standbys: 0 }
+    assert warm_count(base) == 2
+    // 1 running session + 1 ready standby on max_sessions = 2: no second standby warmed, while the
+    // 2nd session can still claim the 1 ready standby.
+    let one_each = base
+    one_each.active_sessions = 1
+    one_each.active_standbys = 1
+    assert warm_count(one_each) == 0
+    // A retiring standby counts against slots until removed.
+    let retiring = base
+    retiring.active_sessions = 1
+    retiring.retiring_standbys = 1
+    assert warm_count(retiring) == 0
+    // Drained, disconnected, or image not ready warms nothing.
+    let d = base
+    d.drained = true
+    assert warm_count(d) == 0
+    // Memory/disk limits require headroom above min_memory_mib / min_disk_mib.
+    let tight = base
+    tight.min_memory_mib = 2048
+    tight.reported = true
+    tight.free_memory_mib = 2300
+    assert warm_count(tight) == 0
+    tight.free_memory_mib = 2560
+    assert warm_count(tight) == 2
+    // Capped at MAX_TARGET.
+    let huge = PoolRoom { target: 100, connected: true, image_ready: true }
+    assert warm_count(huge) == MAX_TARGET
+}

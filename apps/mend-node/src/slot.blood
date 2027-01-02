@@ -312,7 +312,7 @@ pub struct LoginNow {
     pub refused: str
 }
 
-/// The workspace id of a session: `s-` and the hex digits of its id.
+/// The default cold workspace id of a session: `s-` and the hex digits of its id.
 pub fn workspace_of(session: str) -> str {
     let b = std.bytes.Bytes.new()
     b.push_str("s-")
@@ -321,6 +321,16 @@ pub fn workspace_of(session: str) -> str {
         if c >= 'A' && c <= 'Z' { b.push_byte(c + 32) } else if c != '-' { b.push_byte(c) }
     }
     b.to_str() ?? "s-"
+}
+
+/// The workspace name recorded on disk for `session` (`s-...` cold or `b-...` claimed standby),
+/// falling back to `workspace_of(session)` before a session has a recorded workspace.
+pub fn session_workspace(root: str, session: str) -> str needs { std.sys.Fs } {
+    let loaded: Option<SessionState> = (try load_state(session_dir(root, session))).ok() ?? .None
+    match loaded {
+        .Some(st) if !st.workspace.is_empty() && runtime.valid_id(st.workspace) => st.workspace,
+        _ => workspace_of(session),
+    }
 }
 
 priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("mend-node: $line") }
@@ -1066,7 +1076,7 @@ pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std
         // Messages for a session that failed here wait at the link again.
         let .Assign { session, gen } = m else { continue }
         let seen: u64 = 0
-        let dir = workspace_dir(cfg.ctx.root, workspace_of(session))
+        let dir = workspace_dir(cfg.ctx.root, session_workspace(cfg.ctx.root, session))
         let locked = try lock_waiting(dir)
         let outcome: Result<bool, Broke> = match move locked {
             .Err(b) => .Err(b),

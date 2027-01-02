@@ -1,0 +1,256 @@
+namespace standby
+
+// Hot standby workspaces: empty, locked-down workspaces warmed on a node ahead of any session,
+// and bound once at claim. One row per standby holds its pool lifecycle; every change to it is
+// one of these functions, run in one transaction under the row's lock.
+//
+// The ownership handoff boundary:
+// - While a standby is Warming, Ready, Retiring or Retired, no session has ever seen its name and
+//   no `workspaces` row references it. Only the pool may retire/discard it.
+// - Claiming a Ready standby transitions it to `Claimed` and inserts the session's `workspaces`
+//   row in the same transaction (locks taken in global order: sessions -> worktrees -> workspaces
+//   -> standbys). `Claimed` is strictly terminal for the pool: no reconciler, sweep, timeout,
+//   image upgrade, drain or StandbyLost can ever move `Claimed` to `Retiring` or `Retired`.
+//   From commit onward, removal belongs exclusively to `pkg/removal`.
+
+/// The most standbys a machine may keep warm at once.
+pub const MAX_TARGET: u64 = 16
+
+/// The prefix of every standby workspace name (`b-` + lowercase UUID hex).
+pub const NAME_PREFIX: str = "b-"
+
+/// The longest workspace name (matches `runtime.MAX_ID`).
+pub const MAX_NAME: u64 = 40
+
+/// The workspace name of standby `id`: `b-` and the lowercase hex digits of its UUID.
+pub fn name_of(id: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(NAME_PREFIX)
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if c >= 'A' && c <= 'Z' { b.push_byte(c + 32) } else if c != '-' { b.push_byte(c) }
+    }
+    b.to_str() ?? NAME_PREFIX
+}
+
+/// Whether `name` is a valid workspace name (matches `runtime.valid_id`: 1 to `MAX_NAME` of
+/// `a-z`, `0-9` and `-`, starting with a letter or digit).
+pub fn valid_workspace_name(name: str) -> bool {
+    if name.is_empty() || name.len() > MAX_NAME || name.byte(0) == '-' { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false }
+    }
+    true
+}
+
+/// Whether `name` has the standby workspace shape (`b-` followed by valid workspace characters).
+pub fn is_standby_name(name: str) -> bool {
+    name.starts_with(NAME_PREFIX) && name.len() > NAME_PREFIX.len() && valid_workspace_name(name)
+}
+
+/// Why an unbound standby was retired by the pool.
+@derive(Copy, Eq, Hash, Show)
+pub enum RetireReason {
+    /// The machine's standby target was lowered (or set to 0).
+    TargetLowered
+    /// The machine's workspace image moved on to a newer image id.
+    ImageChanged
+    /// The machine was drained or is being removed.
+    Drained
+    /// The node reported the standby failed to warm or died / failed its health probe.
+    Lost
+    /// The standby stayed Warming past the warm deadline.
+    Timeout
+    /// Reported on disk by the node with no matching standby or workspace row on the server.
+    Unknown
+    /// The server's owner forgot the machine.
+    Forgotten
+}
+
+pub fn RetireReason.as_str(r: RetireReason) -> str {
+    match r {
+        .TargetLowered => "target_lowered",
+        .ImageChanged => "image_changed",
+        .Drained => "drained",
+        .Lost => "lost",
+        .Timeout => "timeout",
+        .Unknown => "unknown",
+        .Forgotten => "forgotten",
+    }
+}
+
+pub fn retire_reason_from_str(s: str) -> RetireReason {
+    match s {
+        "image_changed" => .ImageChanged,
+        "drained" => .Drained,
+        "lost" => .Lost,
+        "timeout" => .Timeout,
+        "unknown" => .Unknown,
+        "forgotten" => .Forgotten,
+        _ => .TargetLowered,
+    }
+}
+
+/// What the node reported back for a `StandbyRetire` request.
+@derive(Copy, Eq, Hash, Show)
+pub enum RetireOutcome {
+    /// The unbound standby and its runtime/proxy/files were removed.
+    Removed
+    /// Nothing of it was present on the node.
+    Gone
+    /// Refused by the node: the workspace is already bound to a session on disk.
+    Bound
+}
+
+/// The pool lifecycle of one standby row.
+@derive(Copy, Eq, Hash, Show)
+pub enum State {
+    /// Allocated by the server and asked of the node to boot. Not claimable.
+    Warming
+    /// Booted on the node, guest answered probe, egress proxy loaded in closed mode. Claimable.
+    Ready
+    /// Atomically claimed by a session and handed off to `workspaces` / `pkg/removal`. Terminal.
+    Claimed
+    /// Server decided to remove this unbound standby; never claimable, never returns to Ready.
+    Retiring { token: u32 }
+    /// Node confirmed removal (or node was forgotten). Terminal.
+    Retired { reason: RetireReason }
+}
+
+/// The pool's row for one standby.
+@derive(Copy, Eq, Hash, Show)
+pub struct Row {
+    pub state: State = .Warming
+    /// The image id tag the standby was confirmed ready on (0 while Warming).
+    pub image: u32 = 0
+    /// Why retirement was started (or completed); meaningful in `Retiring` and `Retired`.
+    pub reason: RetireReason = .TargetLowered
+    /// Next retire token to issue (starts at 1, monotonically increasing).
+    pub next_token: u32 = 1
+}
+
+/// Begins retiring an unbound standby (`Warming` or `Ready`). Refused (`None`) for `Claimed`,
+/// `Retiring`, or `Retired`.
+pub fn Row.retire(r: Row, reason: RetireReason) -> Option<(Row, u32)> {
+    match r.state {
+        .Warming | .Ready => {
+            let tok = r.next_token
+            let next = r
+            next.state = .Retiring { token: tok }
+            next.reason = reason
+            next.next_token = tok + 1
+            .Some((next, tok))
+        },
+        .Claimed | .Retiring { .. } | .Retired { .. } => .None,
+    }
+}
+
+/// Records the node's `StandbyReady` for image `image`, against the node's current expected image
+/// `current_image`. Only `Warming` transitions: matching image becomes `Ready`, stale image moves
+/// directly to `Retiring(.ImageChanged)`. All other states (including `Retiring` and `Claimed`)
+/// ignore late `StandbyReady` and never revive or alter state.
+pub fn Row.ready(r: Row, image: u32, current_image: u32) -> Row {
+    if r.state != State.Warming { return r }
+    if image == 0 || current_image == 0 || image != current_image {
+        return match r.retire(.ImageChanged) {
+            .Some((next, _)) => next,
+            .None => r,
+        }
+    }
+    let next = r
+    next.state = .Ready
+    next.image = image
+    next
+}
+
+/// Claims a `Ready` standby on `current_image` for a session. Returns `None` for any other state
+/// (`Warming`, `Claimed`, `Retiring`, `Retired`) or a stale image. Once `Claimed`, no pool
+/// transition ever acts on this row again.
+pub fn Row.claim(r: Row, current_image: u32) -> Option<Row> {
+    if r.state != State.Ready { return .None }
+    if r.image == 0 || current_image == 0 || r.image != current_image { return .None }
+    let next = r
+    next.state = .Claimed
+    .Some(next)
+}
+
+/// Completes a `Retiring` standby when the node answers for `token`. `Removed` and `Gone` move to
+/// `Retired`; `Bound` (node defense-in-depth refusal) is never marked `Retired`.
+pub fn Row.complete_retire(r: Row, token: u32, outcome: RetireOutcome) -> Option<Row> {
+    let .Retiring { token: want } = r.state else { return .None }
+    if token != want { return .None }
+    match outcome {
+        .Removed | .Gone => {
+            let next = r
+            next.state = .Retired { reason: r.reason }
+            .Some(next)
+        },
+        .Bound => .None,
+    }
+}
+
+/// Writes off an unbound standby (`Warming`, `Ready`, or `Retiring`) when its machine is forgotten
+/// by the operator. `Claimed` standbys belong to `workspaces` / `pkg/removal` and are untouched.
+pub fn Row.forget(r: Row) -> Option<Row> {
+    match r.state {
+        .Warming | .Ready | .Retiring { .. } => {
+            let next = r
+            next.state = .Retired { reason: .Forgotten }
+            next.reason = .Forgotten
+            .Some(next)
+        },
+        .Claimed | .Retired { .. } => .None,
+    }
+}
+
+/// What the server knows of a machine when deciding whether to warm additional standbys.
+/// Note: a `Ready` standby is claimable capacity, not a busy session — `session.fit` counts only
+/// `active_sessions` against `max_sessions`, while warming checks `active_sessions + live_standbys
+/// < max_sessions` and keeps memory/disk headroom above `min_memory_mib` / `min_disk_mib` so
+/// standbys never block a session from fitting and claiming them.
+@derive(Eq, Hash, Show)
+pub struct PoolRoom {
+    /// Configured `nodes.standby_target` (capped at `MAX_TARGET`).
+    pub target: u64 = 0
+    /// Standbys currently `Warming` or `Ready` on this machine (on the current image).
+    pub active_standbys: u64 = 0
+    /// Standbys currently `Retiring` on this machine (still releasing resources).
+    pub retiring_standbys: u64 = 0
+    /// Active sessions currently placed on this machine.
+    pub active_sessions: u64 = 0
+    /// Effective session limit (0 for no limit).
+    pub max_sessions: u64 = 0
+    pub connected: bool = false
+    pub drained: bool = false
+    pub image_ready: bool = false
+    pub min_memory_mib: u64 = 0
+    pub min_disk_mib: u64 = 0
+    pub reported: bool = false
+    pub free_memory_mib: u64 = 0
+    pub free_disk_mib: u64 = 0
+    /// Headroom kept above `min_memory_mib` / `min_disk_mib` when warming a new standby.
+    pub reserve_memory_mib: u64 = 512
+    pub reserve_disk_mib: u64 = 1024
+}
+
+/// How many new standbys to warm right now on a machine described by `r`.
+pub fn warm_count(r: PoolRoom) -> u64 {
+    if !r.connected || r.drained || !r.image_ready || r.target == 0 { return 0 }
+    let want = std.num.min(r.target, MAX_TARGET)
+    if r.active_standbys >= want { return 0 }
+    let need = want - r.active_standbys
+    let by_slots = if r.max_sessions == 0 {
+        need
+    } else {
+        let used = r.active_sessions + r.active_standbys + r.retiring_standbys
+        if used >= r.max_sessions { return 0 }
+        std.num.min(need, r.max_sessions - used)
+    }
+    if r.min_memory_mib > 0 || r.min_disk_mib > 0 {
+        if !r.reported { return 0 }
+        if r.min_memory_mib > 0 && r.free_memory_mib < r.min_memory_mib + r.reserve_memory_mib { return 0 }
+        if r.min_disk_mib > 0 && r.free_disk_mib < r.min_disk_mib + r.reserve_disk_mib { return 0 }
+    }
+    by_slots
+}

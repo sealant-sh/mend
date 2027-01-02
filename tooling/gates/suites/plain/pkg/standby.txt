@@ -1,0 +1,8 @@
+# The tests of pkg/standby that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+standby.claimed is strictly terminal for the pool
+standby.forget writes off warming, ready, and retiring, but leaves claimed alone
+standby.retiring never revives to ready and never claims, and Bound never marks retired
+standby.standby names have the b- prefix and valid workspace shape
+standby.warm_count respects target, max_sessions, retiring standbys, and memory/disk headroom
+standby.warming becomes ready only on matching image, and retires on stale image
