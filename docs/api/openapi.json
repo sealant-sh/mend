@@ -3295,6 +3295,19 @@
               "not_found"
             ]
           },
+          "410": {
+            "description": "Gone: replaced",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "replaced"
+            ]
+          },
           "413": {
             "description": "Content Too Large: too_large",
             "content": {

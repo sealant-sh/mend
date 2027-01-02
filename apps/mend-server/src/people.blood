@@ -466,7 +466,12 @@ priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs
             if !is_secret(d.token) { return not_found() }
             let problem = api.password_problem(d.password)
             if !problem.is_empty() { return error_reply(400, "invalid", problem) }
-            if !store.reset_open(token_hash(d.token))? { return not_found() }
+            // Replaced by a newer one (a first sign-in's, or an owner's): said apart, so the page can
+            // say where the newer one comes from. Only the POST spends a link, never a page's look.
+            if !store.reset_open(token_hash(d.token))? {
+                if store.reset_replaced(token_hash(d.token))? { return error_reply(410, "replaced", "a newer link replaced this one") }
+                return not_found()
+            }
             if !Hub.hash_begin(HASH_SLOTS) { return busy_hashing() }
             let h = hashed_password(d.password)
             Hub.hash_end()

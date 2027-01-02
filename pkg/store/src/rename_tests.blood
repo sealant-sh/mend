@@ -83,7 +83,7 @@ test "a new organization is its first owner's team, an owner renames it, audited
                 let _ = sql"UPDATE organizations SET name = 'Dan' WHERE id = $d_org::uuid".exec()?
                 // Dan's has two owners: whose team it is would be a guess.
                 let _ = sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($d_org::uuid, $carol::uuid, 'owner')".exec()?
-                let _ = sql"${sql.frag(M0032_TEAM_NAMES)}".exec()?
+                let _ = sql"${sql.frag(M0035_TEAM_NAMES)}".exec()?
                 assert sql"SELECT name FROM organizations WHERE id = $g_org::uuid".scalar<str>()? == "Grace Hopper's team"
                 assert sql"SELECT name FROM organizations WHERE id = $b_org::uuid".scalar<str>()? == "Acme"
                 assert sql"SELECT name FROM organizations WHERE id = $d_org::uuid".scalar<str>()? == "Dan"
@@ -121,10 +121,13 @@ test "a first sign-in link is made only while nobody has a password, gives a log
                 // A second link ends the first, and keeps the login.
                 assert first_link(ada, two.clone())? == FirstLink.Made { login: "ada-2" }
                 assert !reset_open(one.clone())?
+                assert reset_replaced(one.clone())? && !reset_replaced(two.clone())?
                 assert reset_open(two.clone())?
                 // Used once: the password is set, the link is spent, and none is made again.
                 assert use_reset(two.clone(), "$$scrypt$$test")? is .Some(_)
                 assert use_reset(two.clone(), "$$scrypt$$again")? is .None
+                // Spent by its use, not replaced.
+                assert !reset_replaced(two.clone())?
                 assert !first_run()?
                 assert first_link(ada, Vec.filled<u8>(32, 3))? == FirstLink.HasPassword
                 assert first_link("00000000-0000-4000-8000-000000000000", Vec.filled<u8>(32, 4))? == FirstLink.NotFound

@@ -98,3 +98,26 @@ test("a first sign-in link that was spent says how to get another", async ({ pag
   await expect(page.getByText(/mend server status/)).toBeVisible();
   await expectAccessible(page);
 });
+
+test("a first sign-in link a newer one replaced says so, and where the newer one comes from", async ({ page, server }) => {
+  await page.route("**/auth/reset", (r) => r.fulfill({ status: 410, contentType: "application/json", body: JSON.stringify({ error: "replaced", message: "a newer link replaced this one" }) }));
+  await page.goto(`${server.url}/reset?first=ada#${"ef".repeat(32)}`);
+  await page.getByLabel("Password", { exact: true }).fill("a long enough password");
+  await page.getByLabel("Confirm password").fill("a long enough password");
+  await page.getByRole("button", { name: "Set password" }).click();
+  await expect(page.getByText("This link was replaced by a newer one.")).toBeVisible();
+  await expect(page.getByText("mend server status", { exact: true })).toBeVisible();
+  await expectAccessible(page);
+});
+
+test("opening a first sign-in link spends nothing: only setting the password does", async ({ page, server }) => {
+  const asked: string[] = [];
+  page.on("request", (q) => {
+    if (new URL(q.url()).pathname.startsWith("/auth/")) asked.push(`${q.method()} ${new URL(q.url()).pathname}`);
+  });
+  await page.goto(`${server.url}/reset?first=ada#${"ab".repeat(32)}`);
+  await expect(page.getByRole("heading", { name: "Choose your password" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Choose your password" })).toBeVisible();
+  expect(asked.filter((a) => a.includes("/auth/reset"))).toEqual([]);
+});
