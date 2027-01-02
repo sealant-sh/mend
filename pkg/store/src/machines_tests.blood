@@ -383,9 +383,17 @@ test "machines: a node's word on its workspace image is kept, said only when it 
     }
 }
 
-test "a node's words on its image are kept to 400 bytes, cut at a character's start" {
-    let long = "${std.text.repeat("a", 399)}…and more"
+test "a node's words on its image are kept within IMAGE_WHY_MAX, both ends, cut on a character's boundary whatever the characters on either side" {
+    // Many-byte characters on both sides of where the words are cut.
+    let long = "${std.text.repeat("数据", 700)}${std.text.repeat("…", 500)}the cause: 🛑 exit code: 100"
+    assert long.len() > IMAGE_WHY_MAX
     let c = clip_why(long)
-    assert c.len() <= 400 && c == std.text.repeat("a", 399)
+    assert c.len() <= IMAGE_WHY_MAX
+    assert c.starts_with("数据") && c.contains(" … ") && c.ends_with("the cause: 🛑 exit code: 100")
+    // Cut only where a character starts: the words read back whole.
+    assert (try std.text.from_utf8(std.bytes.of_str(c))) is .Ok(_)
+    // What fits is kept whole.
+    let fits = "${std.text.repeat("a", 399)}…and more"
+    assert clip_why(fits) == fits
     assert clip_why("short") == "short"
 }
