@@ -7,7 +7,7 @@ namespace runtime
 
 /// The base image's Dockerfile.
 pub const BASE_DOCKERFILE: str = r#"# The workspace image Mend runs agents in: Debian with git, curl, CA certificates, OpenSSH server
-# (`sshd -i` for `mend ssh`, with no baked host keys), and what a person at its terminal reaches
+# (`sshd -i` for workspace SSH, with no baked host keys), and what a person at its terminal reaches
 # for (less, vi, nano, ps and top); a pinned Codex CLI with the code-mode host it runs its tools
 # through, and a pinned Claude Code, each checked against its release's SHA-256; and an
 # unprivileged user, `agent`, that the agent runs as. The agents page with `cat` (mend-node's

@@ -123,7 +123,7 @@ pub enum Action {
     /// Open a shell in the session's running workspace, or attach to one of its own again: its
     /// owner alone, by key too (docs/blood-terminals.md).
     OpenTerminal
-    /// Open an SSH tunnel (`mend ssh`, VS Code Remote-SSH, Zed, JetBrains) to the session's
+    /// Open an SSH tunnel (OpenSSH, VS Code Remote-SSH, Zed, JetBrains) to the session's
     /// running workspace: its owner alone, by key too.
     OpenSsh
     // A member's.

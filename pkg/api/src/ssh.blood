@@ -1,6 +1,6 @@
 namespace api
 
-// Workspace SSH wire contract and pure helpers (`mend ssh`, VS Code Remote-SSH, Zed, JetBrains).
+// Workspace SSH wire contract and pure helpers (OpenSSH, VS Code Remote-SSH, Zed, JetBrains).
 // An SSH tunnel is requested with `POST /sessions/{id}/ssh` carrying a single OpenSSH public key;
 // the server checks access (`access.Action.OpenSsh`), mints a one-time ticket, and relays raw SSH
 // bytes over binary WebSocket frames at `SSH_PATH` to an unprivileged `sshd -i` inside the
