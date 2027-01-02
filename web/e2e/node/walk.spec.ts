@@ -187,7 +187,10 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   await bea.getByRole("button", { name: "Open a pull or merge request…", exact: true }).click();
   await look(bea, "bea-pull-request-form");
   await bea.getByRole("button", { name: "Ask for it", exact: true }).click();
-  await expect(bea.getByText("Asked of GitHub", { exact: true })).toBeVisible({ timeout: 180_000 });
+  // Where it ends, not a state it passes: the server asks the forge at once, so "Asked of GitHub"
+  // can be gone before the page is looked at. Open, under the number the forge gave it.
+  const pull = bea.getByRole("listitem").filter({ has: bea.getByRole("link", { name: /^#\d+ / }) });
+  await expect(pull.getByText("Open", { exact: true })).toBeVisible({ timeout: 180_000 });
   await look(bea, "bea-pull-request");
   await lookDark(bea, "bea-pull-request");
 
