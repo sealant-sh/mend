@@ -132,6 +132,8 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `session machines` | `--json` | | S | object | cli rows S |
 | `sessions` | `--json` | | S | lines | cli rows S |
 | `shell` | `--attach` `--list` `--close` | | the built CLI, in a pty from `script`, against a stand-in terminal (`cli-bin`) | | mend shell's ~. detaches, and --attach, --list and --close |
+| `ssh` | `--stdio` | | real OpenSSH client and built CLI against a Docker workspace (`db`) | | real OpenSSH ssh, sftp and -L port forwarding work end-to-end against a Docker workspace through mend-server and mend-node |
+| `ssh config` | `--install` | | real OpenSSH client and built CLI against a Docker workspace (`db`) | | real OpenSSH ssh, sftp and -L port forwarding work end-to-end against a Docker workspace through mend-server and mend-node |
 | `stop` | `--json` `--save` `--no-wait` | | N | object | cli rows N |
 | `whoami` | `--json` | | S | indented | cli rows S |
 

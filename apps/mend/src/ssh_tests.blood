@@ -1,0 +1,79 @@
+namespace mend
+
+test "strip_mend_host strips a leading mend- prefix and leaves bare session ids intact" {
+    assert strip_mend_host("mend-0b9f2d6e") == "0b9f2d6e"
+    assert strip_mend_host("mend-0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b") == "0b9f2d6e-3c4a-4f1e-9a2b-7c8d9e0f1a2b"
+    assert strip_mend_host("0b9f2d6e") == "0b9f2d6e"
+    assert strip_mend_host("mend-") == "mend-"
+}
+
+test "render_ssh_config_block quotes paths with spaces and refuses control characters or double quotes" {
+    let .Ok(ok) = render_ssh_config_block("/usr/local/bin/mend", "/home/alice/.config/mend-blood/ssh_ed25519", "/home/alice/.config/mend-blood/ssh_known_hosts") else { assert false; return }
+    assert ok.contains("Host mend-*\n")
+    assert ok.contains("    ProxyCommand /usr/local/bin/mend ssh --stdio %n\n")
+    assert ok.contains("    IdentityFile /home/alice/.config/mend-blood/ssh_ed25519\n")
+    assert ok.contains("    UserKnownHostsFile /home/alice/.config/mend-blood/ssh_known_hosts\n")
+
+    let .Ok(spaced) = render_ssh_config_block("/opt/My Apps/mend", "/Users/Alice Smith/.config/mend/ssh_ed25519", "/Users/Alice Smith/.config/mend/known") else { assert false; return }
+    assert spaced.contains("    ProxyCommand \"/opt/My Apps/mend\" ssh --stdio %n\n")
+    assert spaced.contains("    IdentityFile \"/Users/Alice Smith/.config/mend/ssh_ed25519\"\n")
+
+    assert render_ssh_config_block("/bad\npath", "/k", "/h").is_err()
+    assert render_ssh_config_block("/bad\"path", "/k", "/h").is_err()
+}
+
+test "upsert_ssh_config appends cleanly, replaces idempotently in place, and refuses broken markers" {
+    let .Ok(block1) = render_ssh_config_block("/bin/mend", "/k1", "/h1") else { assert false; return }
+    let .Ok(block2) = render_ssh_config_block("/usr/bin/mend", "/k2", "/h2") else { assert false; return }
+
+    // Empty file.
+    assert upsert_ssh_config("", block1) == .Ok(block1.clone())
+
+    // Existing unrelated hosts preserved, block appended once, then replaced idempotently.
+    let user = "Host github.com\n    User git\n"
+    let .Ok(first) = upsert_ssh_config(user, block1) else { assert false; return }
+    assert first.starts_with("Host github.com\n    User git\n\n$SSH_CONFIG_BEGIN\n")
+    let .Ok(second) = upsert_ssh_config(first, block2) else { assert false; return }
+    assert second.contains("Host github.com\n    User git\n")
+    assert second.contains("IdentityFile /k2\n")
+    assert !second.contains("IdentityFile /k1\n")
+    assert upsert_ssh_config(second, block2) == .Ok(second.clone())
+
+    // Trailing host after the managed block is preserved too.
+    let surrounded = "Host a\n    User x\n\n${block1}\nHost b\n    User y\n"
+    let .Ok(updated) = upsert_ssh_config(surrounded, block2) else { assert false; return }
+    assert updated.contains("Host a\n    User x\n") && updated.contains("Host b\n    User y\n") && updated.contains("/k2")
+
+    // Unbalanced or duplicated markers are refused.
+    assert upsert_ssh_config("$SSH_CONFIG_BEGIN\nHost mend-*\n", block1).is_err()
+    assert upsert_ssh_config("$SSH_CONFIG_END\n$SSH_CONFIG_BEGIN\n", block1).is_err()
+    assert upsert_ssh_config("$block1\n$block1", block2).is_err()
+}
+
+test "build_ssh_argv lands interactive shells in /workspace/repo with -t and passes explicit commands verbatim" {
+    let .Ok(interactive) = build_ssh_argv("/usr/bin/ssh", "/bin/mend", "/k", "/h", "sid-full", "sid", [], true) else { assert false; return }
+    assert interactive.contains("-t")
+    assert interactive.contains("mend-sid")
+    assert interactive[interactive.len() - 1].contains("cd /workspace/repo")
+
+    let .Ok(piped) = build_ssh_argv("/usr/bin/ssh", "/bin/mend", "/k", "/h", "sid-full", "sid", [], false) else { assert false; return }
+    assert !piped.contains("-t")
+
+    let .Ok(exec_cmd) = build_ssh_argv("/usr/bin/ssh", "/bin/mend", "/k", "/h", "sid-full", "sid", ["ls", "-la"], true) else { assert false; return }
+    assert !exec_cmd.contains("-t")
+    assert exec_cmd[exec_cmd.len() - 2] == "ls" && exec_cmd[exec_cmd.len() - 1] == "-la"
+}
+
+test "parse_args parses mend ssh, mend ssh --stdio, remote flags, and mend ssh config --install" {
+    assert parse_args(["ssh", "s1"])? == .Ssh { session: "s1", stdio: false, command: [] }
+    assert parse_args(["ssh", "s1", "ls", "-la"])? == .Ssh { session: "s1", stdio: false, command: ["ls", "-la"] }
+    assert parse_args(["ssh", "s1", "--", "git", "status", "-s"])? == .Ssh { session: "s1", stdio: false, command: ["git", "status", "-s"] }
+    assert parse_args(["ssh", "--stdio", "mend-s1"])? == .Ssh { session: "mend-s1", stdio: true, command: [] }
+    assert parse_args(["ssh", "mend-s1", "--stdio"])? == .Ssh { session: "mend-s1", stdio: true, command: [] }
+    assert parse_args(["ssh", "config"])? == .SshConfig { install: false }
+    assert parse_args(["ssh", "config", "--install"])? == .SshConfig { install: true }
+    assert parse_args(["ssh", "--help"])? == .Help { topic: "ssh" }
+    assert (try parse_args(["ssh"])).is_err()
+    assert (try parse_args(["ssh", "--stdio"])).is_err()
+    assert (try parse_args(["ssh", "--stdio", "s1", "pwd"])).is_err()
+}

@@ -1,225 +1,80 @@
 namespace mend.server
 
-// Real OpenSSH client (`ssh`, `sftp`, `-L`) against a real Docker workspace through mend-server,
-// mend-node, and mend-guest (`Io.Stream` + unprivileged `sshd -i`):
-// - exec runs as `agent` with project env vars (skipping multiline secrets safely) and proxy env
-//   vars, and with no agent login leaked.
+// Real OpenSSH client (`ssh`, `sftp`, `-L`) and real built `mend` CLI (`mend ssh`,
+// `mend ssh --stdio`, `mend ssh config --install`) against a real Docker workspace through
+// mend-server, mend-node, and mend-guest (`Io.Stream` + unprivileged `sshd -i`):
+// - `mend ssh config` and `mend ssh config --install` install the managed `Host mend-*` block
+//   idempotently and create the dedicated `0600` Ed25519 key.
+// - `ssh -F <home>/.ssh/config mend-<sid>` runs through `mend ssh --stdio %n` as `agent` with
+//   project env vars (skipping multiline secrets safely) and proxy env vars.
+// - `mend ssh <short> <cmd>` resolves a short session prefix and executes remotely.
 // - Per-incarnation `/run/mend-ssh/host_ed25519` stays stable across connections
-//   (`StrictHostKeyChecking=yes` passes on the second connection).
+//   (`StrictHostKeyChecking=yes` passes on subsequent connections).
 // - Half-close (`{"t":"eof"}` -> `CloseInput`) lets `ssh ... 'cat'` return all stdin cleanly.
-// - SFTP transfers >2 MiB losslessly with SHA-256 verification.
+// - SFTP transfers >2 MiB losslessly with SHA-256 verification through `mend ssh --stdio`.
 // - Local TCP port forwarding (`ssh -N -L`) reaches an HTTP listener inside the workspace.
-// - Per-connection `/run/mend-ssh/{auth,config}-*` files are removed after exit, and workspace
-//   stop tears down live SSH connections cleanly.
+// - Per-connection `/run/mend-ssh/{auth,config}-*` files are removed after exit.
 
-priv const SSH_WS_BRIDGE_PY: str = r#"#!/usr/bin/env python3
-import base64, json, os, select, socket, struct, sys, urllib.request
-
-port = int(sys.argv[1])
-sid = sys.argv[2]
-api_key = sys.argv[3]
-pubkey_path = sys.argv[4]
-
-with open(pubkey_path, "r", encoding="utf-8") as f:
-    pubkey = f.read().strip()
-
-req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/sessions/{sid}/ssh",
-    data=json.dumps({"pubkey": pubkey}).encode("utf-8"),
-    headers={
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    },
-    method="POST",
-)
-with urllib.request.urlopen(req, timeout=20) as resp:
-    body = json.loads(resp.read().decode("utf-8"))
-ticket = body["ticket"]
-
-sock = socket.create_connection(("127.0.0.1", port), timeout=20)
-ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
-upgrade = (
-    f"GET /sessions/{sid}/ssh HTTP/1.1\r\n"
-    f"Host: 127.0.0.1:{port}\r\n"
-    f"Upgrade: websocket\r\n"
-    f"Connection: Upgrade\r\n"
-    f"Sec-WebSocket-Version: 13\r\n"
-    f"Sec-WebSocket-Key: {ws_key}\r\n"
-    f"Sec-WebSocket-Protocol: mend.ssh.v1, mend.ticket.{ticket}\r\n"
-    f"Authorization: Bearer {api_key}\r\n\r\n"
-).encode("ascii")
-sock.sendall(upgrade)
-
-rx = bytearray()
-while b"\r\n\r\n" not in rx:
-    chunk = sock.recv(4096)
-    if not chunk:
-        sys.exit(2)
-    rx.extend(chunk)
-split = rx.index(b"\r\n\r\n")
-head = rx[:split].decode("ascii", "replace")
-if " 101 " not in head.splitlines()[0]:
-    sys.stderr.write(f"upgrade failed: {head}\n")
-    sys.exit(3)
-del rx[:split + 4]
-
-def encode_client_frame(opcode, payload):
-    mask = os.urandom(4)
-    n = len(payload)
-    hdr = bytearray([0x80 | opcode])
-    if n < 126:
-        hdr.append(0x80 | n)
-    elif n < 65536:
-        hdr.append(0x80 | 126)
-        hdr.extend(struct.pack("!H", n))
-    else:
-        hdr.append(0x80 | 127)
-        hdr.extend(struct.pack("!Q", n))
-    hdr.extend(mask)
-    masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
-    return bytes(hdr) + masked
-
-def decode_server_frames(buf):
-    frames = []
-    pos = 0
-    while True:
-        if len(buf) - pos < 2:
-            break
-        b0, b1 = buf[pos], buf[pos + 1]
-        opcode = b0 & 0x0F
-        masked = (b1 & 0x80) != 0
-        plen = b1 & 0x7F
-        idx = pos + 2
-        if plen == 126:
-            if len(buf) - idx < 2:
-                break
-            plen = struct.unpack("!H", buf[idx:idx + 2])[0]
-            idx += 2
-        elif plen == 127:
-            if len(buf) - idx < 8:
-                break
-            plen = struct.unpack("!Q", buf[idx:idx + 8])[0]
-            idx += 8
-        need = idx + (4 if masked else 0) + plen
-        if len(buf) < need:
-            break
-        if masked:
-            m = buf[idx:idx + 4]
-            idx += 4
-            data = bytes(buf[idx + i] ^ m[i & 3] for i in range(plen))
-        else:
-            data = bytes(buf[idx:idx + plen])
-        frames.append((opcode, data))
-        pos = need
-    if pos:
-        del buf[:pos]
-    return frames
-
-sock.setblocking(False)
-stdin_fd = sys.stdin.fileno()
-stdout_fd = sys.stdout.fileno()
-os.set_blocking(stdin_fd, False)
-ws_out = bytearray()
-stdin_open = True
-
-def flush_stdout(data):
-    mv = memoryview(data)
-    written = 0
-    while written < len(data):
-        try:
-            n = os.write(stdout_fd, mv[written:])
-            if n == 0:
-                return False
-            written += n
-        except BlockingIOError:
-            select.select([], [stdout_fd], [], 1.0)
-        except BrokenPipeError:
-            return False
-    return True
-
-while True:
-    for opcode, payload in decode_server_frames(rx):
-        if opcode == 2:
-            if not flush_stdout(payload):
-                sock.close()
-                sys.exit(0)
-        elif opcode == 9:
-            ws_out.extend(encode_client_frame(10, payload))
-        elif opcode == 8:
-            try:
-                sock.setblocking(True)
-                sock.sendall(encode_client_frame(8, payload[:2]))
-            except OSError:
-                pass
-            sock.close()
-            sys.exit(0)
-    rlist = [sock] + ([stdin_fd] if stdin_open and len(ws_out) < 524288 else [])
-    wlist = [sock] if ws_out else []
-    r, w, _ = select.select(rlist, wlist, [], 1.0)
-    if sock in w:
-        try:
-            n = sock.send(ws_out[:65536])
-            del ws_out[:n]
-        except BlockingIOError:
-            pass
-        except OSError:
-            break
-    if stdin_open and stdin_fd in r:
-        try:
-            data = os.read(stdin_fd, 32768)
-            if not data:
-                stdin_open = False
-                ws_out.extend(encode_client_frame(1, b'{"t":"eof"}'))
-            else:
-                ws_out.extend(encode_client_frame(2, data))
-        except BlockingIOError:
-            pass
-    if sock in r:
-        try:
-            chunk = sock.recv(65536)
-            if not chunk:
-                break
-            rx.extend(chunk)
-        except BlockingIOError:
-            pass
-        except OSError:
-            break
-sock.close()
-"#
-
-priv const SSH_E2E_DRIVER_PY: str = r#"#!/usr/bin/env python3
-import hashlib, os, subprocess, sys, time, urllib.request
+priv const SSH_CLI_E2E_DRIVER_PY: str = r#"#!/usr/bin/env python3
+import hashlib, os, stat, subprocess, sys, time, urllib.request
 
 port = sys.argv[1]
 sid = sys.argv[2]
+short_sid = sid[:8]
 api_key = sys.argv[3]
 work = sys.argv[4]
-bridge = os.path.join(work, "ws_proxy.py")
-key_path = os.path.join(work, "id_ed25519")
-pub_path = key_path + ".pub"
-known = os.path.join(work, "known_hosts")
 fwd_port = int(sys.argv[5])
+cli_bin = sys.argv[6]
 
-subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key_path], check=True)
-proxy_cmd = f"python3 {bridge} {port} {sid} {api_key} {pub_path}"
+home = os.path.join(work, "home")
+cfg_dir = os.path.join(work, "mend-cfg")
+os.makedirs(home, exist_ok=True)
+os.makedirs(cfg_dir, mode=0o700, exist_ok=True)
 
-def ssh_base(strict):
-    return [
-        "ssh", "-F", "/dev/null",
-        "-o", f"StrictHostKeyChecking={strict}",
-        "-o", f"UserKnownHostsFile={known}",
-        "-o", "IdentitiesOnly=yes",
-        "-o", "BatchMode=yes",
-        "-i", key_path,
-        "-l", "agent",
-        "-o", f"ProxyCommand={proxy_cmd}",
-        "mend-ws",
-    ]
+env = os.environ.copy()
+env["HOME"] = home
+env["MEND_CONFIG_DIR"] = cfg_dir
 
-# 1. First exec: records host_ed25519, checks user, project env, proxy env, /run/mend-ssh perms.
+# 0. Log in with the real CLI.
+login = subprocess.run(
+    [cli_bin, "login", f"http://127.0.0.1:{port}", "--key-stdin"],
+    input=(api_key + "\n").encode("utf-8"),
+    env=env, capture_output=True, timeout=30,
+)
+assert login.returncode == 0, f"mend login failed: stdout={login.stdout!r} stderr={login.stderr!r}"
+
+# 1. `mend ssh config` and `mend ssh config --install` (preserving an existing user Host entry).
+ssh_dir = os.path.join(home, ".ssh")
+os.makedirs(ssh_dir, mode=0o700, exist_ok=True)
+ssh_cfg = os.path.join(ssh_dir, "config")
+with open(ssh_cfg, "w", encoding="utf-8") as f:
+    f.write("Host example.com\n    User alice\n")
+
+printed = subprocess.run([cli_bin, "ssh", "config"], env=env, capture_output=True, text=True, timeout=30)
+assert printed.returncode == 0 and "Host mend-*" in printed.stdout and "ssh --stdio %n" in printed.stdout, f"mend ssh config failed: {printed.stdout!r} {printed.stderr!r}"
+
+inst1 = subprocess.run([cli_bin, "ssh", "config", "--install"], env=env, capture_output=True, text=True, timeout=30)
+assert inst1.returncode == 0, f"mend ssh config --install failed: {inst1.stderr!r}"
+cfg_text1 = open(ssh_cfg, "r", encoding="utf-8").read()
+assert "Host example.com" in cfg_text1 and "Host mend-*" in cfg_text1, f"bad ssh config: {cfg_text1!r}"
+assert (stat.S_IMODE(os.stat(ssh_cfg).st_mode) & 0o077) == 0, "ssh config permissions too open"
+key_path = os.path.join(cfg_dir, "ssh_ed25519")
+assert (stat.S_IMODE(os.stat(key_path).st_mode) & 0o077) == 0, "ssh_ed25519 permissions too open"
+
+inst2 = subprocess.run([cli_bin, "ssh", "config", "--install"], env=env, capture_output=True, text=True, timeout=30)
+assert inst2.returncode == 0 and open(ssh_cfg, "r", encoding="utf-8").read() == cfg_text1, "mend ssh config --install is not idempotent"
+
+def ssh_via_config(strict=None):
+    cmd = ["ssh", "-F", ssh_cfg, "-o", "BatchMode=yes"]
+    if strict:
+        cmd += ["-o", f"StrictHostKeyChecking={strict}"]
+    cmd.append(f"mend-{sid}")
+    return cmd
+
+# 2. First exec via ~/.ssh/config (`mend ssh --stdio %n`): records host_ed25519, verifies env/user/perms.
 r1 = subprocess.run(
-    ssh_base("accept-new") + ['id -un; echo "port=$APP_PORT proxy=${HTTPS_PROXY:+set} pem=${PEM_SECRET:-omitted}"; stat -c "%a" /run/mend-ssh'],
-    capture_output=True, text=True, timeout=60,
+    ssh_via_config() + ['id -un; echo "port=$APP_PORT proxy=${HTTPS_PROXY:+set} pem=${PEM_SECRET:-omitted}"; stat -c "%a" /run/mend-ssh'],
+    env=env, capture_output=True, text=True, timeout=60,
 )
 assert r1.returncode == 0, f"exec 1 failed ({r1.returncode}): stdout={r1.stdout!r} stderr={r1.stderr!r}"
 lines = [l.strip() for l in r1.stdout.splitlines() if l.strip()]
@@ -227,16 +82,23 @@ assert "agent" in lines, f"expected agent user: {r1.stdout!r}"
 assert any("port=8080" in l and "proxy=set" in l and "pem=omitted" in l for l in lines), f"env mismatch: {r1.stdout!r}"
 assert "700" in lines, f"/run/mend-ssh mode not 700: {r1.stdout!r}"
 
-# 2. Second exec with StrictHostKeyChecking=yes + half-close `cat` (proves stable host key + CloseInput).
+# 3. Direct `mend ssh <short> <cmd>` (no ~/.ssh/config needed, resolves short prefix).
+r_cli = subprocess.run(
+    [cli_bin, "ssh", short_sid, "--", "printf", "hello-mend-ssh"],
+    env=env, capture_output=True, text=True, timeout=60,
+)
+assert r_cli.returncode == 0 and r_cli.stdout == "hello-mend-ssh", f"mend ssh failed ({r_cli.returncode}): stdout={r_cli.stdout!r} stderr={r_cli.stderr!r}"
+
+# 4. Second exec with StrictHostKeyChecking=yes + half-close `cat` (stable host key + CloseInput).
 payload = b"hello-half-close-12345\nsecond-line\n"
 r2 = subprocess.run(
-    ssh_base("yes") + ["cat"],
-    input=payload, capture_output=True, timeout=60,
+    ssh_via_config("yes") + ["cat"],
+    input=payload, env=env, capture_output=True, timeout=60,
 )
 assert r2.returncode == 0, f"half-close cat failed ({r2.returncode}): stderr={r2.stderr!r}"
 assert r2.stdout == payload, f"cat mismatch: got={r2.stdout!r} want={payload!r}"
 
-# 3. SFTP >2 MiB upload + download round-trip with SHA-256 verification (proves lossless streaming).
+# 5. SFTP >2 MiB upload + download round-trip with SHA-256 verification via `mend ssh --stdio`.
 src_file = os.path.join(work, "upload.bin")
 dst_file = os.path.join(work, "download.bin")
 data = os.urandom(2 * 1024 * 1024 + 137)
@@ -244,25 +106,15 @@ with open(src_file, "wb") as f:
     f.write(data)
 want_sha = hashlib.sha256(data).hexdigest()
 
-sftp_cmd = [
-    "sftp", "-F", "/dev/null", "-b", "-",
-    "-o", "StrictHostKeyChecking=yes",
-    "-o", f"UserKnownHostsFile={known}",
-    "-o", "IdentitiesOnly=yes",
-    "-o", "BatchMode=yes",
-    "-i", key_path,
-    "-o", "User=agent",
-    "-o", f"ProxyCommand={proxy_cmd}",
-    "mend-ws",
-]
+sftp_cmd = ["sftp", "-F", ssh_cfg, "-b", "-", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", f"mend-{sid}"]
 batch = f"put {src_file} /tmp/sftp_test.bin\nget /tmp/sftp_test.bin {dst_file}\nrm /tmp/sftp_test.bin\n"
-r3 = subprocess.run(sftp_cmd, input=batch.encode("utf-8"), capture_output=True, timeout=120)
+r3 = subprocess.run(sftp_cmd, input=batch.encode("utf-8"), env=env, capture_output=True, timeout=120)
 assert r3.returncode == 0, f"sftp failed ({r3.returncode}): stdout={r3.stdout!r} stderr={r3.stderr!r}"
 with open(dst_file, "rb") as f:
     got_sha = hashlib.sha256(f.read()).hexdigest()
 assert got_sha == want_sha, f"sftp sha256 mismatch: {got_sha} != {want_sha}"
 
-# 4. Local TCP port forwarding (-L) to an HTTP server started inside the workspace.
+# 6. Local TCP port forwarding (-L) through `mend ssh --stdio` to an HTTP server inside the workspace.
 #    Uses perl (installed with openssh-server in mend-base:ci; python3 is not in bookworm-slim).
 perl_srv = (
     "perl -MIO::Socket::INET -e '"
@@ -273,12 +125,12 @@ perl_srv = (
     "close($c);'"
 )
 srv_proc = subprocess.Popen(
-    ssh_base("yes") + [perl_srv],
-    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ssh_via_config("yes") + [perl_srv],
+    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
 )
 fwd_proc = subprocess.Popen(
-    ssh_base("yes") + ["-N", "-L", f"127.0.0.1:{fwd_port}:127.0.0.1:18081"],
-    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ssh_via_config("yes") + ["-N", "-L", f"127.0.0.1:{fwd_port}:127.0.0.1:18081"],
+    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
 )
 got_http = b""
 last_err = ""
@@ -310,15 +162,14 @@ assert got_http == b"mend-ssh-fwd-ok", (
     f"fwd_rc={fwd_proc.returncode} fwd_out={fwd_out!r} fwd_err={fwd_err!r}"
 )
 
-# 5. Cleanup check: earlier per-connection auth-* and config-* files are gone (at most 1 pair for
-#    this active connection itself), and host_ed25519 is present. Poll briefly so async disconnect
-#    cleanup from the terminated -L client finishes first.
+# 7. Cleanup check: earlier per-connection auth-* and config-* files are gone (at most 1 pair for
+#    this active connection itself), and host_ed25519 is present.
 clean_deadline = time.monotonic() + 10.0
 entries = []
 while True:
     r5 = subprocess.run(
-        ssh_base("yes") + ["ls -1 /run/mend-ssh"],
-        capture_output=True, text=True, timeout=60,
+        ssh_via_config("yes") + ["ls -1 /run/mend-ssh"],
+        env=env, capture_output=True, text=True, timeout=60,
     )
     assert r5.returncode == 0, f"cleanup check failed: {r5.stderr!r}"
     entries = sorted(l.strip() for l in r5.stdout.splitlines() if l.strip())
@@ -339,6 +190,12 @@ test "real OpenSSH ssh, sftp and -L port forwarding work end-to-end against a Do
         let name = "real OpenSSH ssh, sftp and -L port forwarding work end-to-end against a Docker workspace through mend-server and mend-node"
         let .Some(kit) = needs_node(name) else {
             assert node_unset()
+            return
+        }
+        let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+        if cli.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built CLI; set MEND_CLI_BIN")
+            assert true
             return
         }
         let failures: Vec<str> = []
@@ -370,15 +227,13 @@ test "real OpenSSH ssh, sftp and -L port forwarding work end-to-end against a Do
             let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
             check(mut failures, o1 == "completed", "first turn completed: $o1")
 
-            let bridge_path = std.path.join(work, "ws_proxy.py")
             let driver_path = std.path.join(work, "driver.py")
-            std.sys.Fs.write_atomic(bridge_path, std.bytes.of_str(SSH_WS_BRIDGE_PY).view_of())?
-            std.sys.Fs.write_atomic(driver_path, std.bytes.of_str(SSH_E2E_DRIVER_PY).view_of())?
+            std.sys.Fs.write_atomic(driver_path, std.bytes.of_str(SSH_CLI_E2E_DRIVER_PY).view_of())?
 
             let cmd = std.sys.command("python3")
-            cmd.args = [driver_path, "$port", sid.clone(), r.key.clone(), work.clone(), "$fwd_port"]
+            cmd.args = [driver_path, "$port", sid.clone(), r.key.clone(), work.clone(), "$fwd_port", cli.clone()]
             let out = std.sys.Process.run_status(cmd)?
-            check(mut failures, out.status == (std.sys.Exit.Code { code: 0 }) && out.stdout.contains("ALL_SSH_CHECKS_OK"), "OpenSSH E2E checks failed (${std.text.show(out.status)}): stdout=${out.stdout} stderr=${out.stderr}")
+            check(mut failures, out.status == (std.sys.Exit.Code { code: 0 }) && out.stdout.contains("ALL_SSH_CHECKS_OK"), "OpenSSH CLI E2E checks failed (${std.text.show(out.status)}): stdout=${out.stdout} stderr=${out.stderr}")
 
             // SSH tunnels never appear in GET /sessions/{id}/terminals.
             let terms = call(port, "GET", "/sessions/$sid/terminals", r.key, "")?

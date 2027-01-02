@@ -50,6 +50,7 @@ mend.an error answer becomes trouble with its message
 mend.an unended sequence gives up after MAX_SEQUENCE characters and drops what it held
 mend.backup archive inspection accepts only the three flat regular files and refuses traversal or links
 mend.backup manifest verification checks format, dump size and SHA-256, and master key fingerprint
+mend.build_ssh_argv lands interactive shells in /workspace/repo with -t and passes explicit commands verbatim
 mend.bytes that are not UTF-8 become one replacement character each
 mend.coming back, a refusal time mends is waited on as a lost line, for the same minute, and said as one when it runs out
 mend.connect and logins take a forge, and its host
@@ -92,6 +93,7 @@ mend.mend shell is parsed with its session, and a terminal only with --attach
 mend.models takes one agent
 mend.nodes limit takes --standbys and machine_lines prints standby counts
 mend.only plain http to this machine is taken as a server
+mend.parse_args parses mend ssh, mend ssh --stdio, remote flags, and mend ssh config --install
 mend.path_inside catches backup paths placed inside the object store directory
 mend.plain text, newlines, tabs and Unicode pass through
 mend.postgres URLs parse host, port, user, database and redacted password, and escape pgpass lines
@@ -101,8 +103,10 @@ mend.project git takes an answer, a project and perhaps one repository
 mend.project share, take-over and network reach the access commands, before project's own
 mend.random bytes in random pieces come out safe and the same as in one piece
 mend.reconnecting waits longer each time and gives up after the deadline
+mend.render_ssh_config_block quotes paths with spaces and refuses control characters or double quotes
 mend.short ids are eight characters unless another id shares them
 mend.sizes, in MiB
+mend.strip_mend_host strips a leading mend- prefix and leaves bare session ids intact
 mend.text keeps every character while the sequences around it go, however it is cut
 mend.the answers to old output's questions are dropped while a replay is shown, keys are not, however the reads split
 mend.the command a refusal names is the CLI's own, and allows that host in that project
@@ -116,5 +120,6 @@ mend.the reset saves the cursor first, so leaving an alternate screen never on l
 mend.the server boot unit runs foreground as Type=simple, quotes values, passes optional EnvironmentFile, and verifies with systemd-analyze
 mend.the server is given the console, and none when there is none
 mend.the text property also catches a filter that starts afresh at each event
+mend.upsert_ssh_config appends cleanly, replaces idempotently in place, and refuses broken markers
 mend.while answers are dropped, Enter, Ctrl+C, an arrow and a key typed inside an answer all reach the shell, however the reads split, and after live
 mend.wrong usage is refused with a plain reason

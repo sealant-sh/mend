@@ -1,0 +1,532 @@
+namespace mend
+
+// `mend ssh`: workspace SSH access and OpenSSH ProxyCommand bridge (docs/blood-ssh.md).
+// - `mend ssh <session> [--] [<command>...]`: launches local OpenSSH `ssh` over
+//   `mend ssh --stdio <session>`, landing in `/workspace/repo` when interactive.
+// - `mend ssh --stdio <session>`: OpenSSH `ProxyCommand` bridge over `GET /sessions/{id}/ssh`
+//   (`mend.ssh.v1`), forwarding raw SSH bytes between stdin/stdout and WebSocket binary frames,
+//   sending `{"t":"eof"}` on stdin EOF without prematurely closing stdout.
+// - `mend ssh config [--install]`: prints or idempotently installs the `Host mend-*` block in
+//   `~/.ssh/config` for VS Code Remote-SSH, Zed, JetBrains, `sftp`, `scp`, and `ssh`.
+
+pub const SSH_KEY_FILE: str = "ssh_ed25519"
+pub const SSH_KNOWN_HOSTS_FILE: str = "ssh_known_hosts"
+pub const SSH_CONFIG_BEGIN: str = "# BEGIN mend managed ssh config"
+pub const SSH_CONFIG_END: str = "# END mend managed ssh config"
+
+priv const SSH_TOKEN_IN: u64 = 21
+priv const SSH_TOKEN_NET: u64 = 22
+priv const SSH_TOKEN_SIG: u64 = 23
+priv const SSH_RX_MAX: u64 = 65_550
+priv const SSH_TX_CHUNK: u64 = 32_768
+priv const SSH_TRY_MS: u64 = 10_000
+priv const SSH_WAIT_MS: u64 = 50
+
+/// Strips a leading `mend-` host prefix (from `Host mend-*` in `~/.ssh/config`) when present.
+pub fn strip_mend_host(raw: str) -> str {
+    if raw.starts_with("mend-") && raw.len() > 5 { raw[5..].clone() } else { raw.clone() }
+}
+
+/// Validates and quotes a path for OpenSSH `ssh_config` (`IdentityFile`, `UserKnownHostsFile`,
+/// and the executable inside `ProxyCommand`). Rejects NUL, CR, LF, and double quotes.
+pub fn ssh_quote_path(path: str) -> Result<str, str> {
+    if path.is_empty() { return .Err("path is empty") }
+    let need_quote = false
+    for i in 0u64..path.len() {
+        let b = path.byte(i)
+        if b == 0 || b == 10 || b == 13 || b == '"' { return .Err("path contains a control character or double quote") }
+        if b <= 0x20 { need_quote = true }
+    }
+    if need_quote { .Ok("\"$path\"") } else { .Ok(path.clone()) }
+}
+
+/// Renders the managed `Host mend-*` block for `~/.ssh/config`.
+pub fn render_ssh_config_block(mend_exe: str, key_path: str, known_hosts_path: str) -> Result<str, str> {
+    let exe = ssh_quote_path(mend_exe)?
+    let key = ssh_quote_path(key_path)?
+    let kh = ssh_quote_path(known_hosts_path)?
+    let lines: Vec<str> = [
+        SSH_CONFIG_BEGIN,
+        "Host mend-*",
+        "    User agent",
+        "    IdentityFile $key",
+        "    IdentitiesOnly yes",
+        "    ProxyCommand $exe ssh --stdio %n",
+        "    UserKnownHostsFile $kh",
+        "    StrictHostKeyChecking accept-new",
+        "    ServerAliveInterval 30",
+        "    ServerAliveCountMax 3",
+        SSH_CONFIG_END,
+    ]
+    .Ok("${std.text.join(lines, "\n")}\n")
+}
+
+/// Idempotently inserts or replaces the managed Mend block in `existing` (`~/.ssh/config`),
+/// preserving all unrelated user entries verbatim. Refuses malformed or duplicated markers.
+pub fn upsert_ssh_config(existing: str, block: str) -> Result<str, str> {
+    let lines = existing.lines()
+    let begins: Vec<u64> = []
+    let ends: Vec<u64> = []
+    for i in 0u64..lines.len() {
+        let t = lines[i].trim()
+        if t == SSH_CONFIG_BEGIN { begins.push(i) }
+        if t == SSH_CONFIG_END { ends.push(i) }
+    }
+    if begins.is_empty() && ends.is_empty() {
+        if existing.trim().is_empty() { return .Ok(block.clone()) }
+        let sep = if existing.ends_with("\n\n") { "" } else if existing.ends_with("\n") { "\n" } else { "\n\n" }
+        return .Ok("$existing$sep$block")
+    }
+    if begins.len() != 1 || ends.len() != 1 || begins[0] >= ends[0] {
+        return .Err("~/.ssh/config has incomplete or duplicated Mend markers; fix them manually before running mend ssh config --install")
+    }
+    let b = begins[0]
+    let e = ends[0]
+    let out: Vec<str> = []
+    for i in 0u64..b { out.push(lines[i].clone()) }
+    for bl in block.lines() { out.push(bl.clone()) }
+    for i in (e + 1)..lines.len() { out.push(lines[i].clone()) }
+    .Ok("${std.text.join(out, "\n")}\n")
+}
+
+/// Builds the `ssh` argv for `mend ssh <session> [--] [<command>...]`.
+/// When `command` is empty, lands in `/workspace/repo` with a login shell (and passes `-t` when
+/// `tty` is true). When `command` is non-empty, executes it directly.
+pub fn build_ssh_argv(ssh_bin: str, mend_exe: str, key_path: str, known_hosts_path: str, session_id: str, short_id: str, command: Vec<str>, tty: bool) -> Result<Vec<str>, str> {
+    let exe = ssh_quote_path(mend_exe)?
+    let argv: Vec<str> = [
+        ssh_bin.clone(),
+        "-F", "/dev/null",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "UserKnownHostsFile=$known_hosts_path",
+        "-o", "IdentitiesOnly=yes",
+        "-o", "ServerAliveInterval=30",
+        "-o", "ServerAliveCountMax=3",
+        "-i", key_path.clone(),
+        "-l", "agent",
+        "-o", "ProxyCommand=$exe ssh --stdio $session_id",
+    ]
+    if command.is_empty() && tty { argv.push("-t") }
+    argv.push("mend-$short_id")
+    if command.is_empty() {
+        argv.push(r#"cd /workspace/repo 2>/dev/null || true; exec "${SHELL:-/bin/bash}" -l"#)
+    } else {
+        for a in command { argv.push(a.clone()) }
+    }
+    .Ok(argv)
+}
+
+/// Plain words for a refusal of `POST /sessions/{id}/ssh`.
+pub fn ssh_open_words(code: str, message: str, short: str) -> str {
+    match code {
+        "not_running" => "session $short's workspace is not running: mend send $short <prompt> starts it with a turn.",
+        "too_many" => "session $short has ${api.SSH_PER_SESSION} SSH connections open, its most: close one first.",
+        "not_owner" => "only the session's owner may open an SSH connection to it.",
+        _ => if message.is_empty() { "the server refused the SSH connection ($code)." } else { "the server refused the SSH connection: $message" },
+    }
+}
+
+priv fn find_ssh_tool(env: str, name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let own = std.sys.Env.var(env) ?? ""
+    if !own.is_empty() { return if std.sys.Fs.exists(own) ?? false { .Some(own) } else { .None } }
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if dir.is_empty() { continue }
+        let p = std.path.join(dir, name)
+        if std.sys.Fs.exists(p) ?? false { return .Some(p) }
+    }
+    .None
+}
+
+priv fn ensure_config_dir(dir: str) needs { std.sys.Fs } fails { ConfigProblem } {
+    if !(std.sys.Fs.exists(dir) ?? false) {
+        let parent = std.path.parent(dir) ?? ""
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent) catch { _ => fail ConfigProblem { message: "cannot make the directory $parent. Check that you may write there, or set $CONFIG_DIR_ENV." } }
+        }
+        std.sys.Fs.create_dir_mode(dir, 0o700) catch { _ => fail ConfigProblem { message: "cannot make the directory $dir. Check that you may write there, or set $CONFIG_DIR_ENV." } }
+    }
+    let st = std.sys.Fs.stat(dir) catch { _ => fail ConfigProblem { message: "cannot read $dir. Check that it exists and is yours." } }
+    if !(st.kind is .Dir) { fail ConfigProblem { message: "$dir should be a directory, but it is not." } }
+    if (st.mode & 0o077) != 0 { fail ConfigProblem { message: "$dir can be opened by other users, so mend will not keep an SSH key there. Run chmod 700 $dir and try again." } }
+}
+
+/// Ensures a dedicated `0600` Ed25519 keypair exists at `<dir>/ssh_ed25519` (and `.pub`),
+/// returning `(private_key_path, normalized_pubkey)`.
+pub fn ensure_ssh_key(dir: str) -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { ConfigProblem } {
+    ensure_config_dir(dir)?
+    let priv_path = std.path.join(dir, SSH_KEY_FILE)
+    let pub_path = "$priv_path.pub"
+    if (std.sys.Fs.exists(priv_path) ?? false) && (std.sys.Fs.exists(pub_path) ?? false) {
+        let st = std.sys.Fs.stat(priv_path) catch { _ => fail ConfigProblem { message: "cannot read $priv_path." } }
+        if (st.mode & 0o077) != 0 { fail ConfigProblem { message: "$priv_path can be read by other users. Run chmod 600 $priv_path and try again." } }
+        let raw = std.sys.Fs.read_text(pub_path) catch { _ => fail ConfigProblem { message: "cannot read $pub_path." } }
+        let pubkey = match api.validate_ssh_pubkey(raw.trim()) {
+            .Ok(k) => k,
+            .Err(why) => fail ConfigProblem { message: "$pub_path is not a valid OpenSSH public key: $why" },
+        }
+        return (priv_path, pubkey)
+    }
+    let .Some(keygen) = find_ssh_tool("MEND_SSH_KEYGEN_PROGRAM", "ssh-keygen") else {
+        fail ConfigProblem { message: "cannot find ssh-keygen on PATH. Install OpenSSH client tools first." }
+    }
+    let suffix = std.enc.hex_str((std.sys.Random.bytes(8) ?? [1, 2, 3, 4, 5, 6, 7, 8]).view_of())
+    let tmp = std.path.join(dir, "$SSH_KEY_FILE.new.$suffix")
+    let cmd = std.sys.command(keygen)
+    cmd.args = ["-q", "-t", "ed25519", "-N", "", "-C", "mend-ssh", "-f", tmp.clone()]
+    let out = std.sys.Process.run_status(cmd) catch { _ => fail ConfigProblem { message: "could not run ssh-keygen to create $priv_path." } }
+    if out.status != (std.sys.Exit.Code { code: 0 }) {
+        std.sys.Fs.remove(tmp) ?? ()
+        std.sys.Fs.remove("$tmp.pub") ?? ()
+        fail ConfigProblem { message: "ssh-keygen failed: ${out.stderr.trim()}" }
+    }
+    // Race-safe placement: if another mend process just created the key, keep theirs.
+    if (std.sys.Fs.exists(priv_path) ?? false) && (std.sys.Fs.exists(pub_path) ?? false) {
+        std.sys.Fs.remove(tmp) ?? ()
+        std.sys.Fs.remove("$tmp.pub") ?? ()
+    } else {
+        std.sys.Fs.rename("$tmp.pub", pub_path) catch { _ => {
+            std.sys.Fs.remove(tmp) ?? ()
+            std.sys.Fs.remove("$tmp.pub") ?? ()
+            fail ConfigProblem { message: "cannot place $pub_path." }
+        } }
+        std.sys.Fs.rename(tmp, priv_path) catch { _ => {
+            std.sys.Fs.remove(tmp) ?? ()
+            fail ConfigProblem { message: "cannot place $priv_path." }
+        } }
+    }
+    let raw = std.sys.Fs.read_text(pub_path) catch { _ => fail ConfigProblem { message: "cannot read $pub_path." } }
+    let pubkey = match api.validate_ssh_pubkey(raw.trim()) {
+        .Ok(k) => k,
+        .Err(why) => fail ConfigProblem { message: "$pub_path is not a valid OpenSSH public key: $why" },
+    }
+    (priv_path, pubkey)
+}
+
+priv fn self_exe() -> str needs { std.sys.Process } {
+    let me = std.sys.Process.self_path() ?? ""
+    if me.is_empty() { "mend" } else { me }
+}
+
+/// `mend ssh config [--install]`: prints or idempotently installs the `Host mend-*` block in
+/// `~/.ssh/config`.
+pub fn ssh_config(install: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let dir = config_dir() catch { p => { say(p.message); return 1 } }
+    let (key_path, _) = ensure_ssh_key(dir) catch { p => { say(p.message); return 1 } }
+    let known_hosts = std.path.join(dir, SSH_KNOWN_HOSTS_FILE)
+    let block = match render_ssh_config_block(self_exe(), key_path, known_hosts) {
+        .Ok(b) => b,
+        .Err(why) => { say("could not render ssh config: $why"); return 1 },
+    }
+    if !install {
+        out_text(block)
+        say("run mend ssh config --install to add this block to ~/.ssh/config.")
+        return 0
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() {
+        say("HOME is not set, so mend does not know where ~/.ssh/config lives.")
+        return 1
+    }
+    let ssh_dir = std.path.join(home, ".ssh")
+    if !(std.sys.Fs.exists(ssh_dir) ?? false) {
+        std.sys.Fs.make_dir_all(home) catch { e => {
+            say("cannot create $home (${std.text.show(e.kind)}).")
+            return 1
+        } }
+        std.sys.Fs.create_dir_mode(ssh_dir, 0o700) catch { e => {
+            say("cannot create $ssh_dir (${std.text.show(e.kind)}).")
+            return 1
+        } }
+    }
+    let cfg_path = std.path.join(ssh_dir, "config")
+    let existing = if std.sys.Fs.exists(cfg_path) ?? false {
+        let got: Option<str> = try std.sys.Fs.read_text(cfg_path)
+        let .Some(t) = got else {
+            say("cannot read $cfg_path.")
+            return 1
+        }
+        t
+    } else {
+        ""
+    }
+    let next = match upsert_ssh_config(existing, block) {
+        .Ok(n) => n,
+        .Err(why) => { say(why); return 1 },
+    }
+    let fresh = std.path.join(ssh_dir, "config.mend.new")
+    if std.sys.Fs.exists(fresh) ?? false { std.sys.Fs.remove(fresh) ?? () }
+    let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(fresh), .CreateNew, 0o600)
+    let .Ok(fd) = opened else {
+        say("cannot write $fresh.")
+        return 1
+    }
+    let wrote = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str(next).view_of())?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    let closed = try std.sys.Fs.close(fd)
+    if wrote.is_err() || closed.is_err() {
+        std.sys.Fs.remove(fresh) ?? ()
+        say("cannot write $fresh.")
+        return 1
+    }
+    std.sys.Fs.rename(fresh, cfg_path) catch { e => {
+        std.sys.Fs.remove(fresh) ?? ()
+        say("cannot replace $cfg_path (${std.text.show(e.kind)}).")
+        return 1
+    } }
+    say("updated $cfg_path with Host mend-* (key: $key_path). Connect with ssh mend-<session> or open ssh://mend-<session>/workspace/repo in VS Code, Zed, or JetBrains.")
+    0
+}
+
+priv fn ssh_ws_send(raw: i32, opcode: u8, payload: [u8]) -> bool needs { std.sys.Net, std.sys.Random } {
+    let m = std.sys.Random.bytes(4) ?? [0x5a, 0x17, 0xc3, 0x88]
+    let mask: [u8; 4] = [m[0], m[1], m[2], m[3]]
+    let frame = http.ws_encode_frame(true, opcode, payload, .Some(mask))
+    let fd = std.os.from_raw(raw)
+    let from: u64 = 0
+    let ok = true
+    while from < frame.len() {
+        match try std.sys.Net.send_from(fd, frame, from) {
+            .Ok(0) => { ok = false; break },
+            .Ok(n) => from += n,
+            .Err(_) => { ok = false; break },
+        }
+    }
+    let _ = std.os.into_raw(move fd)
+    ok
+}
+
+priv fn ssh_ws_close(raw: i32, code: u16) needs { std.sys.Net, std.sys.Random } {
+    let p: Vec<u8> = [(code >> 8).to_u8(), (code & 255).to_u8()]
+    let _ = ssh_ws_send(raw, 8, p.view_of())
+    std.sys.Net.close_quiet(std.os.from_raw(raw))
+}
+
+/// `mend ssh --stdio <session>`: OpenSSH `ProxyCommand` byte bridge over `GET /sessions/{id}/ssh`.
+/// Writes ONLY raw SSH protocol bytes to stdout; all diagnostics go to stderr.
+pub fn ssh_stdio(mut io: Io, at: Endpoint, wanted: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+    let dir = config_dir() catch { p => { say(p.message); return 1 } }
+    let (_, pubkey) = ensure_ssh_key(dir) catch { p => { say(p.message); return 1 } }
+    let (session, short) = find_session(mut io, at, strip_mend_host(wanted))?
+    let draft = std.json.encode(api.SshDraft { pubkey })
+    let tries: u64 = 0
+    let raw: i32 = -1
+    let rx: Vec<u8> = []
+    loop {
+        tries += 1
+        let r = call(mut io, at, .Post, api.Route.OpenSsh.path_for(session.id), draft, SSH_TRY_MS)?
+        if r.status != 201 {
+            let body = std.json.decode<api.ErrorBody>(r.body) ?? api.ErrorBody { error: "", message: "" }
+            say(ssh_open_words(body.error, body.message, short))
+            return 1
+        }
+        let decoded = try std.json.decode<api.SshTicket>(r.body)
+        let .Ok(ticket) = decoded else {
+            say("the server answered an SSH ticket mend could not read.")
+            return 1
+        }
+        let path = api.SSH_PATH.replace("{id}", session.id)
+        let opened = open_ws(mut io, at, path, "${api.SSH_PROTOCOL}, ${api.TICKET_OFFER}${ticket.ticket}", SSH_TRY_MS)?
+        match opened {
+            .Open { raw: rfd, rest } => {
+                let fd = std.os.from_raw(rfd)
+                std.sys.Net.set_nonblocking(fd, false) ?? ()
+                let _ = std.os.into_raw(move fd)
+                raw = rfd
+                rx = rest.clone()
+                break
+            },
+            .Refused { status, body } => {
+                if status == 403 && body.contains("\"ticket\"") && tries < 2 { continue }
+                let b = std.json.decode<api.ErrorBody>(body) ?? api.ErrorBody { error: "", message: "" }
+                say(ssh_open_words(b.error, b.message, short))
+                return 1
+            },
+        }
+    }
+    let watched = try std.sys.Signals.open([.Hup, .Term])
+    let .Ok(sigs) = move watched else {
+        ssh_ws_close(raw, 1000)
+        say("could not watch signals on this system.")
+        return 1
+    }
+    let polled = try std.sys.Poll.open()
+    let .Ok(poller) = move polled else {
+        sigs.close() ?? ()
+        ssh_ws_close(raw, 1000)
+        say("could not watch the SSH connection on this system.")
+        return 1
+    }
+    let p = poller
+    let fd_in = std.os.from_raw(0)
+    std.sys.Poll.register_fd(mut p, fd_in.borrow(), std.sys.Token { raw: SSH_TOKEN_IN }, std.sys.Interest.of(.Readable)) ?? ()
+    let _ = std.os.into_raw(move fd_in)
+    let fd_net = std.os.from_raw(raw)
+    std.sys.Poll.register_fd(mut p, fd_net.borrow(), std.sys.Token { raw: SSH_TOKEN_NET }, std.sys.Interest.of(.Readable)) ?? ()
+    let _ = std.os.into_raw(move fd_net)
+    if std.sys.Signals.poll_fd(sigs) is .Some(sfd) { std.sys.Poll.register_fd(mut p, sfd, std.sys.Token { raw: SSH_TOKEN_SIG }, std.sys.Interest.of(.Readable)) ?? () }
+
+    let stdin_open = true
+    let fresh = !rx.is_empty()
+    let done = false
+    let exit_code: u8 = 0
+    let close_code: u16 = 1000
+    let events: Vec<std.sys.PollEvent> = []
+    while !done {
+        let got_in = false
+        let got_net = false
+        if !fresh {
+            events.clear()
+            let n = std.sys.Poll.wait(mut p, mut events, .Some(SSH_WAIT_MS * 1_000_000)) ?? 0
+            for i in 0u64..n {
+                let .Some(ev) = events.get_view(i) else { continue }
+                if ev.token.raw == SSH_TOKEN_SIG {
+                    loop { if (std.sys.Signals.try_recv(sigs) ?? .None) is .None { break } }
+                    exit_code = 130
+                    done = true
+                } else if ev.token.raw == SSH_TOKEN_IN {
+                    got_in = true
+                } else if ev.token.raw == SSH_TOKEN_NET {
+                    got_net = true
+                }
+            }
+        }
+        if done { break }
+        if got_in && stdin_open {
+            let chunk = std.bytes.Bytes.new()
+            let f = std.os.from_raw(0)
+            let read = try std.sys.Fs.read_some(f, mut chunk)
+            let _ = std.os.into_raw(move f)
+            match read {
+                .Ok(0) => {
+                    stdin_open = false
+                    let f2 = std.os.from_raw(0)
+                    std.sys.Poll.deregister_fd(mut p, f2.borrow()) ?? ()
+                    let _ = std.os.into_raw(move f2)
+                    if !ssh_ws_send(raw, 1, std.bytes.of_str(api.ssh_eof_frame()).view_of()) {
+                        exit_code = 1
+                        done = true
+                    }
+                },
+                .Ok(_) => {
+                    let v = chunk.view_of()
+                    let off: u64 = 0
+                    while off < v.len() {
+                        let n = std.num.min(v.len() - off, SSH_TX_CHUNK)
+                        if !ssh_ws_send(raw, 2, v[off..off + n]) {
+                            exit_code = 1
+                            done = true
+                            break
+                        }
+                        off += n
+                    }
+                },
+                .Err(_) => {
+                    stdin_open = false
+                    let f2 = std.os.from_raw(0)
+                    std.sys.Poll.deregister_fd(mut p, f2.borrow()) ?? ()
+                    let _ = std.os.into_raw(move f2)
+                    let _ = ssh_ws_send(raw, 1, std.bytes.of_str(api.ssh_eof_frame()).view_of())
+                },
+            }
+        }
+        if done { break }
+        if got_net || fresh {
+            let from_socket = got_net
+            fresh = false
+            let eof_net = false
+            if from_socket {
+                let f = std.os.from_raw(raw)
+                let buf = std.bytes.Bytes.new()
+                let got = try std.sys.Net.recv_upto(f, mut buf, SSH_RX_MAX)
+                let _ = std.os.into_raw(move f)
+                match got {
+                    .Ok(0) => eof_net = true,
+                    .Ok(_) => { for b in buf.view_of() { rx.push(b) } },
+                    .Err(e) => if !(e.kind is .WouldBlock) { eof_net = true },
+                }
+            }
+            let pos: u64 = 0
+            while pos < rx.len() {
+                let d = http.ws_decode_frame(rx[pos..], SSH_RX_MAX)
+                let (frame, used) = match d {
+                    .Incomplete => break,
+                    .Frame { frame, consumed } => (frame, consumed),
+                    _ => {
+                        exit_code = 1
+                        done = true
+                        break
+                    },
+                }
+                pos += used
+                match frame.opcode {
+                    2 => {
+                        if (try std.sys.Stdio.write_out(frame.payload.view_of())).is_err() {
+                            done = true
+                            break
+                        }
+                    },
+                    9 => {
+                        if !ssh_ws_send(raw, 10, frame.payload.view_of()) {
+                            exit_code = 1
+                            done = true
+                            break
+                        }
+                    },
+                    8 => {
+                        let pl = frame.payload.clone()
+                        let c: u16 = if pl.len() >= 2 { (pl[0].to_u16() << 8) | pl[1].to_u16() } else { 1000 }
+                        let reason = if pl.len() > 2 { std.text.from_utf8_lossy(pl[2..]) } else { "" }
+                        close_code = c
+                        if c != 1000 {
+                            if !reason.is_empty() { say(clean_text(reason)) }
+                            exit_code = 1
+                        }
+                        done = true
+                        break
+                    },
+                    _ => (),
+                }
+            }
+            if pos >= rx.len() { rx.clear() } else if pos > 0 {
+                let rest = rx.len() - pos
+                rx.copy_within(0, pos, rest)
+                rx.truncate(rest)
+            }
+            if !done && eof_net { done = true }
+        }
+    }
+    ssh_ws_close(raw, close_code)
+    std.sys.Poll.close(mut p) ?? ()
+    sigs.close() ?? ()
+    exit_code
+}
+
+/// `mend ssh <session> [--] [<command>...]`: execs local OpenSSH `ssh` over `mend ssh --stdio`.
+pub fn ssh_run(mut io: Io, at: Endpoint, wanted: str, command: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.ProcSys } fails { Trouble, Done } {
+    let .Some(ssh_bin) = find_ssh_tool("MEND_SSH_PROGRAM", "ssh") else {
+        say("cannot find ssh on PATH. Install OpenSSH client tools first.")
+        return 127
+    }
+    let dir = config_dir() catch { p => { say(p.message); return 1 } }
+    let (key_path, _) = ensure_ssh_key(dir) catch { p => { say(p.message); return 1 } }
+    let (session, short) = find_session(mut io, at, strip_mend_host(wanted))?
+    let known_hosts = std.path.join(dir, SSH_KNOWN_HOSTS_FILE)
+    let argv = match build_ssh_argv(ssh_bin, self_exe(), key_path, known_hosts, session.id, short, command, std.sys.Stdio.is_tty(0)) {
+        .Ok(a) => a,
+        .Err(why) => { say("could not start ssh: $why"); return 1 },
+    }
+    let envp: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() { envp.push("$k=$v") }
+    let failed = try std.sys.ProcSys.execve(ssh_bin, argv, envp)
+    let why = match failed {
+        .Err(e) => exec_words(e),
+        .Ok(_) => "it did not start",
+    }
+    say("could not run $ssh_bin: $why")
+    match failed {
+        .Err(e) => if e.code == 2 { 127 } else if e.code == 13 || e.code == 8 { 126 } else { 1 },
+        .Ok(_) => 1,
+    }
+}
