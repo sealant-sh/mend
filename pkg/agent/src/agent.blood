@@ -98,6 +98,9 @@ pub enum Event {
     RequestOpened { id: RequestId, turn_id: str, item_id: str, kind: ItemKind, ask: Ask, title: str, reason: str, questions: Vec<Question>, data: str }
     /// The turn's usage so far: the latest replaces the earlier ones.
     UsageUpdated { turn_id: str, usage: Usage }
+    /// The model and effort turn `turn_id` runs on, as the agent says it: the latest replaces the
+    /// earlier ones. `effort` is "" where the agent does not say it.
+    ModelRan { turn_id: str, model: str, effort: str }
     TurnEnded { request_id: u64, turn_id: str, outcome: Outcome }
     /// The agent said no to the start of a turn, in an answer it gave to that request: it has
     /// the prompt and will not run it. Never what an answer that could not be read means.

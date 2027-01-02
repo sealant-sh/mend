@@ -407,7 +407,7 @@ priv fn with_mays(a: access.Actor, move v: api.Project, targets: Map<str, access
 }
 
 pub fn session_of(move r: store.SessionRow) -> api.Session {
-    api.Session { id: r.id, project_id: r.project_id, title: r.title, last_seq: seq_of(r.last_seq), created_at: r.created_at, state: r.state, agent: r.agent, approvals: r.approvals }
+    api.Session { id: r.id, project_id: r.project_id, title: r.title, last_seq: seq_of(r.last_seq), created_at: r.created_at, state: r.state, agent: r.agent, approvals: r.approvals, model: r.model, effort: r.effort }
 }
 
 pub fn request_of(r: store.RequestRow) -> api.AgentRequest {
@@ -418,7 +418,7 @@ pub fn request_of(r: store.RequestRow) -> api.AgentRequest {
 
 pub fn turn_of(move r: store.TurnRow) -> api.Turn {
     let stopping = r.stop && r.phase != "settled"
-    api.Turn { id: r.id, ordinal: seq_of(r.ordinal), prompt: r.prompt, phase: r.phase, outcome: r.outcome, stopping, created_at: r.created_at, first_seq: seq_of(r.first_seq) }
+    api.Turn { id: r.id, ordinal: seq_of(r.ordinal), prompt: r.prompt, phase: r.phase, outcome: r.outcome, stopping, created_at: r.created_at, first_seq: seq_of(r.first_seq), model: r.model, effort: r.effort, ran_model: r.ran_model, ran_effort: r.ran_effort }
 }
 
 /// Answers one authenticated API request. Someone else's session answers exactly like a missing
@@ -542,7 +542,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             let .Some(repos) = store.project_repository_count(g, draft.project_id)? else { return not_found() }
             let refused = session_repos_refusal(repos, Hub.several())
             if !refused.is_empty() { return error_reply(400, "invalid", refused) }
-            let .Some(made) = store.create_session(g, draft.project_id, draft.title, draft.agent, draft.approvals, op.clone())? else {
+            let .Some(made) = store.create_session(g, draft.project_id, draft.title, draft.agent, draft.approvals, op.clone(), draft.model, draft.effort)? else {
                 // Another request under the same id may have made it first.
                 match move op_step(g, op)? { .Again(m) => return session_again(actor, m)?, _ => return not_found() }
             }
@@ -599,7 +599,7 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             match move op_step(g, op.clone())? { .Act => (), .Refuse(r) => return r, .Again(m) => return prompt_again(id, m)? }
             // The turn runs under the request's trace, with the server's answer to whether it is kept.
             let trace = telemetry.pass_on(meta.trace, meta.trace is .Some(c) && c.is_sampled())
-            let .Some(turn) = store.queue_prompt(g, id, draft.text, op.clone(), trace)? else {
+            let .Some(turn) = store.queue_prompt(g, id, draft.text, op.clone(), trace, draft.model, draft.effort)? else {
                 match move op_step(g, op)? { .Again(m) => return prompt_again(id, m)?, _ => return not_found() }
             }
             Hub.changed(id)

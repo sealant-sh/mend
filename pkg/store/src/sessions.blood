@@ -12,17 +12,20 @@ pub struct SessionRow {
     /// `codex` or `claude`, and whether it asks the person before it acts.
     pub agent: str = "codex"
     pub approvals: bool = false
+    /// What its next turn runs on, "" each for the agent's default.
+    pub model: str = ""
+    pub effort: str = ""
 }
 
 priv fn session_select() -> str {
     let created = iso("s.created_at")
-    "SELECT s.id::text AS id, s.project_id::text AS project_id, s.title, s.last_seq, $created AS created_at, s.agent, s.approvals, CASE WHEN o.id IS NULL THEN 'idle' WHEN o.stop THEN 'stopping' WHEN s.waiting AND o.phase = 'queued' THEN 'waiting' ELSE 'running' END AS state FROM sessions s LEFT JOIN LATERAL (SELECT t.id, t.stop, t.phase FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled' ORDER BY t.ordinal LIMIT 1) o ON true"
+    "SELECT s.id::text AS id, s.project_id::text AS project_id, s.title, s.last_seq, $created AS created_at, s.agent, s.approvals, s.model, s.effort, CASE WHEN o.id IS NULL THEN 'idle' WHEN o.stop THEN 'stopping' WHEN s.waiting AND o.phase = 'queued' THEN 'waiting' ELSE 'running' END AS state FROM sessions s LEFT JOIN LATERAL (SELECT t.id, t.stop, t.phase FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled' ORDER BY t.ordinal LIMIT 1) o ON true"
 }
 
 /// Starts a session of `g`'s person in project `project_id`, which `g` is for (`CreateSession`).
 /// `None` when the grant no longer stands, or the organization has as many open sessions as the
 /// operator allows (`session_room` says which).
-pub fn create_session(g: access.Grant, project_id: str, title: str, agent: str = "codex", approvals: bool = false, op: Option<Op> = .None) -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
+pub fn create_session(g: access.Grant, project_id: str, title: str, agent: str = "codex", approvals: bool = false, op: Option<Op> = .None, model: str = "", effort: str = "") -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.CreateSession || g.subject() != project_id { return .None }
     let owner = g.person()
     sql.tx({ mut tx =>
@@ -37,7 +40,7 @@ pub fn create_session(g: access.Grant, project_id: str, title: str, agent: str =
             if open >= limit { return .None }
         }
         if !claim_op(tx, owner, op, "")? { return .None }
-        let made = tx.scalar_opt<str>(sql"INSERT INTO sessions (project_id, owner_id, title, agent, approvals) SELECT p.id, $owner::uuid, $title, $agent, $approvals FROM projects p WHERE p.id = $project_id::uuid RETURNING id::text")?
+        let made = tx.scalar_opt<str>(sql"INSERT INTO sessions (project_id, owner_id, title, agent, approvals, model, effort) SELECT p.id, $owner::uuid, $title, $agent, $approvals, $model, $effort FROM projects p WHERE p.id = $project_id::uuid RETURNING id::text")?
         let .Some(id) = made else { return .None }
         // A session of several keeps its repositories as they are now, in this transaction
         // (`run_repositories`); one of one keeps none, and is its project's first.

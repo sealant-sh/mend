@@ -5,14 +5,16 @@ pub const MAX_LINE: u64 = 67108864
 priv const MAX_PENDING: u64 = 128
 
 @derive(Copy, Eq, Show)
-pub enum Error { Busy, NotReady, WrongTurn, UnknownApproval, Limit, IdExhausted, Closed }
+/// `NoDefault`: the agent's default model was asked for after another was set on this process,
+/// and Codex has not said which model is its default.
+pub enum Error { Busy, NotReady, WrongTurn, UnknownApproval, Limit, IdExhausted, Closed, NoDefault }
 
 pub struct Request { pub id: u64, pub bytes: Vec<u8> }
 pub struct Output { pub events: Vec<agent.Event> = [], pub bytes: std.bytes.Bytes = std.bytes.Bytes.new() }
 
 priv enum Opening { Start { cwd: str }, Resume { thread_id: str, cwd: str } }
 @derive(Copy)
-priv enum Pending { Initialize, Open, Start, Steer, Interrupt }
+priv enum Pending { Initialize, Open, Start, Steer, Interrupt, Models }
 
 /// Only replies can move Waiting to Running. Notifications can end that exact Running turn.
 @derive(Eq, Hash, Show)
@@ -51,6 +53,14 @@ pub struct State {
     priv thread_id: Option<str>
     priv turn: Dispatch
     priv ignored: u64
+    /// Codex's own list (`model/list`): each model's name, its default effort, and which is the
+    /// default. Asked once on each process, as it opens.
+    priv models: Vec<(str, str)>
+    priv default_model: str
+    /// What this process was last sent ("" nothing yet), and what Codex says it runs on now.
+    priv sent_model: str
+    priv running_model: str
+    priv running_effort: str
 }
 
 /// Supply a fresh secret SipHash key from the host. The adapter itself needs no capabilities.
@@ -59,7 +69,8 @@ pub fn State.new(key: std.crypto.SipKey, max_line: u64 = MAX_LINE) -> State {
         line: std.bytes.Bytes.new(), max_line, dropping: false, closed: false, next_id: 1,
         pending: std.SecureMap.with_key(key), approvals: std.SecureMap.with_key(key),
         early_ends: std.SecureMap.with_key(key), opening: .None, thread_id: .None,
-        turn: .Idle, ignored: 0,
+        turn: .Idle, ignored: 0, models: [], default_model: "", sent_model: "", running_model: "",
+        running_effort: "",
     }
 }
 
@@ -98,11 +109,27 @@ pub fn State.resume_thread(mut s: State, thread_id: str, cwd: str) -> Request fa
 
 priv fn input(text: str) -> str { "[{\"type\":\"text\",\"text\":${std.json.encode(text)},\"text_elements\":[]}]" }
 
-pub fn State.start_turn(mut s: State, text: str) -> Request fails { Error } {
+/// The default effort Codex's list gives model `m`, or "".
+priv fn default_effort(s: State, m: str) -> str {
+    for (name, effort) in s.models { if name == m { return effort.clone() } }
+    ""
+}
+
+/// Starts a turn with `text` on `model` at `effort`, "" each for Codex's default. Both are sent
+/// explicitly, as Codex keeps a turn's model for the turns after it: "" is the model Codex's own
+/// list marks its default, with that model's default effort.
+pub fn State.start_turn(mut s: State, text: str, model: str = "", effort: str = "") -> Request fails { Error } {
     if s.closed { fail .Closed }
     let .Some(thread) = s.thread_id else { fail .NotReady }
     if s.turn != Dispatch.Idle { fail .Busy }
-    let req = request(mut s, "turn/start", "{\"threadId\":${std.json.encode(thread)},\"input\":${input(text)}}", .Start)?
+    let m = if model.is_empty() { s.default_model.clone() } else { model.clone() }
+    // Its default asked for, unknown, after another model was set on this process: Codex would
+    // go on with that one.
+    if m.is_empty() && !s.sent_model.is_empty() { fail .NoDefault }
+    let e = if effort.is_empty() { default_effort(s, m) } else { effort.clone() }
+    let chosen = "${if m.is_empty() { "" } else { ",\"model\":${std.json.encode(m)}" }}${if e.is_empty() { "" } else { ",\"effort\":${std.json.encode(e)}" }}"
+    let req = request(mut s, "turn/start", "{\"threadId\":${std.json.encode(thread)},\"input\":${input(text)}$chosen}", .Start)?
+    s.sent_model = m
     s.turn = dispatch(s.turn, .Send { request_id: req.id }) ?? s.turn
     req
 }
@@ -279,6 +306,8 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
     if n.get("error") is .Some(error) {
         if n.get("result").is_some() { fail Bad { reason: "reply has both result and error" } }
         let reason = text(error, "message")?
+        // No list: its default stays unknown, and a turn that asks for it says so.
+        if pending is .Models { return }
         if pending is .Start {
             s.turn = dispatch(s.turn, .Reject { request_id: id }) ?? s.turn
             s.early_ends.clear()
@@ -300,9 +329,14 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
                 .Resume { thread_id, cwd } => request(mut s, "thread/resume", "{\"threadId\":${std.json.encode(thread_id)},\"cwd\":${std.json.encode(cwd)},\"excludeTurns\":true}", .Open)?,
             } } catch { _ => fail Bad { reason: "cannot open thread" } }
             out.bytes.push_bytes(req.bytes)
+            // Codex's own list, for its default model: asked on each process.
+            let list = try request(mut s, "model/list", "{}", .Models)
+            if list is .Ok(l) { out.bytes.push_bytes(l.bytes) }
         },
         .Open => {
             let thread = text(field(result, "thread")?, "id")?
+            s.running_model = optional_text(result, "model")?
+            s.running_effort = optional_text(result, "reasoningEffort")?
             s.thread_id = .Some(thread.clone())
             s.opening = .None
             out.events.push(.SessionReady { thread_id: thread })
@@ -312,13 +346,37 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
             let .Some(next) = dispatch(s.turn, .Reply { request_id: id, turn_id: turn.clone() }) else { fail Bad { reason: "unexpected turn reply" } }
             s.turn = next
             out.events.push(.TurnStarted { request_id: id, turn_id: turn.clone() })
+            if !s.running_model.is_empty() { out.events.push(.ModelRan { turn_id: turn.clone(), model: s.running_model.clone(), effort: s.running_effort.clone() }) }
             if s.early_ends.remove(turn) is .Some(outcome) { end_turn(mut s, turn, outcome, mut out) }
             s.early_ends.clear()
         },
         .Steer => { let _ = text(result, "turnId")? },
         .Interrupt => (),
+        .Models => models(mut s, result)?,
     }
 }
+
+/// Codex's list: the model it marks default, and each model's default effort. At most
+/// `MAX_MODELS`; a list with none marked default leaves the default unknown.
+priv fn models(mut s: State, result: std.json.DocNode) fails { Bad } {
+    let data = field(result, "data")?
+    array(data)?
+    s.models = []
+    s.default_model = ""
+    let it = data.elems()
+    while it.next(data) is .Some(m) {
+        if s.models.len() >= MAX_MODELS { break }
+        object(m)?
+        let name = optional_text(m, "model")?
+        let id = if name.is_empty() { text(m, "id")? } else { name }
+        let effort = optional_text(m, "defaultReasoningEffort")?
+        if m.get("isDefault") is .Some(d) && d.as_bool() == .Some(true) { s.default_model = id.clone() }
+        s.models.push((id, effort))
+    }
+}
+
+/// The most models of Codex's list this adapter keeps.
+pub const MAX_MODELS: u64 = 200
 
 priv fn end_turn(mut s: State, turn: str, outcome: agent.Outcome, mut out: Output) {
     if s.turn is .Running { request_id, turn_id } && turn_id == turn {
@@ -366,7 +424,7 @@ priv fn notification(mut s: State, method: str, n: std.json.DocNode, mut out: Ou
         "turn/started" | "turn/completed" | "item/started" | "item/completed" |
         "item/agentMessage/delta" | "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" |
         "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" |
-        "turn/plan/updated" | "thread/tokenUsage/updated" => (),
+        "turn/plan/updated" | "thread/tokenUsage/updated" | "thread/settings/updated" | "model/rerouted" => (),
         _ => { count_ignored(mut s)
             return
         },
@@ -376,6 +434,18 @@ priv fn notification(mut s: State, method: str, n: std.json.DocNode, mut out: Ou
     if s.thread_id != .Some(thread) { return }
     match method {
         "turn/started" => { let _ = text(field(p, "turn")?, "id")? },
+        // What the thread runs on now, as Codex says it: for the turn running, if one is.
+        "thread/settings/updated" => {
+            let settings = field(p, "threadSettings")?
+            s.running_model = optional_text(settings, "model")?
+            s.running_effort = optional_text(settings, "effort")?
+            if s.turn is .Running { turn_id, .. } { out.events.push(.ModelRan { turn_id: turn_id.clone(), model: s.running_model.clone(), effort: s.running_effort.clone() }) }
+        },
+        // The provider moved the turn to another model: it goes on, on that one.
+        "model/rerouted" => {
+            s.running_model = text(p, "toModel")?
+            out.events.push(.ModelRan { turn_id: text(p, "turnId")?, model: s.running_model.clone(), effort: s.running_effort.clone() })
+        },
         "turn/completed" => {
             let turn = field(p, "turn")?
             let id = text(turn, "id")?

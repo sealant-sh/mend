@@ -5,7 +5,7 @@ import { UserMessage } from "@mend/ui/components/user-message";
 import { cn } from "@mend/ui/lib/utils";
 import { BrainIcon, CircleDotIcon, FilePenIcon, ListTodoIcon, type LucideIcon, SquareTerminalIcon, WrenchIcon } from "lucide-react";
 
-import { cardedLandings, type Conversation, type Item, type Landed, type Note, type Turn } from "#/lib/conversation.ts";
+import { cardedLandings, type Conversation, type Item, type Landed, modelWords, type Note, type Turn } from "#/lib/conversation.ts";
 
 import { RequestCard } from "./request-card.tsx";
 import { RichText } from "./rich-text.tsx";
@@ -118,6 +118,7 @@ export function TurnView({ turn, of }: { readonly turn: Turn; readonly of: Of })
               return item === undefined ? null : <Step key={`i${p.id}`} item={item} />;
             })}
             {end === null ? null : <p className={cn("text-meta", end.tone === "warning" ? "text-warning" : "text-foreground-2")}>{end.words}</p>}
+            {modelWords(turn) === "" ? null : <p className="text-meta text-foreground-2">{modelWords(turn)}</p>}
           </MessageContent>
         </Message>
       )}

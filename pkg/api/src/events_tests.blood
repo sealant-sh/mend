@@ -20,6 +20,7 @@ test "an event of every kind, as each writer writes it today, reads" {
         ("turn.settled", "{$t, \"outcome\": \"interrupted\", \"reason\": \"stopped before it was sent\"}"),
         ("turn.item", "{$t, \"item\": {\"id\": \"i\", \"cut\": false, \"kind\": \"command\", \"text\": \"ls\", \"title\": \"\", \"detail\": \"{}\", \"failed\": false, \"status\": \"started\", \"agent_type\": \"\"}}"),
         ("turn.usage", "{$t, \"usage\": {\"input\": 1, \"output\": 2, \"cached\": 0, \"reasoning\": 0}}"),
+        ("turn.model", "{\"turn_id\": \"t\", \"model\": \"sonnet\", \"effort\": \"high\", \"ran_model\": \"claude-sonnet-5-6\", \"ran_effort\": \"high\"}"),
         ("turn.request", "{$t, \"request\": {\"id\": \"1/n:a\", \"ask\": \"question\", \"kind\": \"\", \"title\": \"Which?\", \"reason\": \"\", \"deadline\": \"2026-12-31T00:00:00Z\", \"questions\": []}}"),
         ("turn.answer", "{$t, \"by\": \"owner\", \"answers\": [], \"decision\": \"accept\", \"request_id\": \"1/n:a\"}"),
         ("turn.answer", "{$t, \"by\": \"server\", \"reason\": \"nobody answered\", \"answers\": [], \"decision\": \"decline\", \"request_id\": \"1/n:a\"}"),

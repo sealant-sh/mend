@@ -45,6 +45,10 @@ pub struct TurnQueued {
     pub turn_id: str
     pub ordinal: u64
     pub prompt: str
+    /// What its prompt chose it to run on, "" each for the agent's default; left out by a server
+    /// before it.
+    pub model: str = ""
+    pub effort: str = ""
 }
 
 /// `turn.text`: a piece of the agent's reply.
@@ -75,6 +79,18 @@ pub struct TurnItem {
 pub struct TurnUsage {
     pub turn_id: str
     pub usage: Usage
+}
+
+/// `turn.model`: what the turn runs on, as its agent says it, beside what its prompt chose ("" each
+/// for the agent's default). `ran_effort` is "" where the agent doesn't say it. Said each time
+/// what it runs on changes.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct TurnModel {
+    pub turn_id: str
+    pub model: str = ""
+    pub effort: str = ""
+    pub ran_model: str
+    pub ran_effort: str = ""
 }
 
 /// `turn.request`: the agent waits for the person.
@@ -332,6 +348,7 @@ pub enum Event {
     Settled(TurnSettled)
     Item(TurnItem)
     TurnUsageOf(TurnUsage)
+    TurnModelOf(TurnModel)
     Request(TurnRequest)
     Answer(TurnAnswer)
     Answered(TurnAnswered)
@@ -377,6 +394,7 @@ pub enum EventKind {
     Settled
     Item
     TurnUsageOf
+    TurnModelOf
     Request
     Answer
     Answered
@@ -404,7 +422,7 @@ pub enum EventKind {
 }
 
 pub fn EventKind.all() -> Vec<EventKind> {
-    [.Queued, .Running, .Text, .Stopping, .Step, .Settled, .Item, .TurnUsageOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved, .NetRefused, .EnvMoved, .RepoChanged, .Renamed]
+    [.Queued, .Running, .Text, .Stopping, .Step, .Settled, .Item, .TurnUsageOf, .TurnModelOf, .Request, .Answer, .Answered, .Closed, .Waiting, .Drained, .IdleStop, .NoAccess, .Deleted, .Refused, .Restore, .Removed, .Discarded, .Saved, .Checkpoint, .LandingBegan, .LandingOver, .PullChanged, .Placed, .ExportMoved, .NetRefused, .EnvMoved, .RepoChanged, .Renamed]
 }
 
 /// The kind as the record names it.
@@ -418,6 +436,7 @@ pub fn EventKind.name(k: EventKind) -> str {
         .Settled => "turn.settled",
         .Item => "turn.item",
         .TurnUsageOf => "turn.usage",
+        .TurnModelOf => "turn.model",
         .Request => "turn.request",
         .Answer => "turn.answer",
         .Answered => "turn.answered",
@@ -456,6 +475,7 @@ pub fn EventKind.schema(k: EventKind) -> std.json.Value {
         .Settled => std.JsonSchema.json_schema<TurnSettled>(),
         .Item => std.JsonSchema.json_schema<TurnItem>(),
         .TurnUsageOf => std.JsonSchema.json_schema<TurnUsage>(),
+        .TurnModelOf => std.JsonSchema.json_schema<TurnModel>(),
         .Request => std.JsonSchema.json_schema<TurnRequest>(),
         .Answer => std.JsonSchema.json_schema<TurnAnswer>(),
         .Answered => std.JsonSchema.json_schema<TurnAnswered>(),
@@ -494,6 +514,7 @@ pub fn EventKind.type_name(k: EventKind) -> str {
         .Settled => "TurnSettled",
         .Item => "TurnItem",
         .TurnUsageOf => "TurnUsage",
+        .TurnModelOf => "TurnModel",
         .Request => "TurnRequest",
         .Answer => "TurnAnswer",
         .Answered => "TurnAnswered",
@@ -533,6 +554,7 @@ pub fn EventKind.read(k: EventKind, data: str) -> EventRead {
         .Settled => match try std.json.decode<TurnSettled>(data) { .Ok(v) => .Known(.Settled(v)), .Err(e) => broken(kind, e) },
         .Item => match try std.json.decode<TurnItem>(data) { .Ok(v) => .Known(.Item(v)), .Err(e) => broken(kind, e) },
         .TurnUsageOf => match try std.json.decode<TurnUsage>(data) { .Ok(v) => .Known(.TurnUsageOf(v)), .Err(e) => broken(kind, e) },
+        .TurnModelOf => match try std.json.decode<TurnModel>(data) { .Ok(v) => .Known(.TurnModelOf(v)), .Err(e) => broken(kind, e) },
         .Request => match try std.json.decode<TurnRequest>(data) { .Ok(v) => .Known(.Request(v)), .Err(e) => broken(kind, e) },
         .Answer => match try std.json.decode<TurnAnswer>(data) { .Ok(v) => .Known(.Answer(v)), .Err(e) => broken(kind, e) },
         .Answered => match try std.json.decode<TurnAnswered>(data) { .Ok(v) => .Known(.Answered(v)), .Err(e) => broken(kind, e) },
@@ -601,6 +623,7 @@ pub fn Event.turn_id(e: Event) -> str {
         .Settled(v) => v.turn_id.clone(),
         .Item(v) => v.turn_id.clone(),
         .TurnUsageOf(v) => v.turn_id.clone(),
+        .TurnModelOf(v) => v.turn_id.clone(),
         .Request(v) => v.turn_id.clone(),
         .Answer(v) => v.turn_id.clone(),
         .Answered(v) => v.turn_id.clone(),

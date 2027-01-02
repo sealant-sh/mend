@@ -4,7 +4,7 @@ import { consentWords } from "#/components/git-consent.tsx";
 import { safeUrl } from "#/components/rich-text.tsx";
 import { answerWords, requestOutcome } from "#/components/request-card.tsx";
 
-import { busy, type Conversation, EMPTY, fold, openRequest, prepend, type SessionEvent } from "./conversation.ts";
+import { busy, type Conversation, EMPTY, fold, modelWords, openRequest, prepend, type SessionEvent } from "./conversation.ts";
 import { markdownBlocks } from "./markdown-blocks.ts";
 
 const all = (events: ReadonlyArray<SessionEvent>): Conversation => events.reduce(fold, EMPTY);
@@ -329,5 +329,21 @@ describe("a merge request on GitLab", () => {
     seq = 0;
     const c = [ev("pull_request.changed", { pull_request: "p", forge: "gitlab", state: "open", head: "mend/x", base: "main", number: 12, url: "https://gitlab.com/o/r/-/merge_requests/12" })].reduce(fold, EMPTY);
     expect(c.entries.map((e) => (e.kind === "note" ? e.note.words : ""))).toEqual(["Merge request !12 is open: mend/x into main."]);
+  });
+});
+
+describe("what a turn ran on", () => {
+  const t = (model: string, effort: string, ranModel: string, ranEffort: string) => ({ model, effort, ranModel, ranEffort });
+  it("says nothing before the agent says, what ran once it does, and what was asked for when that differs", () => {
+    expect(modelWords(t("", "", "", ""))).toBe("");
+    expect(modelWords(t("sonnet", "high", "", ""))).toBe("");
+    // The agent's default: what ran, alone.
+    expect(modelWords(t("", "", "gpt-5.4", "medium"))).toBe("Ran on gpt-5.4, medium effort.");
+    // Claude doesn't say its effort: the one chosen stands in.
+    expect(modelWords(t("claude-opus-5-6", "low", "claude-opus-5-6", ""))).toBe("Ran on claude-opus-5-6, low effort.");
+    // An alias the agent resolved, or a reroute: both.
+    expect(modelWords(t("sonnet", "", "claude-sonnet-5-6", ""))).toBe("Ran on claude-sonnet-5-6. Asked for sonnet.");
+    expect(modelWords(t("gpt-5.4", "high", "gpt-5.4-safe", "high"))).toBe("Ran on gpt-5.4-safe, high effort. Asked for gpt-5.4, high effort.");
+    expect(modelWords(t("gpt-5.4", "high", "gpt-5.4", "medium"))).toBe("Ran on gpt-5.4, medium effort. Asked for gpt-5.4, high effort.");
   });
 });
