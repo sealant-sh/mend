@@ -8,7 +8,7 @@ import { answerGit, exportWork, listSaves } from "#/api/routes.ts";
 import { DiscardControl, RecoverChoices } from "#/components/saves-actions.tsx";
 import { repositoriesText } from "#/lib/address.ts";
 import { failureOf, projectsQuery, read } from "#/lib/queries.ts";
-import { anyExporting, bytes, chainName, type ExportRefusal, exporting, exportRefusal, exportWords, headline, idleWords, kindWords, keptBehind, leftBehind, discardableOf, machineOf, machineWords, placeOf, type Stale, secsAgo, tellAgent } from "#/lib/saves.ts";
+import { anyExporting, bytes, chainName, type ExportRefusal, exporting, exportPartGoing, exportPartState, exportRefusal, exportWords, headline, idleWords, kindWords, keptBehind, leftBehind, discardableOf, machineOf, machineWords, placeOf, type Stale, secsAgo, tellAgent } from "#/lib/saves.ts";
 import { focusAfterGone, focusLost } from "#/lib/focus.ts";
 import { failureWords, sentence } from "#/lib/words.ts";
 
@@ -139,7 +139,7 @@ export function SavesView({ session, projectId, mine, owner, refresh, onTell }: 
           </h2>
           <ul className="grid gap-2">
             {stale.map((w, i) => (
-              <LeftItem key={placeOf(w)} onDiscarded={() => gone("left", i)} session={session} projectId={projectId} work={w} machine={machineOf(s, w)} discardable={discardableOf(s, w)} repository={repository} mine={mine} onAsked={reread} />
+              <LeftItem key={placeOf(w)} onDiscarded={() => gone("left", i)} session={session} projectId={projectId} work={w} machine={machineOf(s, w)} discardable={discardableOf(s, w)} repository={repository} several={repositories.length > 1} mine={mine} onAsked={reread} />
             ))}
           </ul>
         </section>
@@ -192,15 +192,19 @@ export function SavesView({ session, projectId, mine, owner, refresh, onTell }: 
 }
 
 /** Work a session left on a machine when another workspace took it over, and its export as a branch. */
-function LeftItem({ session, projectId, work: w, machine, discardable, repository, mine, onAsked, onDiscarded }: { readonly session: string; readonly projectId: string; readonly work: Stale; readonly machine: string | null; readonly discardable: boolean; readonly repository: string; readonly mine: boolean; readonly onAsked: () => void; readonly onDiscarded: () => void }) {
+function LeftItem({ session, projectId, work: w, machine, discardable, repository, several, mine, onAsked, onDiscarded }: { readonly session: string; readonly projectId: string; readonly work: Stale; readonly machine: string | null; readonly discardable: boolean; readonly repository: string; readonly several: boolean; readonly mine: boolean; readonly onAsked: () => void; readonly onDiscarded: () => void }) {
   const [pending, setPending] = useState(false);
   const [refusal, setRefusal] = useState<ExportRefusal | null>(null);
   const [allowing, setAllowing] = useState(false);
   const [said, setSaid] = useState("");
+  const parts = w.export_parts ?? [];
+  const multi = several || parts.length > 0;
   const state = exportWords(w, machine, repository);
   const into = repository === "" ? "the project's repository" : repository;
   const canExport = mine && (w.can ?? []).includes("export") && !exporting(w);
   const named = machineWords(machine);
+  const exportedTo = w.export === "exported" ? (w.branch ?? null) : null;
+  const exportedNote = exportedTo === null ? null : multi ? `Each repository's work is exported to ${exportedTo}.` : `Its work is exported to ${exportedTo}.`;
 
   const ask = async () => {
     setPending(true);
@@ -234,14 +238,44 @@ function LeftItem({ session, projectId, work: w, machine, discardable, repositor
         Another workspace took this session over {secsAgo(w.since_secs)}. What this one did after its last save isn't in Mend's store: it's kept on {named.there}, as it was.
       </p>
       {state === null ? null : <p className={state.warn ? "text-meta text-warning" : "text-meta text-foreground-2"}>{state.words}</p>}
+      {parts.length === 0 ? null : (
+        <ul aria-label="Repositories in this export" className="mt-1 grid divide-y border-t">
+          {parts.map((part) => {
+            const going = exportPartGoing(part);
+            const why = part.why ?? "";
+            const commit = part.commit ?? "";
+            return (
+              <li key={part.repository} className="grid gap-0.5 py-2 first:pt-2 last:pb-0">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <span className="font-mono text-meta font-medium text-foreground">{part.repository}</span>
+                  <span className={part.state === "failed" ? "text-meta text-destructive" : part.state === "refused" ? "text-meta text-warning" : "text-meta text-foreground-2"}>
+                    {exportPartState(part, machine)}
+                    {going ? " …" : ""}
+                  </span>
+                  {commit === "" ? null : (
+                    <span className="text-meta text-foreground-2">
+                      Commit <span className="font-mono">{commit.slice(0, 7)}</span>
+                    </span>
+                  )}
+                </div>
+                {why !== "" && !going && part.state !== "exported" ? <p className="text-meta text-foreground-2">{sentence(why)}</p> : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {canExport ? (
-        <div className="grid gap-1">
-          <p className="text-meta text-foreground-2">Export puts that work on a new branch of {into}, named mend/export/ and a number. Nothing on {named.there} is removed.</p>
+        <div className={parts.length > 0 ? "grid gap-1 border-t pt-2" : "grid gap-1"}>
+          <p className="text-meta text-foreground-2">
+            {multi
+              ? `Export puts each repository's work on a new branch named mend/export/ and a number. Files outside every repository aren't exported. Nothing on ${named.there} is removed.`
+              : `Export puts that work on a new branch of ${into}, named mend/export/ and a number. Nothing on ${named.there} is removed.`}
+          </p>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" className="max-lg:h-11" disabled={pending} onClick={() => void ask()}>
               {pending ? "Asking…" : "Export as a branch"}
             </Button>
-            {discardable ? <DiscardControl session={session} node={w.node ?? ""} workspace={w.workspace} machine={named.there} exportable exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => void ask()} onDone={() => {
+            {discardable ? <DiscardControl session={session} node={w.node ?? ""} workspace={w.workspace} machine={named.there} exportable exportedTo={exportedNote} onExport={() => void ask()} onDone={() => {
                 onDiscarded();
                 onAsked();
               }} /> : null}
@@ -252,7 +286,7 @@ function LeftItem({ session, projectId, work: w, machine, discardable, repositor
         <p className="text-meta text-foreground-2">An export is on its way. Discard once it's done.</p>
       ) : mine && discardable ? (
         <div>
-          <DiscardControl session={session} node={w.node ?? ""} workspace={w.workspace} machine={named.there} exportable={false} exportedTo={w.export === "exported" ? (w.branch ?? null) : null} onExport={() => undefined} onDone={() => {
+          <DiscardControl session={session} node={w.node ?? ""} workspace={w.workspace} machine={named.there} exportable={false} exportedTo={exportedNote} onExport={() => undefined} onDone={() => {
             onDiscarded();
             onAsked();
           }} />

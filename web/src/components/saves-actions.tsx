@@ -86,7 +86,7 @@ export function DiscardControl({ session, node, workspace, machine, exportable, 
             <AlertDialogTitle>Discard the work left on {machine}?</AlertDialogTitle>
             <AlertDialogDescription>{preview === null ? (failure === null ? "Reading what discarding it loses…" : "") : preview.lost}</AlertDialogDescription>
           </AlertDialogHeader>
-          {exportedTo === null ? null : <p className="text-row text-foreground">Its work is exported to {exportedTo}.</p>}
+          {exportedTo === null ? null : <p className="text-row text-foreground">{exportedTo}</p>}
           {/* The way that keeps it, first. */}
           {exportable ? (
             <div className="grid gap-2 rounded-lg border px-3 py-2">

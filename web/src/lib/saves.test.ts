@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Failure } from "#/api/client.ts";
 import type { Saves } from "#/api/generated.ts";
 
-import { anyExporting, bytes, chainName, discardRefusal, earlierWords, exportRefusal, exportWords, headline, idleWords, keptBehind, leftBehind, discardableOf, machineOf, placeOf, recoverRefusal, secsAgo, type Stale, tellAgent, withoutWords } from "./saves.ts";
+import { anyExporting, bytes, chainName, discardRefusal, earlierWords, exportPartGoing, exportPartState, exportRefusal, exportWords, headline, idleWords, keptBehind, leftBehind, discardableOf, machineOf, placeOf, recoverRefusal, secsAgo, type Stale, tellAgent, withoutWords } from "./saves.ts";
 
 const saves = (over: Partial<Saves> = {}): Saves => ({ state: "live", label: "saving as it goes", ...over });
 
@@ -102,7 +102,43 @@ describe("work left on another machine, and its export", () => {
     const refused = (code: string): Failure => ({ kind: "refused", status: 409, code, message: "m", retryAfter: null });
     expect(exportRefusal(refused("git_login")).fix).toBe("logins");
     expect(exportRefusal(refused("git_consent")).fix).toBe("allow");
-    expect(exportRefusal(refused("several"))).toMatchObject({ title: "Exporting work from a session of several repositories isn't available yet.", fix: null, reread: false });
+  });
+
+  it("describes multi-repository export parts and partial outcomes, keeping partial work flagged", () => {
+    const parts = [
+      { repository: "api", state: "exported", commit: "4f1c2d9e8b7a" },
+      { repository: "docs", state: "gone" },
+      { repository: "web", state: "failed", why: "GitHub refused the push" },
+    ];
+    const partial = stale({ export: "partial", branch: "mend/export/1a2b3c4d-2", export_why: "web failed", export_parts: parts });
+    expect(exportWords(partial, "mac-mini", "api and 2 more")).toEqual({
+      words: "Partially exported to mend/export/1a2b3c4d-2. Some repositories exported and others didn't. Exporting again tries a new branch.",
+      warn: true,
+    });
+    expect(exportWords(stale({ export: "exported", branch: "mend/export/1a2b3c4d-2", export_parts: [{ repository: "api", state: "exported", commit: "4f1c2d9e8b7a" }] }), "mac-mini", "api and 2 more")).toEqual({
+      words: "Exported to mend/export/1a2b3c4d-2.",
+      warn: false,
+    });
+    expect(exportWords(stale({ export: "asked", branch: "mend/export/1a2b3c4d-2", export_parts: [{ repository: "api", state: "pending" }] }), "mac-mini", "api and 2 more")?.words).toBe(
+      "Asked for mend/export/1a2b3c4d-2 across each repository: it waits for mac-mini to send the work.",
+    );
+    expect(exportPartState({ repository: "api", state: "pending" }, "mac-mini")).toBe("Waiting for mac-mini");
+    expect(exportPartState({ repository: "api", state: "uploaded" }, "mac-mini")).toBe("Pushing");
+    expect(exportPartState({ repository: "api", state: "exported" }, "mac-mini")).toBe("Exported");
+    expect(exportPartState({ repository: "docs", state: "gone" }, "mac-mini")).toBe("Not in the workspace");
+    expect(exportPartState({ repository: "web", state: "refused" }, "mac-mini")).toBe("Refused");
+    expect(exportPartState({ repository: "web", state: "failed" }, "mac-mini")).toBe("Failed");
+    expect(exportPartGoing({ repository: "api", state: "uploaded" })).toBe(true);
+    expect(exportPartGoing({ repository: "api", state: "exported" })).toBe(false);
+    expect(anyExporting(saves({ stale: [stale({ export: "partial", export_parts: [{ repository: "api", state: "pending" }] })] }))).toBe(true);
+    expect(anyExporting(saves({ stale: [partial] }))).toBe(false);
+    // Partial export is still left behind until everything is exported or discarded.
+    const withPartial = saves({ last_secs: 120, stale: [{ ...partial, machine: "mac-mini" }] });
+    expect(leftBehind(withPartial)).toEqual(["mac-mini"]);
+    expect(headline(withPartial, { sinceRead: 0, answered: true, leftOn: leftBehind(withPartial) })).toEqual({
+      words: "Saved 2 minutes ago, but earlier work is only on mac-mini.",
+      safe: false,
+    });
   });
 });
 

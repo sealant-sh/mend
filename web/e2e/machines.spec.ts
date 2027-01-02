@@ -293,3 +293,33 @@ test("draining a machine with turns going asks first, saying how many stop; with
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await expect.poll(() => asked.length).toBe(2);
 });
+
+test("hot standbys: hidden when 0, shown when configured, edited via Standbys… without resetting Sessions at once", async ({ page, server, ada, pg }) => {
+  const op = await signInAs(server, ada);
+  const me = await personId(op, ada.login);
+  machineRow(pg, server, { name: "studio", owner: me, seen: "2 minutes" });
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/m`);
+  const studio = item(page, "studio");
+  await expect(studio).not.toContainText("Standbys:");
+  await studio.getByRole("button", { name: "Standbys…" }).click();
+  // Out of range shows an inline problem and sends nothing.
+  await studio.getByLabel("Standbys", { exact: true }).fill("20");
+  await studio.getByRole("button", { name: "Save" }).click();
+  await expect(studio).toContainText("Enter a whole number from 0 to 16.");
+  // Setting 2 persists on the real server, and editing Sessions at once keeps standbys=2.
+  await studio.getByLabel("Standbys", { exact: true }).fill("2");
+  await studio.getByRole("button", { name: "Save" }).click();
+  await expect(studio).toContainText("Standbys: 0 of 2 ready.");
+  await studio.getByRole("button", { name: "Sessions at once…" }).click();
+  await studio.getByLabel("Sessions it runs at once").fill("3");
+  await studio.getByRole("button", { name: "Save" }).click();
+  await expect(studio).toContainText("Runs 0 of the 3 sessions it runs at once.");
+  await expect(studio).toContainText("Standbys: 0 of 2 ready.");
+  // Setting 0 turns standbys off and hides the line again.
+  await studio.getByRole("button", { name: "Standbys…" }).click();
+  await studio.getByLabel("Standbys", { exact: true }).fill("0");
+  await studio.getByRole("button", { name: "Save" }).click();
+  await expect(studio).not.toContainText("Standbys:");
+  await expectAccessible(page);
+});

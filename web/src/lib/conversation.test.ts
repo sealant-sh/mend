@@ -187,13 +187,15 @@ describe("a conversation folded from its record", () => {
       ev("export.changed", { ...x, state: "asked" }),
       ev("export.changed", { ...x, state: "uploaded", commit: "c0ffee0" }),
       ev("export.changed", { ...x, state: "exported", commit: "c0ffee0" }),
+      ev("export.changed", { ...x, state: "partial", reason: "api exported; web failed" }),
       ev("export.changed", { ...x, state: "failed", reason: "its machine sent nothing for 30 minutes" }),
     ]);
     expect(c.entries.map((e) => (e.kind === "note" ? `${e.note.tone}: ${e.note.words}` : e.id))).toEqual([
       "plain: The work left on second was exported as the branch mend/export/abcd1234-1.",
+      "warning: Part of the work left on second was exported as the branch mend/export/abcd1234-1. Api exported; web failed.",
       "warning: Its machine sent nothing for 30 minutes.",
     ]);
-    expect(c.savesSeq).toBe(4);
+    expect(c.savesSeq).toBe(5);
     // Never the machine's id: with no name, or from an older event, it is "another machine".
     const unnamed = all([ev("export.changed", { workspace: "s-1", node: "3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f", state: "exported", branch: "mend/export/x" })]);
     expect(unnamed.entries.map((e) => (e.kind === "note" ? e.note.words : e.id))).toEqual(["The work left on another machine was exported as the branch mend/export/x."]);

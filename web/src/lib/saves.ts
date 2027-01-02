@@ -11,6 +11,7 @@ import { failureWords, sentence, type Words } from "./words.ts";
  */
 
 export type Stale = NonNullable<Saves["stale"]>[number];
+export type ExportPart = NonNullable<Stale["export_parts"]>[number];
 export type Placed = NonNullable<Saves["workspaces"]>[number];
 export type Chain = NonNullable<Saves["chains"]>[number];
 
@@ -175,8 +176,31 @@ export const discardableOf = (s: Saves, w: Stale): boolean => (w.can ?? []).incl
 export const machineWords = (machine: string | null): { readonly title: string; readonly there: string } =>
   machine === null ? { title: "Work left on another machine", there: "that machine" } : { title: `Work left on ${machine}`, there: machine };
 
+/** Whether an export part is still on its way: waiting on the machine, or being pushed. */
+export const exportPartGoing = (p: ExportPart): boolean => p.state === "pending" || p.state === "uploaded";
+
+/** One repository's part of a multi-repository export, in words. */
+export const exportPartState = (p: ExportPart, machine: string | null): string => {
+  switch (p.state) {
+    case "pending":
+      return `Waiting for ${machineWords(machine).there}`;
+    case "uploaded":
+      return "Pushing";
+    case "exported":
+      return "Exported";
+    case "gone":
+      return "Not in the workspace";
+    case "refused":
+      return "Refused";
+    case "failed":
+      return "Failed";
+    default:
+      return sentence(p.state);
+  }
+};
+
 /** An export still on its way: asked, or uploaded and being pushed. */
-export const exporting = (w: Stale): boolean => w.export === "asked" || w.export === "uploaded";
+export const exporting = (w: Stale): boolean => w.export === "asked" || w.export === "uploaded" || (w.export_parts ?? []).some(exportPartGoing);
 
 /** Whether any export of the session is on its way: the page reads the saves again while one is. */
 export const anyExporting = (s: Saves | undefined): boolean => (s?.stale ?? []).some(exporting);
@@ -184,7 +208,27 @@ export const anyExporting = (s: Saves | undefined): boolean => (s?.stale ?? []).
 /** Where an export stands, in words. */
 export const exportWords = (w: Stale, machine: string | null, repository: string): { readonly words: string; readonly warn: boolean } | null => {
   const branch = w.branch ?? "";
+  const several = (w.export_parts ?? []).length > 0;
   const into = repository === "" ? "" : ` of ${repository}`;
+  if (several) {
+    switch (w.export ?? "") {
+      case "":
+        return null;
+      case "asked":
+        return { words: `Asked for ${branch} across each repository: it waits for ${machineWords(machine).there} to send the work.`, warn: false };
+      case "uploaded":
+        return { words: `Mend has the work, and is pushing ${branch} to each repository.`, warn: false };
+      case "exported":
+        return { words: `Exported to ${branch}.`, warn: false };
+      case "partial":
+        return { words: `Partially exported to ${branch}. Some repositories exported and others didn't. Exporting again tries a new branch.`, warn: true };
+      case "refused":
+        return { words: `Not exported: ${clause(w.export_why ?? "")}.`, warn: true };
+      case "failed":
+        return { words: `The export failed: ${clause(w.export_why ?? "")}. Exporting again tries again.`, warn: true };
+    }
+    return { words: sentence(w.export ?? ""), warn: false };
+  }
   switch (w.export ?? "") {
     case "":
       return null;
@@ -221,8 +265,6 @@ export const exportRefusal = (f: Failure): ExportRefusal => {
         return { title: "You chose no Git login for this project.", detail: "Nothing is pushed without one. Allow your login to export here.", fix: "allow", reread: false };
       case "busy":
         return { title: "An export is already on its way.", detail: sentence(f.message), fix: null, reread: true };
-      case "several":
-        return { title: "Exporting work from a session of several repositories isn't available yet.", detail: sentence(f.message), fix: null, reread: false };
       case "invalid":
         return { title: "That work can't be exported.", detail: sentence(f.message), fix: null, reread: true };
     }

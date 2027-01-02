@@ -55,6 +55,29 @@ export const reasons = (m: Machine): ReadonlyArray<Reason> => {
 /** How many sessions it runs at once: the person's limit when set, else its own slots; 0 for no bound known. */
 export const limitOf = (m: Machine): number => ((m.max_sessions ?? 0) > 0 ? (m.max_sessions ?? 0) : (m.slots ?? 0));
 
+/** Hot standby counts on this machine, or `null` when standbys are off and none remain. */
+export const standbyLine = (m: Machine): string | null => {
+  if (m.limited === true || isIn(m, "never")) return null;
+  const target = m.standby_target ?? 0;
+  const ready = m.standbys_ready ?? 0;
+  const warming = m.standbys_warming ?? 0;
+  if (target <= 0 && ready <= 0 && warming <= 0) return null;
+  if (target <= 0) {
+    const left = ready + warming;
+    return `Standbys: turning off (${left} still on the machine).`;
+  }
+  return `Standbys: ${ready} of ${target} ready${warming > 0 ? `, ${warming} warming` : ""}.`;
+};
+
+/** Whether this machine's standby pool is changing (warming new ones or turning off). */
+export const standbysMoving = (m: Machine): boolean => {
+  if (m.limited === true) return false;
+  const target = m.standby_target ?? 0;
+  const ready = m.standbys_ready ?? 0;
+  const warming = m.standbys_warming ?? 0;
+  return warming > 0 || (target <= 0 && ready > 0);
+};
+
 /**
  * Whose it is, in a word: the organization's, another member's by name, or the person's own. A
  * person sees only their own machines and the organization's, and an owner others' as `limited`:
@@ -144,6 +167,8 @@ export const facts = (m: Machine, seen: Seen): ReadonlyArray<string> => {
   if (m.limited === true) return ago >= 0 ? [`Last heard ${secsAgo(ago)}.`] : [];
   const limit = limitOf(m);
   if (!isIn(m, "never")) out.push(limit > 0 ? `Runs ${m.sessions ?? 0} of the ${limit} sessions it runs at once${(m.running ?? 0) > 0 ? `, ${m.running} with a turn going` : ""}.` : `Runs ${m.sessions ?? 0} sessions.`);
+  const sb = standbyLine(m);
+  if (sb !== null) out.push(sb);
   const said = (m.reported_secs ?? -1) < 0 ? -1 : (m.reported_secs ?? 0) + seen.sinceRead;
   if (said >= 0 && (m.free_memory_mib ?? -1) >= 0) out.push(`${bytes((m.free_memory_mib ?? 0) * 1024 * 1024)} memory and ${bytes((m.free_disk_mib ?? 0) * 1024 * 1024)} disk free, said ${secsAgo(said)}.`);
   if (ago >= 0 && isIn(m, "connected")) out.push(`Last heard ${secsAgo(ago)}${(m.addr ?? "") === "" ? "" : `, from ${m.addr}`}.`);
