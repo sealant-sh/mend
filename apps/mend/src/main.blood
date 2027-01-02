@@ -110,6 +110,7 @@ priv fn run(cmd: Cmd, verbose: bool = false) -> u8 needs { std.sys.Env, std.sys.
         // A secret's value is read before the login is, as a login's is.
         .EnvSet { project, name, secret: true, moves, rule, .. } => env_secret(project, name, moves, rule),
         .Node { args } => node_passthrough(args),
+        .SshConfig { install } => ssh_config(install),
         .ServerStop { unit } => server_stop(unit),
         .ServerStatus { unit } => server_status(unit),
         .ServerUninstall { unit } => server_uninstall(unit),
@@ -123,7 +124,7 @@ priv fn run(cmd: Cmd, verbose: bool = false) -> u8 needs { std.sys.Env, std.sys.
 
 /// Runs a command that needs the saved login.
 /// `secret` is a login `mend connect` read, for `ConnectReady`; empty otherwise.
-priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Tty } {
+priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Tty, std.sys.ProcSys } {
     let saved = try {
         let dir = config_dir()?
         load_login(dir)?
@@ -192,6 +193,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
             .Diff { session, turn, checkpoint, repository } => diff(mut io, at, session, turn, checkpoint, repository)?,
             .Checkpoints { session, json } => checkpoints(mut io, at, session, json)?,
             .Shell { session, attach, terminal, list, close } => shell(mut io, at, session, attach, terminal, list, close)?,
+            .Ssh { session, stdio, command } => if stdio { ssh_stdio(mut io, at, session)? } else { ssh_run(mut io, at, session, command)? },
             .Land { session, name, repository, json, wait, pr, base, title, body } => {
                 let landed = land(mut io, at, session, name, repository, json, wait || pr)?
                 if landed != 0 || !pr { landed } else { ask_pr(mut io, at, session, repository, base, title, body, json, wait)? }
@@ -2031,7 +2033,7 @@ priv fn codex_login_of_mends_own() -> std.Redacted<str> needs { std.sys.Env, std
 }
 
 /// `mend connect`: reads or makes the login, then sends it with the saved login.
-priv fn connect(agent: str, api_key: bool, endpoint: str, from_file: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Tty, std.sys.Process, std.sys.Random } {
+priv fn connect(agent: str, api_key: bool, endpoint: str, from_file: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Tty, std.sys.Process, std.sys.Random, std.sys.ProcSys } {
     if agent == "github" || agent == "gitlab" {
         let who = if agent == "github" { "GitHub" } else { "GitLab" }
         if std.sys.Stdio.is_tty(0) { std.sys.Stdio.eprintln("Make a personal access token on $who that may read the repositories your projects use (and push, to land), and paste it here.") }

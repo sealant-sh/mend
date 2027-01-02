@@ -95,6 +95,10 @@ pub enum Cmd {
     Checkpoints { session: str, json: bool }
     /// `mend shell <session> [--attach [<terminal>]] [--list] [--close <terminal>]`.
     Shell { session: str, attach: bool = false, terminal: str = "", list: bool = false, close: str = "" }
+    /// `mend ssh <session> [--stdio] [-- <command>...]`.
+    Ssh { session: str, stdio: bool = false, command: Vec<str> = [] }
+    /// `mend ssh config [--install]`.
+    SshConfig { install: bool = false }
     /// `mend land <session> [--as NAME] [--repository NAME] [--json] [--no-wait]`.
     Land { session: str, name: str, repository: str = "", json: bool, wait: bool = true, pr: bool = false, base: str = "", title: str = "", body: Option<str> = .None }
     /// `mend pr <session> [--repository NAME] [--base B] [--title T] [--body TEXT] [--list]`: a pull request on GitHub,
@@ -189,7 +193,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--foreground" || flag == "--force" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" || flag == "--brokered" || flag == "--keep" || flag == "--direct" || flag == "--attach" || (flag == "--move" && topic == "env set") {
+        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--foreground" || flag == "--force" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" || flag == "--brokered" || flag == "--keep" || flag == "--direct" || flag == "--attach" || flag == "--install" || (flag == "--move" && topic == "env set") {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -680,6 +684,49 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             if chosen > 1 { fail usage("--attach, --list and --close are not taken together.", topic) }
             .Shell { session: w.operands[0].clone(), attach, terminal: w.operands.get_cloned(1) ?? "", list, close }
         },
+        "ssh" => {
+            if args.len() == 1 { fail usage("ssh needs a session, or config.", topic) }
+            let first = args.get_cloned(1) ?? ""
+            if first == "--help" || first == "-h" { return .Help { topic } }
+            if first == "config" {
+                let w = words(args, 2, topic, ["--install"])?
+                if w.help { return .Help { topic } }
+                if !w.operands.is_empty() { fail usage("ssh config takes no arguments, only --install.", topic) }
+                return .SshConfig { install: w.switches.contains("--install") }
+            }
+            let stdio = false
+            let i: u64 = 1
+            while i < args.len() {
+                let a = args.get_cloned(i) ?? ""
+                if a == "--help" || a == "-h" { return .Help { topic } }
+                if a == "--stdio" {
+                    stdio = true
+                    i += 1
+                    continue
+                }
+                if a == "--" {
+                    i += 1
+                    break
+                }
+                if a.starts_with("-") { fail usage("unknown option $a for mend ssh.", topic) }
+                break
+            }
+            if i >= args.len() { fail usage("ssh needs a session.", topic) }
+            let session = args.get_cloned(i) ?? ""
+            i += 1
+            if !stdio && i < args.len() && (args.get_cloned(i) ?? "") == "--stdio" {
+                stdio = true
+                i += 1
+            }
+            if i < args.len() && (args.get_cloned(i) ?? "") == "--" { i += 1 }
+            let command: Vec<str> = []
+            while i < args.len() {
+                command.push(args.get_cloned(i) ?? "")
+                i += 1
+            }
+            if stdio && !command.is_empty() { fail usage("--stdio takes a session alone, with no remote command.", topic) }
+            .Ssh { session, stdio, command }
+        },
         "checkpoints" => {
             let w = words(args, 1, topic, ["--json"])?
             if w.help { return .Help { topic } }
@@ -760,6 +807,8 @@ pub const MAIN_HELP: str = """
       mend project store <project> [--json]
       mend diff <session> [--turn <n> | --checkpoint <n>] [--repository <name>]
       mend checkpoints <session> [--json]
+      mend shell <session> [--attach [<terminal>]] [--list] [--close <terminal>]
+      mend ssh <session> [--stdio] [-- <command>...] | mend ssh config [--install]
       mend land <session> [--as <name>] [--json] [--no-wait] [--pr [--base <branch>]]
       mend pr <session> [--base <branch>] [--title <title>] [--body <text>] [--list | --show | --merge]
       mend server start [--boot] | stop | status | logs | password | backup | restore | uninstall
@@ -1205,6 +1254,23 @@ pub fn help_for(topic: str) -> Option<str> {
             recent output; a viewer it has elsewhere is closed. --list shows the session's
             terminals, and --close ends one and its shell. Needs a terminal on its standard
             input and output.
+
+            """,
+        "ssh" => """
+            Usage: mend ssh <session> [--stdio] [-- <command>...]
+                   mend ssh config [--install]
+
+            Connects to a session's running workspace with your local OpenSSH client, over
+            mend-server and mend-node with no exposed host ports or node IPs. Without a command,
+            opens an interactive login shell in /workspace/repo; with a command, runs it directly.
+
+            With --stdio, bridges raw SSH bytes between standard input/output and the workspace's
+            unprivileged sshd -i, for use as an OpenSSH ProxyCommand (and accepts a leading mend-
+            host prefix from ~/.ssh/config).
+
+            mend ssh config prints a managed Host mend-* block for VS Code Remote-SSH, Zed,
+            JetBrains, sftp, scp, and ssh, using a dedicated 0600 Ed25519 key in your Mend config
+            directory; --install writes or updates that block in ~/.ssh/config idempotently.
 
             """,
         "checkpoints" => """
