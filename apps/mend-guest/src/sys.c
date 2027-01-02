@@ -1050,3 +1050,10 @@ int32_t mg_machine(uint8_t *buf, size_t len) {
     memcpy(buf, u.machine, n);
     return (int32_t)n;
 }
+
+// Changes owner and group of `path` (follows no symlinks). Returns 0 or -errno.
+int32_t mg_chown(const uint8_t *path, size_t len, uint32_t uid, uint32_t gid) {
+    const char *p = cstr(path, len);
+    if (p == NULL) return -EINVAL;
+    return lchown(p, (uid_t)uid, (gid_t)gid) < 0 ? neg() : 0;
+}

@@ -2,7 +2,7 @@ namespace guest
 
 pub const VERSION: str = "0.1.0-blood"
 
-const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N] [--proxy-socket PATH [--ca FILE]] [--tools-dir DIR]\n       mend-guest tools [--tools-dir DIR]   # Mend's MCP server, which the agent starts\n       mend-guest forward --listen 127.0.0.1:3128 --to PATH\n       mend-guest bridge --to PATH --gate HOST:PORT --limit BYTES   # a node's fetch, its token on standard input\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest save --state DIR --chain NAME|all [--final] [--run TOKEN]   # run by serve\n       mend-guest restore --state DIR [--run TOKEN]                           # run by serve\n       mend-guest keep --socket PATH --repo DIR --home DIR --user NAME [--worktree ID --epoch N]   # tells a guest what to save\n       mend-guest --version\n"
+const USAGE: str = "usage: mend-guest serve --socket PATH --state DIR [--journal-bytes N] [--proxy-socket PATH [--ca FILE]] [--tools-dir DIR] [--ssh-dir DIR]\n       mend-guest tools [--tools-dir DIR]   # Mend's MCP server, which the agent starts\n       mend-guest forward --listen 127.0.0.1:3128 --to PATH\n       mend-guest bridge --to PATH --gate HOST:PORT --limit BYTES   # a node's fetch, its token on standard input\n       mend-guest vm                    # PID 1 of a microVM\n       mend-guest selftest [--socket PATH]\n       mend-guest probe --socket PATH | --vsock CID:PORT\n       mend-guest connect --socket PATH | --vsock PATH [--port N]\n       mend-guest save --state DIR --chain NAME|all [--final] [--run TOKEN]   # run by serve\n       mend-guest restore --state DIR [--run TOKEN]                           # run by serve\n       mend-guest keep --socket PATH --repo DIR --home DIR --user NAME [--worktree ID --epoch N]   # tells a guest what to save\n       mend-guest --version\n"
 
 /// The value after `flag` in `args`.
 priv fn flag(args: Vec<str>, name: str) -> Option<str> {
@@ -75,12 +75,13 @@ priv fn run_command() -> u8 needs { czstd.Sys, capture.disk.Sys, Sys, std.tasks.
             let port: Option<u32> = if listen.len() == 2 { vsock_port(listen[1]) } else { .None }
             if flag(args, "--to") is .Some(to) && port is .Some(p) { return forward(listen[0], p, to) }
         }
-        if command == "serve" && flags_known(args, ["--socket", "--state", "--journal-bytes", "--proxy-socket", "--ca", "--tools-dir"]) {
+        if command == "serve" && flags_known(args, ["--socket", "--state", "--journal-bytes", "--proxy-socket", "--ca", "--tools-dir", "--ssh-dir"]) {
             let socket = flag(args, "--socket")
             let state = flag(args, "--state")
             if socket is .Some(s) && state is .Some(d) {
                 let opts = Options {}
                 if flag(args, "--tools-dir") is .Some(t) { opts.tools_dir = t }
+                if flag(args, "--ssh-dir") is .Some(sd) { opts.ssh_dir = sd }
                 if flag(args, "--journal-bytes") is .Some(n) {
                     let parsed: Option<u64> = try std.num.parse_u64(n)
                     let .Some(bytes) = parsed else {

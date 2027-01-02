@@ -34,13 +34,17 @@ api.every route has its own id and comes back from it
 api.every secret a request takes is write-only, and a reply holds one only where it shows it once
 api.every waiting code is its own, and each says who must act with a word the summary says
 api.for any prompt, its name is none or one a person could give
+api.format_sshd_config emits hardened directives and safely quotes SetEnv on one line
+api.format_sshd_config rejects unsafe paths, invalid env names, and newline or NUL injection
 api.marks and emphasis go only where they are marks and emphasis: a word's own keep
 api.no console page or file answers at an API route's path, or the other way round
 api.pairing codes: as shown, forgiving case and the dash, refusing look-alikes
 api.rows an older server wrote, without the fields added since, read with their defaults
+api.ssh_ticket_offered requires SSH_PROTOCOL and one 64-hex ticket
 api.the document names each parameter of a path, the terminal's beside the session's
 api.the eleven schemas written by hand name what their structs encode, and require what their decodes require
 api.the matcher sees an overlap that is there
 api.the property catches a name cut by characters alone
 api.the terminal routes share one path, a ticket's POST and the owner's list
+api.validate_ssh_pubkey accepts valid keys, strips comments, and rejects options, newlines, and forged blobs
 api.what a refusal says fits what was refused, names a command only where one helps, and never its count

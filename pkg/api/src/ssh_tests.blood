@@ -1,0 +1,120 @@
+namespace api
+
+/// Builds a synthetic valid OpenSSH wire public key (`<type> <base64>`) for `key_type` and `body`.
+priv fn sample_pubkey(key_type: str, body: Vec<u8>) -> str {
+    let raw = std.bytes.Bytes.new()
+    let n = key_type.len()
+    raw.push_byte(((n >> 24) & 255).to_u8())
+    raw.push_byte(((n >> 16) & 255).to_u8())
+    raw.push_byte(((n >> 8) & 255).to_u8())
+    raw.push_byte((n & 255).to_u8())
+    raw.push_str(key_type)
+    raw.push_bytes(body.view_of())
+    let b64 = std.enc.base64_str(raw.view_of(), .Standard)
+    "$key_type $b64"
+}
+
+test "ssh_ticket_offered requires SSH_PROTOCOL and one 64-hex ticket" {
+    let t = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert ssh_ticket_offered("$SSH_PROTOCOL, $TICKET_OFFER$t") == .Some(t.clone())
+    assert ssh_ticket_offered("$TICKET_OFFER$t, $SSH_PROTOCOL") == .Some(t.clone())
+    // Wrong subprotocol (terminal vs ssh), missing ticket, duplicate ticket, malformed ticket.
+    assert ssh_ticket_offered("$TERMINAL_PROTOCOL, $TICKET_OFFER$t") == .None
+    assert ssh_ticket_offered(SSH_PROTOCOL) == .None
+    assert ssh_ticket_offered("$SSH_PROTOCOL, $TICKET_OFFER$t, $TICKET_OFFER$t") == .None
+    assert ssh_ticket_offered("$SSH_PROTOCOL, ${TICKET_OFFER}short") == .None
+}
+
+test "validate_ssh_pubkey accepts valid keys, strips comments, and rejects options, newlines, and forged blobs" {
+    let body: Vec<u8> = [0, 0, 0, 32]
+    for i in 0u8..32 { body.push(i + 1) }
+    let ed = sample_pubkey("ssh-ed25519", body.clone())
+    assert validate_ssh_pubkey(ed.clone()) == .Ok(ed.clone())
+    assert validate_ssh_pubkey("  $ed user@laptop extra comment  ") == .Ok(ed.clone())
+
+    let ecdsa = sample_pubkey("ecdsa-sha2-nistp256", body.clone())
+    assert validate_ssh_pubkey("$ecdsa alice@mac") == .Ok(ecdsa)
+
+    // Refuses empty, control chars / newline injection, leading authorized_keys options,
+    // unknown algorithms, bad base64, and mismatched wire algorithm headers.
+    assert validate_ssh_pubkey("").is_err()
+    assert validate_ssh_pubkey("   ").is_err()
+    assert validate_ssh_pubkey("$ed\nssh-ed25519 AAAA").is_err()
+    assert validate_ssh_pubkey("$ed\r").is_err()
+    assert validate_ssh_pubkey("$ed\tcomment").is_err()
+    assert validate_ssh_pubkey("command=\"/bin/sh\" $ed").is_err()
+    assert validate_ssh_pubkey("permitopen=\"127.0.0.1:80\" $ed").is_err()
+    assert validate_ssh_pubkey("ssh-dss AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").is_err()
+    assert validate_ssh_pubkey("ssh-ed25519 not*valid!base64===").is_err()
+    assert validate_ssh_pubkey("ssh-ed25519 AAAA").is_err()
+    // Wire header claims ssh-rsa while outer type says ssh-ed25519.
+    let rsa_blob = sample_pubkey("ssh-rsa", body).split(" ")[1].clone()
+    assert validate_ssh_pubkey("ssh-ed25519 $rsa_blob").is_err()
+}
+
+test "format_sshd_config emits hardened directives and safely quotes SetEnv on one line" {
+    let cfg = format_sshd_config(
+        "/run/mend-ssh/host_ed25519",
+        "/run/mend-ssh/auth-0123456789abcdef",
+        [
+            "HTTP_PROXY=http://127.0.0.1:3128",
+            "WITH_SPACE=hello world",
+            "QUOTES=say \"hi\" and \\slash\\",
+            "HASH=a#b",
+            "SQUOTE=it's",
+            "TAB=a\tb",
+            "EMPTY=",
+        ],
+    )
+    let .Ok(text) = cfg else { assert false; return }
+    for want in [
+        "HostKey /run/mend-ssh/host_ed25519\n",
+        "AuthorizedKeysFile /run/mend-ssh/auth-0123456789abcdef\n",
+        "PasswordAuthentication no\n",
+        "KbdInteractiveAuthentication no\n",
+        "PubkeyAuthentication yes\n",
+        "PermitUserEnvironment no\n",
+        "AllowAgentForwarding no\n",
+        "X11Forwarding no\n",
+        "GatewayPorts no\n",
+        "UsePAM no\n",
+        "PidFile none\n",
+        "StrictModes no\n",
+        "AllowTcpForwarding yes\n",
+        "AllowStreamLocalForwarding yes\n",
+        "Subsystem sftp internal-sftp\n",
+    ] {
+        assert text.contains(want)
+    }
+    // AcceptEnv must not be set (client cannot inject LD_PRELOAD or override proxy/CA).
+    assert !text.contains("AcceptEnv")
+    // All SetEnv entries appear on one single SetEnv line (first-directive-wins in OpenSSH).
+    let setenv_lines: Vec<str> = []
+    for l in text.lines() { if l.starts_with("SetEnv ") { setenv_lines.push(l.clone()) } }
+    assert setenv_lines.len() == 1
+    let line = setenv_lines[0].clone()
+    assert line.contains("\"HTTP_PROXY=http://127.0.0.1:3128\"")
+    assert line.contains("\"WITH_SPACE=hello world\"")
+    assert line.contains("\"QUOTES=say \\\"hi\\\" and \\\\slash\\\\\"")
+    assert line.contains("\"HASH=a#b\"")
+    assert line.contains("\"SQUOTE=it's\"")
+    assert line.contains("\"TAB=a\tb\"")
+    assert line.contains("\"EMPTY=\"")
+
+    // Empty env omits SetEnv altogether.
+    let .Ok(no_env) = format_sshd_config("/run/mend-ssh/hk", "/run/mend-ssh/ak", []) else { assert false; return }
+    assert !no_env.contains("SetEnv")
+}
+
+test "format_sshd_config rejects unsafe paths, invalid env names, and newline or NUL injection" {
+    assert format_sshd_config("relative/path", "/run/mend-ssh/ak", []).is_err()
+    assert format_sshd_config("/run/mend-ssh/h k", "/run/mend-ssh/ak", []).is_err()
+    assert format_sshd_config("/run/mend-ssh/hk\nPermitRootLogin yes", "/run/mend-ssh/ak", []).is_err()
+    assert format_sshd_config("/run/mend-ssh/hk", "/run/mend-ssh/ak\"bad", []).is_err()
+    assert format_sshd_config("/run/mend-ssh/hk", "/run/mend-ssh/ak", ["NO_EQUALS"]).is_err()
+    assert format_sshd_config("/run/mend-ssh/hk", "/run/mend-ssh/ak", ["1BAD=x"]).is_err()
+    assert format_sshd_config("/run/mend-ssh/hk", "/run/mend-ssh/ak", ["A-B=x"]).is_err()
+    assert format_sshd_config("/run/mend-ssh/hk", "/run/mend-ssh/ak", ["FOO=bar\nPermitRootLogin yes"]).is_err()
+    assert format_sshd_config("/run/mend-ssh/hk", "/run/mend-ssh/ak", ["FOO=bar\rbaz"]).is_err()
+    assert format_sshd_config("/run/mend-ssh/hk", "/run/mend-ssh/ak", ["FOO=bar\0baz"]).is_err()
+}

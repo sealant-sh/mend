@@ -123,6 +123,9 @@ pub enum Action {
     /// Open a shell in the session's running workspace, or attach to one of its own again: its
     /// owner alone, by key too (docs/blood-terminals.md).
     OpenTerminal
+    /// Open an SSH tunnel (`mend ssh`, VS Code Remote-SSH, Zed, JetBrains) to the session's
+    /// running workspace: its owner alone, by key too.
+    OpenSsh
     // A member's.
     ChangeRole
     RemoveMember
@@ -165,7 +168,7 @@ pub enum Action {
 pub fn Action.all() -> Vec<Action> {
     [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans, .RenameOrg,
      .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .RenameProject, .DeleteProject, .ChangeRepository, .TakeOver, .ReadNetwork, .ChangeNetwork, .ReadEnv, .ChangeEnv,
-     .ReadSession, .Steer, .RenameSession, .StopSession, .Land, .UseTool, .MergePullRequest, .Export, .Discard, .DeleteSession, .Recover, .OpenTerminal,
+     .ReadSession, .Steer, .RenameSession, .StopSession, .Land, .UseTool, .MergePullRequest, .Export, .Discard, .DeleteSession, .Recover, .OpenTerminal, .OpenSsh,
      .ChangeRole, .RemoveMember, .Leave, .ResetLink,
      .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .SignOut, .SwitchOrg, .ApproveMachine, .ConnectLogin, .ListLogins, .RemoveLogin,
      .AnswerRequest, .ListMachines, .PairMachine, .ManageMachine, .EvictMachine,
@@ -180,7 +183,7 @@ pub fn Action.kind(a: Action) -> Kind {
     match a {
         .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .RenameOrg | .ListMachines => .Org,
         .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .RenameProject | .DeleteProject | .ChangeRepository | .TakeOver | .ReadNetwork | .ChangeNetwork | .ReadEnv | .ChangeEnv => .Project,
-        .ReadSession | .Steer | .RenameSession | .StopSession | .Land | .UseTool | .MergePullRequest | .Export | .Discard | .DeleteSession | .Recover | .OpenTerminal | .AnswerRequest => .Session,
+        .ReadSession | .Steer | .RenameSession | .StopSession | .Land | .UseTool | .MergePullRequest | .Export | .Discard | .DeleteSession | .Recover | .OpenTerminal | .OpenSsh | .AnswerRequest => .Session,
         .ChangeRole | .RemoveMember | .Leave | .ResetLink => .Member,
         .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .SignOut | .SwitchOrg | .ApproveMachine | .ConnectLogin | .ListLogins | .RemoveLogin => .Own,
         .PairMachine | .ManageMachine | .EvictMachine => .Machine,
