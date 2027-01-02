@@ -388,6 +388,8 @@ test "vm: a microVM reaches the internet through its proxy alone, and nothing of
         }
         let r = open_net(k, image, nft)?
         defer close_net(r)
+        // Run before `close_net`: the microVMs' files are still there.
+        errdefer say_vms(r, ["net-a", "net-b"])
         reaches_only_its_proxy(r)?
     }
 }
@@ -457,6 +459,8 @@ test "vm: Restricted access lets only its hosts through, and curl, git, Python a
         }
         let r = open_net(k, image, nft)?
         defer close_net(r)
+        // Run before `close_net`: the microVMs' files are still there.
+        errdefer say_vms(r, ["net-r"])
         restricted_trusts_ca(r)?
     }
 }
@@ -628,6 +632,8 @@ test "vm: the node, the proxy and the runner killed in any combination mid-downl
         }
         let r = open_net(k, image, nft)?
         defer close_net(r)
+        // Run before `close_net`: the microVMs' files are still there.
+        errdefer say_vms(r, ["net-k"])
         killed_anywhere(r)?
     }
 }
@@ -652,6 +658,16 @@ priv fn vm_said(r: Net, id: str) -> str needs { std.sys.Fs, std.sys.Process } {
     let run = console[(console.rfind("-- mend: starting") ?? 0)..].clone()
     let mem = (try sh("free -m; cat /proc/pressure/memory 2>/dev/null")).ok()
     "its runner's exit: ${(std.sys.Fs.read_text("$dir/exit") ?? "<none>").trim()}\nits last stop: ${(std.sys.Fs.read_text("$dir/last-stop.json") ?? "<none>").trim()}\nthe end of runner.log:\n${last_lines(std.sys.Fs.read_text("$dir/runner.log") ?? "<none>", 30)}\nthe end of this run's console:\n${last_lines(run, 40)}\nthe host's memory now:\n${match mem { .Some(o) => o.stdout, .None => "<unread>" }}"
+}
+
+/// What each of microVMs `ids` that has a directory says of how it ended (`vm_said`), printed as a
+/// test of them fails: the end of its console tells the CI host refusing to run a virtual CPU
+/// (`FailEntry`) at a glance from a fault of ours. Nothing is tried again for it.
+priv fn say_vms(r: Net, ids: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    for id in ids {
+        if (std.sys.Fs.read_text("${r.state}/vm/workspaces/$id/console.log") ?? "").is_empty() && (std.sys.Fs.read_text("${r.state}/vm/workspaces/$id/runner.log") ?? "").is_empty() { continue }
+        std.sys.Stdio.eprintln("microVM $id, as its test failed:\n${vm_said(r, id)}")
+    }
 }
 
 priv fn twenty(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {
