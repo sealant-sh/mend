@@ -143,13 +143,13 @@ pub fn commit_ok(c: str) -> bool {
 pub const MAX_MODEL: u64 = 100
 
 /// Whether `name` may name a model or an effort: "" (the agent's default), or at most `MAX_MODEL`
-/// bytes of letters, digits and `._:/@+-`. What an agent says it ran on is held to the same, as it
+/// bytes of letters, digits and `._:/@+-[]` (Claude Code's own names carry `[1m]`). What an agent says it ran on is held to the same, as it
 /// is shown to people: never a control character or a blank.
 pub fn model_ok(name: str) -> bool {
     if name.len() > MAX_MODEL { return false }
     for i in 0u64..name.len() {
         let c = name.byte(i)
-        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '/' || c == '@' || c == '+' || c == '-'
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '/' || c == '@' || c == '+' || c == '-' || c == '[' || c == ']'
         if !ok { return false }
     }
     true
@@ -171,7 +171,8 @@ pub fn Body.problem(b: Body) -> Option<str> {
             .None
         },
         .Usage { .. } => .None,
-        .Ran { model, effort } => if model.is_empty() || !model_ok(model) || !model_ok(effort) { .Some("ran") } else { .None },
+        // An empty one says nothing: what stands in for a name that can't be shown.
+        .Ran { model, effort } => if !model_ok(model) || !model_ok(effort) { .Some("ran") } else { .None },
         .Request { id, ask, kind, title, reason, questions, data } => {
             if id.is_empty() || id.len() > MAX_REASON || kind.len() > 64 || title.len() > MAX_REASON || reason.len() > MAX_REASON { return .Some("request") }
             if ask != "approval" && ask != "question" { return .Some("request") }

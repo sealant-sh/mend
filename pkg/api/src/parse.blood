@@ -178,14 +178,14 @@ pub fn holds_login(url: str) -> bool {
 pub const MAX_MODEL_BYTES: u64 = 100
 
 /// Why `name` cannot name a model or an effort (`field`), or "": "" is the agent's default; else at
-/// most `MAX_MODEL_BYTES` of letters, digits and `._:/@+-`, never a blank or a control character.
+/// most `MAX_MODEL_BYTES` of letters, digits and `._:/@+-[]` (Claude Code's own names carry `[1m]`), never a blank or a control character.
 /// Whether the agent has it is the agent's to say.
 pub fn model_problem(field: str, name: str) -> str {
     if name.len() > MAX_MODEL_BYTES { return "$field is longer than $MAX_MODEL_BYTES bytes" }
     for i in 0u64..name.len() {
         let c = name.byte(i)
-        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '/' || c == '@' || c == '+' || c == '-'
-        if !ok { return "$field may hold only letters, digits and . _ : / @ + -" }
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '/' || c == '@' || c == '+' || c == '-' || c == '[' || c == ']'
+        if !ok { return "$field may hold only letters, digits and . _ : / @ + - [ ]" }
     }
     ""
 }

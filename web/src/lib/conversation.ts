@@ -183,18 +183,38 @@ const pullWords = (forge: string, state: string, n: number | undefined, head: st
   }
 };
 
+/** `name` without a `[...]` suffix Claude Code puts on some names (`sonnet[1m]`). */
+const bare = (name: string): string => name.replace(/\[[^\]]*\]$/, "");
+
 /**
- * What a turn ran on, in words, once its agent says it: and what its prompt asked for, when that
- * differs (an alias the agent resolved, a reroute by the provider). "" before the agent says.
+ * Whether model `asked` is the one that ran: the same name, or an alias that names it (`sonnet` for
+ * `claude-sonnet-5-6`), or the agent's default. A reroute to another model (`gpt-5.4` to
+ * `gpt-5.4-safe`) is not.
  */
-export const modelWords = (t: Pick<Turn, "model" | "effort" | "ranModel" | "ranEffort">): string => {
+export const namesModel = (asked: string, ran: string): boolean => {
+  const a = bare(asked);
+  const r = bare(ran);
+  return a === "" || a === "default" || a === r || r.split(/[-_./:]/).includes(a);
+};
+
+type Ran = Pick<Turn, "model" | "effort" | "ranModel" | "ranEffort">;
+
+/**
+ * What a turn ran on, in words: on the first turn that says it, and when it differs from the turn
+ * before; what its prompt asked for only when that isn't what ran (a reroute, another effort),
+ * never for an alias the agent resolved. "" otherwise.
+ */
+export const modelWords = (t: Ran, before?: Ran): string => {
   if (t.ranModel === "") return "";
   const effort = t.ranEffort !== "" ? t.ranEffort : t.effort;
-  const ran = effort === "" ? `Ran on ${t.ranModel}.` : `Ran on ${t.ranModel}, ${effort} effort.`;
-  const otherModel = t.model !== "" && t.model !== t.ranModel;
+  const priorEffort = before === undefined ? "" : before.ranEffort !== "" ? before.ranEffort : before.effort;
+  const changed = before === undefined || before.ranModel !== t.ranModel || priorEffort !== effort;
+  const otherModel = !namesModel(t.model, t.ranModel);
   const otherEffort = t.effort !== "" && t.ranEffort !== "" && t.effort !== t.ranEffort;
+  if (!changed && !otherModel && !otherEffort) return "";
+  const ran = effort === "" ? `Ran on ${t.ranModel}.` : `Ran on ${t.ranModel}, ${effort} effort.`;
   if (!otherModel && !otherEffort) return ran;
-  const asked = [t.model, t.effort === "" ? "" : `${t.effort} effort`].filter((w) => w !== "").join(", ");
+  const asked = [otherModel ? t.model : "", otherEffort ? `${t.effort} effort` : ""].filter((w) => w !== "").join(", ");
   return `${ran} Asked for ${asked}.`;
 };
 

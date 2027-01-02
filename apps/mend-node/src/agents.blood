@@ -121,6 +121,12 @@ pub struct Said {
     pub bytes: Vec<u8>
 }
 
+/// How out of a choice the agent won't run, which stays the session's until a prompt changes it.
+pub const WAY_OUT: str = "Choose another with your next prompt, or go back to the default: mend send <session> --model default --effort default."
+
+/// Whether turn `t` ran on a choice of its own, not the agent's defaults.
+pub fn chose(t: TurnRec) -> bool { !t.model.is_empty() || !t.effort.is_empty() }
+
 /// A request the adapter refused, and why, in a person's words. `turn`: a turn the agent will not
 /// run, said in `why` (its default model unknown after another was set), never a lost agent.
 @derive(Eq, Show)

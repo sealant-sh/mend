@@ -20,3 +20,4 @@ nodeproto.each reason the node takes from docker, the guest, the agent or a logi
 nodeproto.every message survives encoding and passes its own checks
 nodeproto.ids, sizes and positions are checked
 nodeproto.logins never place a file out of the home, and answers name a known decision
+nodeproto.what a turn runs on is shown only as a plain name: Claude Code's brackets, never a blank or a control character

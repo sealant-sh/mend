@@ -48,7 +48,7 @@ priv struct Pending { ask: agent.Ask, tool: str, input: str }
 
 /// A step of setting a turn's model and effort before its prompt is sent.
 @derive(Eq, Show)
-priv enum Step { Model, Effort, Check }
+priv enum Step { Baseline, Model, Effort, Check }
 
 /// A turn held while its model and effort are set: each step is sent once the one before it was
 /// answered, and its prompt only once `get_settings` says Claude applies what was chosen.
@@ -85,6 +85,11 @@ pub struct State {
     /// What `get_settings` last said Claude applies, and the model last told for the turn.
     priv applied_model: str
     priv applied_effort: str
+    /// What this process applied on its own, before Mend set anything (`get_settings`): the model
+    /// and effort "" goes back to. A repository's `.claude/settings.json` may name one, and
+    /// `set_model "default"` would override it.
+    priv base_model: str
+    priv base_effort: str
     priv ran_told: str
     priv setting: Option<Setting>
 }
@@ -95,7 +100,7 @@ pub fn State.new(key: std.crypto.SipKey, max_line: u64 = MAX_LINE) -> State {
         opening: .None, ready: false, turn: .Idle, stopping: false, requests: std.SecureMap.with_key(key),
         tools: std.SecureMap.with_key(key), message: "", blocks: std.SecureMap.with_key(key),
         cursors: std.SecureMap.with_key(key), ignored: 0, sent_model: .None, sent_effort: .None,
-        applied_model: "", applied_effort: "", ran_told: "", setting: .None,
+        applied_model: "", applied_effort: "", base_model: "", base_effort: "", ran_told: "", setting: .None,
     }
 }
 
@@ -135,13 +140,18 @@ pub fn State.start_turn(mut s: State, text: str, uuid: str, model: str = "", eff
     let id = next(mut s)?
     s.turn = .Waiting { request_id: id, uuid: uuid.clone() }
     s.stopping = false
-    let alias = if model.is_empty() { "default" } else { model.clone() }
+    // What this process was set to, "" each for its own: nothing set yet is its own.
+    let was_model = s.sent_model.clone() ?? ""
+    let was_effort = s.sent_effort.clone() ?? ""
+    // Nothing chosen, or nothing changed: the prompt alone.
+    if was_model == model && was_effort == effort { return Request { id, bytes: std.bytes.of_str(user_line(s, text, uuid)) } }
     let steps: Vec<Step> = []
-    if s.sent_model != .Some(alias.clone()) { steps.push(.Model) }
-    if s.sent_effort != .Some(effort.clone()) { steps.push(.Effort) }
-    if steps.is_empty() { return Request { id, bytes: std.bytes.of_str(user_line(s, text, uuid)) } }
+    // The first change on this process: what it applies on its own first.
+    if s.sent_model.is_none() && s.sent_effort.is_none() { steps.push(.Baseline) }
+    if was_model != model { steps.push(.Model) }
+    if was_effort != effort { steps.push(.Effort) }
     steps.push(.Check)
-    let st = Setting { id, uuid: uuid.clone(), text: text.clone(), alias, effort: effort.clone(), steps, at: 0, req: "", resolved: "" }
+    let st = Setting { id, uuid: uuid.clone(), text: text.clone(), alias: model.clone(), effort: effort.clone(), steps, at: 0, req: "", resolved: "" }
     let line = step_line(mut s, mut st)?
     s.setting = .Some(st)
     Request { id, bytes: std.bytes.of_str(line) }
@@ -151,8 +161,11 @@ pub fn State.start_turn(mut s: State, text: str, uuid: str, model: str = "", eff
 priv fn step_line(mut s: State, mut st: Setting) -> str fails { Error } {
     let n = next(mut s)?
     st.req = "mend-$n"
+    // "" goes back to the model this process applied on its own, by name.
+    let name = if !st.alias.is_empty() { st.alias.clone() } else if !s.base_model.is_empty() { s.base_model.clone() } else { "default" }
     let request = match st.steps[st.at] {
-        .Model => "{\"subtype\":\"set_model\",\"model\":${std.json.encode(st.alias)}}",
+        .Baseline => "{\"subtype\":\"get_settings\"}",
+        .Model => "{\"subtype\":\"set_model\",\"model\":${std.json.encode(name)}}",
         .Effort => "{\"subtype\":\"apply_flag_settings\",\"settings\":{\"effortLevel\":${if st.effort.is_empty() { "null" } else { std.json.encode(st.effort) }}}}",
         .Check => "{\"subtype\":\"get_settings\"}",
     }
@@ -161,7 +174,7 @@ priv fn step_line(mut s: State, mut st: Setting) -> str fails { Error } {
 
 /// The chosen model and effort, in words.
 priv fn chosen(st: Setting) -> str {
-    let m = if st.alias == "default" { "its default model" } else { st.alias.clone() }
+    let m = if st.alias.is_empty() { "its own model" } else { st.alias.clone() }
     let e = if st.effort.is_empty() { "its default effort" } else { "${st.effort} effort" }
     "$m at $e"
 }
@@ -175,7 +188,8 @@ priv fn unsent(mut s: State, st: Setting, why: str, mut out: Output) {
         out.events.push(.TurnEnded { request_id: st.id, turn_id: st.uuid.clone(), outcome: .Interrupted })
         return
     }
-    out.events.push(.TurnRefused { request_id: st.id, reason: why.clone() })
+    // The choice stays the session's until another prompt changes it: say how.
+    out.events.push(.TurnRefused { request_id: st.id, reason: "$why Choose another with your next prompt, or go back to the default: mend send <session> --model default --effort default." })
 }
 
 /// Claude's answer to the held turn's step.
@@ -188,6 +202,11 @@ priv fn setting_reply(mut s: State, r: std.json.DocNode, mut out: Output) {
     let answer = r.get("response")
     if s.stopping { return unsent(mut s, st, "", mut out) }
     match st.steps[st.at] {
+        // What it applies on its own, kept once; unknown, "" goes back by `set_model "default"`.
+        .Baseline => if ok && answer is .Some(a) && a.is_object() && a.get("applied") is .Some(p) && p.is_object() {
+            s.base_model = optional_text(p, "model")
+            s.base_effort = optional_text(p, "effort")
+        },
         .Model => {
             if !ok { return unsent(mut s, st, "Claude didn't take the model ${st.alias}: $why. The prompt was not sent.", mut out) }
             st.resolved = if answer is .Some(a) && a.is_object() { optional_text(a, "model") } else { "" }

@@ -59,6 +59,17 @@ pub struct State {
     priv default_model: str
     /// What this process was last sent ("" nothing yet), and what Codex says it runs on now.
     priv sent_model: str
+    priv sent_effort: str
+    /// What was sent before the start waiting for its answer: a start Codex refuses took nothing.
+    priv was_sent: (str, str)
+    /// A thread started by this process, and what `thread/start` answered it runs on: its default
+    /// here. A resumed thread's default is the list's, and it is ready only once the list has
+    /// answered or failed (`held`), as resume may bring back the thread's last model.
+    priv started_here: bool
+    priv start_model: str
+    priv start_effort: str
+    priv listed: bool
+    priv held: str
     priv running_model: str
     priv running_effort: str
 }
@@ -69,7 +80,8 @@ pub fn State.new(key: std.crypto.SipKey, max_line: u64 = MAX_LINE) -> State {
         line: std.bytes.Bytes.new(), max_line, dropping: false, closed: false, next_id: 1,
         pending: std.SecureMap.with_key(key), approvals: std.SecureMap.with_key(key),
         early_ends: std.SecureMap.with_key(key), opening: .None, thread_id: .None,
-        turn: .Idle, ignored: 0, models: [], default_model: "", sent_model: "", running_model: "",
+        turn: .Idle, ignored: 0, models: [], default_model: "", sent_model: "", sent_effort: "", was_sent: ("", ""), started_here: false,
+        start_model: "", start_effort: "", listed: false, held: "", running_model: "",
         running_effort: "",
     }
 }
@@ -115,21 +127,31 @@ priv fn default_effort(s: State, m: str) -> str {
     ""
 }
 
-/// Starts a turn with `text` on `model` at `effort`, "" each for Codex's default. Both are sent
-/// explicitly, as Codex keeps a turn's model for the turns after it: "" is the model Codex's own
-/// list marks its default, with that model's default effort.
+/// Starts a turn with `text` on `model` at `effort`, "" each for Codex's default. On a thread this
+/// process started, nothing chosen and nothing sent sends nothing: the workspace's own config
+/// stands. Otherwise both are named, as Codex keeps a turn's model for the turns after it: ""
+/// is, on a thread started here, what `thread/start` answered; on a resumed one, the model
+/// Codex's list marks its default, with that model's default effort.
 pub fn State.start_turn(mut s: State, text: str, model: str = "", effort: str = "") -> Request fails { Error } {
     if s.closed { fail .Closed }
     let .Some(thread) = s.thread_id else { fail .NotReady }
     if s.turn != Dispatch.Idle { fail .Busy }
-    let m = if model.is_empty() { s.default_model.clone() } else { model.clone() }
-    // Its default asked for, unknown, after another model was set on this process: Codex would
-    // go on with that one.
-    if m.is_empty() && !s.sent_model.is_empty() { fail .NoDefault }
-    let e = if effort.is_empty() { default_effort(s, m) } else { effort.clone() }
-    let chosen = "${if m.is_empty() { "" } else { ",\"model\":${std.json.encode(m)}" }}${if e.is_empty() { "" } else { ",\"effort\":${std.json.encode(e)}" }}"
+    s.was_sent = (s.sent_model.clone(), s.sent_effort.clone())
+    let nothing = model.is_empty() && effort.is_empty() && s.sent_model.is_empty() && s.sent_effort.is_empty()
+    let chosen = ""
+    // A resumed thread whose list failed: Codex's own default, as nothing else says which it is.
+    if !nothing || (!s.started_here && !s.default_model.is_empty()) {
+        let base = if s.started_here { s.start_model.clone() } else { s.default_model.clone() }
+        let m = if model.is_empty() { base } else { model.clone() }
+        // Its default asked for, and unknown: Codex would go on with the model it had.
+        if m.is_empty() { fail .NoDefault }
+        let base_effort = if s.started_here && model.is_empty() && !s.start_effort.is_empty() { s.start_effort.clone() } else { default_effort(s, m) }
+        let e = if effort.is_empty() { base_effort } else { effort.clone() }
+        chosen = ",\"model\":${std.json.encode(m)}${if e.is_empty() { "" } else { ",\"effort\":${std.json.encode(e)}" }}"
+        s.sent_model = m
+        s.sent_effort = e
+    }
     let req = request(mut s, "turn/start", "{\"threadId\":${std.json.encode(thread)},\"input\":${input(text)}$chosen}", .Start)?
-    s.sent_model = m
     s.turn = dispatch(s.turn, .Send { request_id: req.id }) ?? s.turn
     req
 }
@@ -307,11 +329,14 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
         if n.get("result").is_some() { fail Bad { reason: "reply has both result and error" } }
         let reason = text(error, "message")?
         // No list: its default stays unknown, and a turn that asks for it says so.
-        if pending is .Models { return }
+        if pending is .Models { return listed(mut s, mut out) }
         if pending is .Start {
             s.turn = dispatch(s.turn, .Reject { request_id: id }) ?? s.turn
             s.early_ends.clear()
-            // Codex's own answer, and a no: it will not run this prompt.
+            // Codex's own answer, and a no: it will not run this prompt, nor on what it named.
+            let (m, e) = s.was_sent.clone()
+            s.sent_model = m
+            s.sent_effort = e
             out.events.push(.TurnRefused { request_id: id, reason })
             return
         }
@@ -335,11 +360,17 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
         },
         .Open => {
             let thread = text(field(result, "thread")?, "id")?
+            let resumed = s.opening is .Some(.Resume { .. })
             s.running_model = optional_text(result, "model")?
             s.running_effort = optional_text(result, "reasoningEffort")?
+            if !resumed {
+                s.started_here = true
+                s.start_model = s.running_model.clone()
+                s.start_effort = s.running_effort.clone()
+            }
             s.thread_id = .Some(thread.clone())
             s.opening = .None
-            out.events.push(.SessionReady { thread_id: thread })
+            if resumed && !s.listed { s.held = thread } else { out.events.push(.SessionReady { thread_id: thread }) }
         },
         .Start => {
             let turn = text(field(result, "turn")?, "id")?
@@ -352,7 +383,10 @@ priv fn apply_reply(mut s: State, n: std.json.DocNode, id: u64, pending: Pending
         },
         .Steer => { let _ = text(result, "turnId")? },
         .Interrupt => (),
-        .Models => models(mut s, result)?,
+        .Models => {
+            models(mut s, result)?
+            listed(mut s, mut out)
+        },
     }
 }
 
@@ -372,6 +406,15 @@ priv fn models(mut s: State, result: std.json.DocNode) fails { Bad } {
         let effort = optional_text(m, "defaultReasoningEffort")?
         if m.get("isDefault") is .Some(d) && d.as_bool() == .Some(true) { s.default_model = id.clone() }
         s.models.push((id, effort))
+    }
+}
+
+/// The list answered, or failed: a resumed thread held for it is ready.
+priv fn listed(mut s: State, mut out: Output) {
+    s.listed = true
+    if !s.held.is_empty() {
+        out.events.push(.SessionReady { thread_id: s.held.clone() })
+        s.held = ""
     }
 }
 

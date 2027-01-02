@@ -148,6 +148,9 @@ test "items, usage, requests and answers of the followed turn are seen, and a ki
     assert f.last_seq == 10
     // A known kind a newer server added to, with a word this mend does not know: read as it is.
     assert f.take(ev(11, "turn.settled", r#"{"turn_id":"t1","outcome":"paused","reason":"r","cost":1}"#)) == Seen.Settled { outcome: "paused", reason: "r" }
+    // What the turn runs on is the followed turn's to pass on with --json; jsonb's own spacing reads.
+    assert f.take(ev(20, "turn.model", r#"{"turn_id": "t1", "model": "sonnet", "effort": "high", "ran_model": "claude-sonnet-5-6", "ran_effort": "high"}"#)) == Seen.Model { model: "claude-sonnet-5-6", effort: "high" }
+    assert f.take(ev(21, "turn.model", r#"{"turn_id":"t2","ran_model":"other"}"#)) == Seen.Other
 }
 
 test "a wait of the whole session, for a login, is the followed turn's wait" {
