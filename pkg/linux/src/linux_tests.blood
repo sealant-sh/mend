@@ -292,3 +292,34 @@ test "the egress jail isolates filesystem, caps, dumpable, Landlock, and seccomp
         assert r7_off[0] == 0 && r7_off[2] == 0 && r7_off[3] == 0
     }
 }
+
+@timeout(ms: 60_000)
+test "the egress jail works inside a nested rootless user namespace (euid 0, setgroups deny)" {
+    provide { std.sys.Host, Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-jail-nested")?
+        defer tmp.close()?
+        let secret_file = std.path.join(tmp.path(), "host-secret.txt")
+        std.sys.write_text(secret_file, "do-not-read\n")?
+
+        let (res, status, mountinfo) = run_probe(JAIL_PROBE_UNSHARE_UR, 0, secret_file)
+        if res[0] != 0 || res[1] != 0 || res[2] != 0 || res[3] != 0 {
+            std.sys.Stdio.eprintln("nested probe op=0 failed: res=${std.text.show(res)} status=$status mountinfo=$mountinfo")
+        }
+        assert res[0] == 0 && res[1] == 0
+        assert res[2] == 0 && res[3] == 0
+        assert res[6] == 0 // PR_GET_DUMPABLE == 0
+        assert res[7] == 1 // PR_GET_NO_NEW_PRIVS == 1
+        assert res[8] == 1 // Landlock active
+        for line in ["Uid:\t0\t0\t0\t0", "Gid:\t0\t0\t0\t0", "CapInh:\t0000000000000000", "CapPrm:\t0000000000000000", "CapEff:\t0000000000000000", "CapBnd:\t0000000000000000", "CapAmb:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2", "Seccomp_filters:\t1"] {
+            assert status.contains(line)
+        }
+        let mlines: Vec<str> = []
+        for l in mountinfo.lines() { if !l.trim().is_empty() { mlines.push(l.clone()) } }
+        assert mlines.len() == 1
+        assert mlines[0].contains(" / ro,nosuid,nodev,noexec") && mlines[0].contains(" - tmpfs mend-egress-jail ")
+
+        // Seccomp still kills forbidden syscalls (open host file -> SIGSYS = 31) inside the nested userns.
+        let (r5, _, _) = run_probe(JAIL_PROBE_UNSHARE_UR, 5, secret_file)
+        assert r5[0] == 1 && r5[1] == 31
+    }
+}

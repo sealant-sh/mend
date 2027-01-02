@@ -20,7 +20,6 @@
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
-#include <time.h>
 #include <poll.h>
 #include <pthread.h>
 #include <unistd.h>

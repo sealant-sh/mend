@@ -72,6 +72,9 @@
 #define LX_JAIL_PLANT_NO_SECCOMP    (1U << 2)
 #define LX_JAIL_PLANT_KEEP_MOUNT    (1U << 3)
 #define LX_JAIL_PLANT_NO_LANDLOCK   (1U << 4)
+// Probe-only bitflag: enter an `unshare -Ur`-equivalent user namespace (euid 0, setgroups=deny)
+// before calling `lx_jail_egress`, matching rootless containers and nested-userns tests.
+#define LX_JAIL_PROBE_UNSHARE_UR    (1U << 5)
 
 static int jneg(void) { return errno > 0 ? -errno : -EIO; }
 
@@ -351,6 +354,25 @@ static int drop_caps_j(int cap_last, int plant_keep_capbnd) {
     return 0;
 }
 
+static int setgroups_is_denied(void) {
+    char buf[16];
+    int fd = open("/proc/self/setgroups", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n < 4) return 0;
+    buf[n] = 0;
+    return strncmp(buf, "deny", 4) == 0;
+}
+
+static int has_cap_setgid(void) {
+    struct __user_cap_header_struct h = { .version = _LINUX_CAPABILITY_VERSION_3, .pid = 0 };
+    struct __user_cap_data_struct d[2];
+    memset(d, 0, sizeof d);
+    if (syscall(SYS_capget, &h, d) < 0) return 1;
+    return (d[0].effective & (1U << 6 /* CAP_SETGID */)) != 0;
+}
+
 // Moves the current single-threaded process into the mend-egress jail and reads back live
 // `/proc/self/status` and `/proc/self/mountinfo` (plus dumpable, nnp, landlock flags in `meta_out`).
 // `meta_out` must hold at least 5 i32s: [status_len, mountinfo_len, dumpable, nnp, landlock_ok].
@@ -378,10 +400,16 @@ int32_t lx_jail_egress(uint32_t flags,
     int e = 0;
     if (uid == 0) {
         if (setgroups(0, NULL) < 0) {
-            e = jneg();
-            set_why(why_out, why_max, "setgroups(0) failed");
-            close(proc_self);
-            return e;
+            int se = errno;
+            // Inside a nested unprivileged user namespace (e.g. `unshare -Ur`, rootless Docker/
+            // Podman) or a cap-dropped uid-0 process, euid is 0 but setgroups(2) returns EPERM
+            // because `/proc/self/setgroups` is already "deny" or CAP_SETGID was dropped.
+            if (!(se == EPERM && (setgroups_is_denied() || !has_cap_setgid()))) {
+                e = se > 0 ? -se : -EIO;
+                set_why(why_out, why_max, "setgroups(0) failed");
+                close(proc_self);
+                return e;
+            }
         }
     }
 
@@ -559,6 +587,20 @@ int32_t lx_jail_probe(uint32_t flags, uint32_t op,
     if (c == 0) {
         close(to_parent[0]);
         close(to_child[1]);
+        if (flags & LX_JAIL_PROBE_UNSHARE_UR) {
+            uid_t outer_uid = geteuid();
+            gid_t outer_gid = getegid();
+            if (unshare(CLONE_NEWUSER) < 0) _exit(10);
+            int se = write_file_j("/proc/self/setgroups", "deny", 4);
+            if (se < 0 && se != -ENOENT) _exit(11);
+            char umap[64], gmap[64];
+            size_t un = 0, gn = 0;
+            umap[un++] = '0'; umap[un++] = ' '; un += put_u_j(umap + un, outer_uid); memcpy(umap + un, " 1\n", 3); un += 3;
+            gmap[gn++] = '0'; gmap[gn++] = ' '; gn += put_u_j(gmap + gn, outer_gid); memcpy(gmap + gn, " 1\n", 3); gn += 3;
+            if (write_file_j("/proc/self/uid_map", umap, un) < 0) _exit(12);
+            if (write_file_j("/proc/self/gid_map", gmap, gn) < 0) _exit(13);
+            flags &= ~LX_JAIL_PROBE_UNSHARE_UR;
+        }
         uint8_t st_buf[4096], mi_buf[4096], why_buf[256];
         int32_t meta[5] = {0, 0, 0, 0, 0};
         int32_t jrc = lx_jail_egress(flags, st_buf, sizeof st_buf, mi_buf, sizeof mi_buf, why_buf, sizeof why_buf, meta, 5);
