@@ -351,3 +351,50 @@ test("Saves tab shows per-repository export_parts and partial outcome on a stale
   await expect.poll(() => exportsAsked.length).toBe(1);
   expect(exportsAsked[0]).toEqual({ workspace: "s-stale-1" });
 });
+
+test("Add project dialog creates a multi-repository project (up to 8), validates empty and duplicate rows, and removes extras", async ({ page, server, ada }) => {
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/p`);
+  await page.getByRole("button", { name: "Add project…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add project" });
+  await dialog.getByLabel("Name").fill("storefront");
+  await dialog.getByLabel("Repository").fill("/srv/repos/api");
+
+  // Add a second row, test empty and duplicate validation.
+  await dialog.getByRole("button", { name: "Add another repository" }).click();
+  await expect(dialog.getByLabel("Repository 2", { exact: true })).toBeFocused();
+  await dialog.getByRole("button", { name: "Add project", exact: true }).click();
+  await expect(dialog.getByText("Give a repository address, or remove this row.")).toBeVisible();
+  await expect(dialog.getByLabel("Repository 2", { exact: true })).toBeFocused();
+
+  await dialog.getByLabel("Repository 2", { exact: true }).fill("/srv/repos/api");
+  await dialog.getByRole("button", { name: "Add project", exact: true }).click();
+  await expect(dialog.getByText("This repository is already listed.")).toBeVisible();
+  await expect(dialog.getByLabel("Repository 2", { exact: true })).toBeFocused();
+
+  // Add up to 8 rows: the button disappears and explains the limit.
+  for (let i = 3; i <= 8; i++) {
+    await dialog.getByRole("button", { name: "Add another repository" }).click();
+  }
+  await expect(dialog.getByRole("button", { name: "Add another repository" })).toHaveCount(0);
+  await expect(dialog.getByText("A session can use up to 8 repositories.")).toBeVisible();
+
+  // Remove back down to 3 repositories and submit.
+  for (let i = 8; i >= 4; i--) {
+    await dialog.getByRole("button", { name: `Remove repository ${i}` }).click();
+  }
+  await expect(dialog.getByRole("button", { name: "Add another repository" })).toBeVisible();
+  await dialog.getByLabel("Repository 2", { exact: true }).fill("/srv/repos/web");
+  await dialog.getByLabel("Repository 3", { exact: true }).fill("/srv/repos/docs");
+  await expectAccessible(page);
+  await dialog.getByRole("button", { name: "Add project", exact: true }).click();
+
+  await expect(page.getByRole("heading", { name: "storefront" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Repositories" })).toBeVisible();
+  await expect(page.getByText("/srv/repos/api")).toBeVisible();
+  await expect(page.getByText("/srv/repos/web")).toBeVisible();
+  await expect(page.getByText("/srv/repos/docs")).toBeVisible();
+
+  await page.getByRole("link", { name: "Projects", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "api and 2 more" })).toBeVisible();
+});

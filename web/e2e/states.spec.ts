@@ -1693,6 +1693,22 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "project-add-several",
+    says: "Add project with several repositories filled in",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p`);
+      await page.getByRole("button", { name: "Add project…" }).click();
+      const dialog = page.getByRole("dialog", { name: "Add project" });
+      await dialog.getByLabel("Name").fill("storefront");
+      await dialog.getByLabel("Repository").fill("https://github.com/acme/api.git");
+      await dialog.getByRole("button", { name: "Add another repository" }).click();
+      await dialog.getByLabel("Repository 2", { exact: true }).fill("https://github.com/acme/web.git");
+      await dialog.getByRole("button", { name: "Add another repository" }).click();
+      await dialog.getByLabel("Repository 3", { exact: true }).fill("https://github.com/acme/docs.git");
+    },
+  },
+  {
     name: "project-page",
     says: "A project's page, for an owner",
     reach: async ({ page, server, ada }) => {
@@ -2436,7 +2452,6 @@ const STATES: ReadonlyArray<State> = [
     name: "session-saves-export-partial",
     says: "Saves tab of a multi-repository session with a partially exported stale workspace and per-repository export parts",
     keepsChanges: true,
-    severalRepositories: true,
     reach: async ({ page, server, ada, pg, scratch }) => {
       const { sid } = await severalSession(server, ada, pg, scratch);
       await page.route(

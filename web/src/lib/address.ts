@@ -45,6 +45,47 @@ export const schemeProblem = (url: string): { readonly words: string; readonly m
   return { words: "A repository is an https:// address, or an absolute path on the machine that runs sessions (one that starts with /).", meant: "" };
 };
 
+/** Most repositories a session can use (`SESSION_REPOS_MAX` in docs/blood-repositories.md). */
+export const MAX_PROJECT_REPOSITORIES = 8;
+
+export interface RepoRowProblem {
+  readonly words: string;
+  readonly meant: string;
+}
+
+/**
+ * Validates each repository row in Add project. A single empty row keeps the original prompt; with
+ * several rows, empty extra rows, bad schemes, and duplicates (ignoring trailing slashes) are each
+ * flagged on the offending row.
+ */
+export const repositoryRowProblems = (rows: ReadonlyArray<string>): ReadonlyArray<RepoRowProblem | null> => {
+  if (rows.length <= 1) {
+    const first = (rows[0] ?? "").trim();
+    if (first === "") return [{ words: "Give the repository's URL, or a path on the machine that runs sessions.", meant: "" }];
+    return [schemeProblem(first)];
+  }
+  const allEmpty = rows.every((r) => r.trim() === "");
+  const seen = new Set<string>();
+  return rows.map((raw, i) => {
+    const trimmed = raw.trim();
+    if (trimmed === "") {
+      return {
+        words: allEmpty && i === 0 ? "Give the repository's URL, or a path on the machine that runs sessions." : "Give a repository address, or remove this row.",
+        meant: "",
+      };
+    }
+    const scheme = schemeProblem(trimmed);
+    if (scheme !== null) return scheme;
+    const key = trimmed.replace(/\/+$/, "");
+    if (seen.has(key)) return { words: "This repository is already listed.", meant: "" };
+    seen.add(key);
+    return null;
+  });
+};
+
+/** Trimmed, non-empty repository addresses ready for `POST /projects`. */
+export const cleanRepositories = (rows: ReadonlyArray<string>): ReadonlyArray<string> => rows.map((r) => r.trim()).filter((r) => r !== "");
+
 /** A look that stops the adding until the person says to add it anyway: nothing there, or no answer. */
 export const asksFirst = (c: AddressCheck): boolean => c.reach === "not_found" || c.reach === "unreachable";
 
