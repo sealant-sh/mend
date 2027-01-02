@@ -2436,7 +2436,6 @@ const STATES: ReadonlyArray<State> = [
     name: "session-saves-export-partial",
     says: "Saves tab of a multi-repository session with a partially exported stale workspace and per-repository export parts",
     keepsChanges: true,
-    severalRepositories: true,
     reach: async ({ page, server, ada, pg, scratch }) => {
       const { sid } = await severalSession(server, ada, pg, scratch);
       await page.route(
