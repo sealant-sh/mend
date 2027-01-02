@@ -103,3 +103,10 @@ test "an item the agent named nothing goes to the server under one word, which i
     // One the agent named keeps its name.
     assert item_body(agent.Item { id: "call_1", kind: .Command, text: "ls", data: "" }, "finished") is .Item { id, .. } && id == "call_1"
 }
+
+test "what a proxy is given again, as it was, is said once; a change in it is said" {
+    let first = broker_said(0, 0, 0, 1)
+    assert broker_said(0, 0, 0, 1) == first
+    assert broker_said(1, 2, 7, 1) != first && broker_said(1, 2, 8, 1) != broker_said(1, 2, 7, 1)
+    assert broker_said(0, 0, 0, 2) != first
+}

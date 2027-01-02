@@ -211,6 +211,9 @@ priv struct Slot {
     login: Option<LoginNow> = .None
     /// When the proxy's secrets were last checked.
     brokered_ms: u64 = 0
+    /// What the proxy was last said to be given (`broker_said`): it is given again every
+    /// `BROKER_AGAIN_MS`, and said only when that differs.
+    broker_said: str = ""
     /// The Git logins the server last sent for the session: in memory only, as the login is.
     git: Option<GitNow> = .None
     /// The project's variables and secrets the server last sent: in memory only, never in the

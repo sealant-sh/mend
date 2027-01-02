@@ -191,7 +191,13 @@ pub fn broker_all(mut s: Slot) -> bool needs { std.Log, runtime.Runtime, std.sys
     runtime.Runtime.broker(s.st.workspace, secrets, git, version, .None)?
     let repos: u64 = 0
     for g in git { repos += g.repos.len() }
-    std.Log.log(.Info, "node.drive", "session ${s.st.session}: the workspace's proxy was given ${git.len()} Git binding(s) for $repos repositories, of version ${git_version_held(s.git, any_git)}", [.Str(telemetry.SESSION_ID, s.st.session), .Uint(telemetry.COUNT, repos)])
+    // Given again every `BROKER_AGAIN_MS`, in case the proxy started again without it: said only
+    // when what it was given differs from the last time.
+    let said = broker_said(git.len(), repos, git_version_held(s.git, any_git), secrets.len())
+    if said != s.broker_said {
+        std.Log.log(.Info, "node.drive", "session ${s.st.session}: the workspace's proxy was given ${git.len()} Git binding(s) for $repos repositories, of version ${git_version_held(s.git, any_git)}", [.Str(telemetry.SESSION_ID, s.st.session), .Uint(telemetry.COUNT, repos)])
+        s.broker_said = said
+    }
     s.brokered_ms = now_ms()
     // What the proxy holds of each part, so a restart waits for each it held: the agent's login,
     // the Git lends, the project's Brokered secrets.
@@ -203,6 +209,10 @@ pub fn broker_all(mut s: Slot) -> bool needs { std.Log, runtime.Runtime, std.sys
 
 /// The proxy's secrets for the login: what it puts in place of each placeholder, with the Git
 /// logins beside them.
+/// What a proxy is given, as far as it is said (`Slot.broker_said`): the Git bindings, their
+/// repositories and version, and how many secrets, never a secret. Pure.
+pub fn broker_said(bindings: u64, repos: u64, version: u64, secrets: u64) -> str { "$bindings|$repos|$version|$secrets" }
+
 priv fn put_brokered(mut s: Slot, l: LoginNow) needs { std.Log, runtime.Runtime, std.sys.Clock } fails { Lost } {
     let _ = l
     let _ = broker_all(mut s) catch { e => fail Lost { why: "giving the workspace's proxy the login: ${show_runtime(e)}" } }
