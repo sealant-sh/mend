@@ -47,6 +47,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `answer` | `--accept` `--accept-session` `--decline` `--cancel` | `--request`: needed only when more than one request waits, and a stand-in asks one at a time | N | object | cli rows N |
 | `attach` | `--json` | | N | lines | a server killed in the middle of a reply |
 | `audit` | `--json` `--after` | | S | indented | cli rows S |
+| `budget` | `--json` | | S | indented | cli rows S |
 | `checkpoints` | `--json` | | N | lines | cli rows N |
 | `claude` | `--ask` `--json` `--model` `--effort` | `--project`: needed only with more than one project, and the rig has one | N | lines | cli rows N |
 | `codex` | `--ask` `--json` `--model` `--effort` | `--project`: needed only with more than one project, and the rig has one | N | lines | cli rows N |
@@ -75,6 +76,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `logins remove codex\|claude` | | | S | | cli rows S |
 | `logins remove github\|gitlab` | `--host` | | F | | a pull request on GitHub from a landing |
 | `models codex\|claude` | `--json` | | N | lines | cli rows N |
+| `members budget` | `--sessions` `--turns` `--tokens` `--store` | | S | | cli rows S |
 | `members remove` | | | S | | cli rows S |
 | `members reset` | | | S | | cli rows S |
 | `members role owner\|member` | | | S | | cli rows S |
@@ -92,6 +94,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `operator disable` | | | S | | cli rows S |
 | `operator enable` | | | S | | cli rows S |
 | `operator org add` | | | S | | cli rows S |
+| `operator org budget` | `--json` `--sessions` `--turns` `--tokens` `--store` | | S | indented | cli rows S |
 | `operator org delete` | `--confirm` `--discard-unsaved` `--json` | | S | indented | cli rows S |
 | `operator org invite` | | | S | | cli rows S |
 | `operator org limit` | | | S | | cli rows S |

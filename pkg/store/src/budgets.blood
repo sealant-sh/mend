@@ -271,6 +271,219 @@ priv fn apply_usage_in(tx: sql.Tx, turn_id: str, input: i64, output: i64, cached
     let _ = tx.exec(sql"UPDATE usage_periods SET input_tokens = greatest(0, input_tokens + $di), output_tokens = greatest(0, output_tokens + $do_), cached_tokens = greatest(0, cached_tokens + $dc), reasoning_tokens = greatest(0, reasoning_tokens + $dr) WHERE scope_kind = 'org' AND organization_id = $org::uuid AND person_id = $zero::uuid AND period_kind = 'month' AND period_start = $month::date")?
 }
 
+/// Partial update of budget ceilings: `-2` (or less) leaves a ceiling unchanged, `-1` clears it
+/// to unlimited, and `>= 0` sets it.
+@derive(Copy, Eq, Show)
+pub struct BudgetPatch {
+    pub open_sessions: i64 = -2
+    pub turns_per_day: i64 = -2
+    pub tokens_per_month: i64 = -2
+    pub store_bytes: i64 = -2
+}
+
+/// One member's budget ceilings and consumption inside an organization.
+@derive(Eq, Show)
+pub struct MemberBudgetData {
+    pub id: str
+    pub name: str
+    pub role: str
+    pub limits: budget.Limits
+    pub usage: budget.Snapshot
+}
+
+/// Full budget view returned to `/org/budget` and `/operator/organizations/{id}/budget`.
+@derive(Eq, Show)
+pub struct OrgBudgetData {
+    pub org_id: str
+    pub org_name: str
+    pub org_limits: budget.Limits
+    pub org_usage: budget.Snapshot
+    pub member_limits: budget.Limits
+    pub member_usage: budget.Snapshot
+    pub members: Vec<MemberBudgetData>
+    pub day_resets_at: str
+    pub month_resets_at: str
+}
+
+@derive(sql.Row)
+priv struct MemberListRow {
+    id: str
+    name: str
+    role: str
+    open_sessions: i64
+    turns_per_day: i64
+    tokens_per_month: i64
+    store_bytes: i64
+}
+
+priv fn merge_limit(cur: i64, patch: i64) -> i64 {
+    if patch < -1 { cur } else { patch }
+}
+
+priv fn opt_i64_val(v: i64) -> sql.Val {
+    if v < 0 { sql.Val.Null } else { sql.int(v) }
+}
+
+priv fn members_budget_in(tx: sql.Tx, org: str, p: UtcPeriods) -> Vec<MemberBudgetData> needs { sql.Db } fails { sql.Error } {
+    let rows = tx.query_as<MemberListRow>(sql"SELECT p.id::text AS id, p.name, m.role, coalesce(m.max_open_sessions, -1)::bigint AS open_sessions, coalesce(m.max_turns_per_day, -1)::bigint AS turns_per_day, coalesce(m.max_tokens_per_month, -1)::bigint AS tokens_per_month, coalesce(m.max_store_bytes, -1)::bigint AS store_bytes FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND p.deleted_at IS NULL ORDER BY p.name, p.id")?
+    let out: Vec<MemberBudgetData> = []
+    for r in rows {
+        let day = read_period_row(tx, PeriodKey { scope: "member", org: org.clone(), person: r.id.clone(), kind: "day", start: p.today.clone() })?
+        let month = read_period_row(tx, PeriodKey { scope: "member", org: org.clone(), person: r.id.clone(), kind: "month", start: p.month.clone() })?
+        out.push(MemberBudgetData {
+            id: r.id.clone(),
+            name: r.name.clone(),
+            role: r.role.clone(),
+            limits: budget.Limits {
+                open_sessions: r.open_sessions,
+                turns_per_day: r.turns_per_day,
+                tokens_per_month: r.tokens_per_month,
+                store_bytes: r.store_bytes,
+            },
+            usage: budget.Snapshot {
+                open_sessions: member_open_sessions_in(tx, org, r.id)?,
+                turns_today: day.turns,
+                tokens_this_month: month.billable(),
+                store_bytes: member_store_bytes_in(tx, org, r.id)?,
+            },
+        })
+    }
+    out
+}
+
+/// Organization and caller budgets for `g` (`ReadOrg`). Owners also receive all members' budgets
+/// and current consumption in the organization.
+pub fn org_budget_view(g: access.Grant) -> Option<OrgBudgetData> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ReadOrg { return .None }
+    let org = g.org()
+    let person = g.person()
+    let is_owner = g.actor().role == access.Role.Owner
+    sql.tx({ mut tx =>
+        let _ = tx.exec(sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")?
+        if !still_allowed(tx, g)? { return .None }
+        let .Some(org_name) = tx.scalar_opt<str>(sql"SELECT name FROM organizations WHERE id = $org::uuid AND deleted_at IS NULL")? else { return .None }
+        let .Some(org_limits) = org_limits_in(tx, org, false)? else { return .None }
+        let member_limits = member_limits_in(tx, org, person, false)?
+        let p = utc_periods_in(tx)?
+        let zero = ORG_SCOPE_PERSON
+        let org_day = read_period_row(tx, PeriodKey { scope: "org", org: org.clone(), person: zero.clone(), kind: "day", start: p.today.clone() })?
+        let org_month = read_period_row(tx, PeriodKey { scope: "org", org: org.clone(), person: zero, kind: "month", start: p.month.clone() })?
+        let mem_day = read_period_row(tx, PeriodKey { scope: "member", org: org.clone(), person: person.clone(), kind: "day", start: p.today.clone() })?
+        let mem_month = read_period_row(tx, PeriodKey { scope: "member", org: org.clone(), person: person.clone(), kind: "month", start: p.month.clone() })?
+        let org_usage = budget.Snapshot {
+            open_sessions: org_open_sessions_in(tx, org)?,
+            turns_today: org_day.turns,
+            tokens_this_month: org_month.billable(),
+            store_bytes: org_store_bytes_in(tx, org)?,
+        }
+        let member_usage = budget.Snapshot {
+            open_sessions: member_open_sessions_in(tx, org, person)?,
+            turns_today: mem_day.turns,
+            tokens_this_month: mem_month.billable(),
+            store_bytes: member_store_bytes_in(tx, org, person)?,
+        }
+        let members = if is_owner { members_budget_in(tx, org, p)? } else { [] }
+        .Some(OrgBudgetData {
+            org_id: org,
+            org_name,
+            org_limits,
+            org_usage,
+            member_limits,
+            member_usage,
+            members,
+            day_resets_at: p.day_resets_at,
+            month_resets_at: p.month_resets_at,
+        })
+    })?
+}
+
+/// Operator read of organization `org`'s budgets, usage, and every member's breakdown (`OperatorRead`).
+pub fn operator_org_budget_view(g: access.Grant, org: str) -> Option<OrgBudgetData> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorRead || !is_uuid_text(org) { return .None }
+    sql.tx({ mut tx =>
+        let _ = tx.exec(sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")?
+        if !still_allowed(tx, g)? { return .None }
+        let .Some(org_name) = tx.scalar_opt<str>(sql"SELECT name FROM organizations WHERE id = $org::uuid AND deleted_at IS NULL")? else { return .None }
+        let .Some(org_limits) = org_limits_in(tx, org, false)? else { return .None }
+        let p = utc_periods_in(tx)?
+        let zero = ORG_SCOPE_PERSON
+        let org_day = read_period_row(tx, PeriodKey { scope: "org", org: org.clone(), person: zero.clone(), kind: "day", start: p.today.clone() })?
+        let org_month = read_period_row(tx, PeriodKey { scope: "org", org: org.clone(), person: zero, kind: "month", start: p.month.clone() })?
+        let org_usage = budget.Snapshot {
+            open_sessions: org_open_sessions_in(tx, org)?,
+            turns_today: org_day.turns,
+            tokens_this_month: org_month.billable(),
+            store_bytes: org_store_bytes_in(tx, org)?,
+        }
+        let members = members_budget_in(tx, org, p)?
+        .Some(OrgBudgetData {
+            org_id: org.clone(),
+            org_name,
+            org_limits,
+            org_usage,
+            member_limits: budget.Limits {},
+            member_usage: budget.Snapshot {},
+            members,
+            day_resets_at: p.day_resets_at,
+            month_resets_at: p.month_resets_at,
+        })
+    })?
+}
+
+/// Updates the per-member budget ceilings for `g.subject()` in `g.org()` (`ManageBudget`).
+/// Records `AuditAction.MemberBudgetSet`.
+pub fn set_member_budget(g: access.Grant, patch: BudgetPatch) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ManageBudget { return false }
+    let org = g.org()
+    let member = g.subject()
+    let by = g.person()
+    if !is_uuid_text(member) { return false }
+    sql.tx({ mut tx =>
+        if !org_lock(tx, org)? || !hold(tx, g)? { return false }
+        let .Some(cur_row) = tx.query_opt<LimitsRow>(sql"SELECT coalesce(max_open_sessions, -1)::bigint AS open_sessions, coalesce(max_turns_per_day, -1)::bigint AS turns_per_day, coalesce(max_tokens_per_month, -1)::bigint AS tokens_per_month, coalesce(max_store_bytes, -1)::bigint AS store_bytes FROM memberships WHERE organization_id = $org::uuid AND person_id = $member::uuid FOR UPDATE")? else { return false }
+        let cur = cur_row.to_limits()
+        let next = budget.Limits {
+            open_sessions: merge_limit(cur.open_sessions, patch.open_sessions),
+            turns_per_day: merge_limit(cur.turns_per_day, patch.turns_per_day),
+            tokens_per_month: merge_limit(cur.tokens_per_month, patch.tokens_per_month),
+            store_bytes: merge_limit(cur.store_bytes, patch.store_bytes),
+        }
+        let vo = opt_i64_val(next.open_sessions)
+        let vt = opt_i64_val(next.turns_per_day)
+        let vk = opt_i64_val(next.tokens_per_month)
+        let vs = opt_i64_val(next.store_bytes)
+        let _ = tx.exec(sql"UPDATE memberships SET max_open_sessions = $vo::integer, max_turns_per_day = $vt::integer, max_tokens_per_month = $vk::bigint, max_store_bytes = $vs::bigint WHERE organization_id = $org::uuid AND person_id = $member::uuid")?
+        let (no, nt, nk, ns) = (next.open_sessions, next.turns_per_day, next.tokens_per_month, next.store_bytes)
+        audit(tx, org, by, api.AuditAction.MemberBudgetSet, member, sql"jsonb_build_object('max_open_sessions', $no::bigint, 'max_turns_per_day', $nt::bigint, 'max_tokens_per_month', $nk::bigint, 'max_store_bytes', $ns::bigint)")?
+        true
+    })?
+}
+
+/// Operator update of organization `org`'s budget ceilings (`OperatorWrite`).
+/// Records `AuditAction.OrganizationBudgetSet`.
+pub fn set_org_budget(g: access.Grant, org: str, patch: BudgetPatch) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorWrite || !is_uuid_text(org) { return false }
+    let by = g.person()
+    sql.tx({ mut tx =>
+        if !org_lock(tx, org)? || !hold(tx, g)? { return false }
+        let .Some(cur) = org_limits_in(tx, org, false)? else { return false }
+        let next = budget.Limits {
+            open_sessions: merge_limit(cur.open_sessions, patch.open_sessions),
+            turns_per_day: merge_limit(cur.turns_per_day, patch.turns_per_day),
+            tokens_per_month: merge_limit(cur.tokens_per_month, patch.tokens_per_month),
+            store_bytes: merge_limit(cur.store_bytes, patch.store_bytes),
+        }
+        let vo = opt_i64_val(next.open_sessions)
+        let vt = opt_i64_val(next.turns_per_day)
+        let vk = opt_i64_val(next.tokens_per_month)
+        let vs = opt_i64_val(next.store_bytes)
+        let _ = tx.exec(sql"UPDATE organizations SET max_open_sessions = $vo::integer, max_turns_per_day = $vt::integer, max_tokens_per_month = $vk::bigint, max_store_bytes = $vs::bigint WHERE id = $org::uuid")?
+        let (no, nt, nk, ns) = (next.open_sessions, next.turns_per_day, next.tokens_per_month, next.store_bytes)
+        audit(tx, org, by, api.AuditAction.OrganizationBudgetSet, org, sql"jsonb_build_object('max_open_sessions', $no::bigint, 'max_turns_per_day', $nt::bigint, 'max_tokens_per_month', $nk::bigint, 'max_store_bytes', $ns::bigint, 'by', 'operator')")?
+        true
+    })?
+}
+
 /// Reads the current budget limits and usage for `org` and `person` in one repeatable-read snapshot.
 pub fn budget_status(org: str, person: str) -> Option<BudgetStatus> needs { sql.Db } fails { sql.Error } {
     if !is_uuid_text(org) || !is_uuid_text(person) { return .None }

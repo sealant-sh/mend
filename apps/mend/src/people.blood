@@ -7,7 +7,7 @@ namespace mend
 // and signs out when the command is done.
 
 /// The commands of this file, by their first word.
-pub const ACCESS_COMMANDS: str = " whoami account keys org invite invitations join members leave password audit departed operator "
+pub const ACCESS_COMMANDS: str = " whoami account keys org budget invite invitations join members leave password audit departed operator "
 
 pub fn is_access_command(first: str, second: str) -> bool {
     if first.is_empty() || first.contains(" ") { return false }
@@ -23,6 +23,7 @@ pub const ACCESS_HELP: str = """
       mend org [--json]                              the organization and its members
       mend org delete [--confirm CODE] [--discard-unsaved] [--json]
                                                      permanently delete this organization
+      mend budget [--json]                           organization and member resource budgets and usage
       mend keys [--json]                             your keys in this organization
       mend keys add <name> [--days N]                a new key, shown once (0 days: never expires)
       mend keys revoke <key id>
@@ -34,6 +35,8 @@ pub const ACCESS_HELP: str = """
                                                      and password, logged in on this machine
       mend join --as-me                              join with the account you are logged in as
       mend members role <person id> owner|member
+      mend members budget <person id> [--sessions N] [--turns N] [--tokens N] [--store N]
+                                                     set per-member ceilings (-1 unlimited, 0 blocks new work)
       mend members remove <person id>                their sessions are saved and stopped
       mend members reset <person id>                 a one-time password reset link for them
       mend leave
@@ -53,6 +56,8 @@ pub const ACCESS_HELP: str = """
       mend operator orgs | people [--json]
       mend operator org add <name>                   an organization, and its first owner's link
       mend operator org limit <org id> <sessions>    -1 for no limit
+      mend operator org budget <org id> [--json] [--sessions N] [--turns N] [--tokens N] [--store N]
+                                                     read or set an organization's resource budgets (-1 unlimited)
       mend operator org invite <org id>              another owner's link
       mend operator org delete <org id> [--confirm CODE] [--discard-unsaved] [--json]
                                                      permanently delete an organization
@@ -84,7 +89,7 @@ pub struct Args {
 /// (`project delete`), which a refusal names for its help.
 pub fn parse_words(args: Vec<str>, from: u64, topic: str = "keys") -> Args needs { std.sys.Stdio } fails { Done } {
     let a = Args { operands: [], flags: Map.new(), switches: Set.new() }
-    let valued: Vec<str> = ["--days", "--note", "--name", "--login", "--password-file", "--after", "--key-name", "--repository", "--confirm"]
+    let valued: Vec<str> = ["--days", "--note", "--name", "--login", "--password-file", "--after", "--key-name", "--repository", "--confirm", "--sessions", "--turns", "--tokens", "--store"]
     let i = from
     while i < args.len() {
         let w = args.get_cloned(i) ?? ""
@@ -344,7 +349,7 @@ pub fn access_command(words: Vec<str>, at: Option<Endpoint>) -> u8 needs { std.s
 priv fn access_in(mut io: Io, words: Vec<str>, saved: Option<Endpoint>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Done } {
     let first = words.get_cloned(0) ?? ""
     let second = words.get_cloned(1) ?? ""
-    let subs: Vec<str> = ["add", "revoke", "role", "remove", "reset", "share", "rename", "delete", "address", "take-over", "network", "orgs", "people", "org", "disable", "enable", "errors"]
+    let subs: Vec<str> = ["add", "revoke", "role", "budget", "remove", "reset", "share", "rename", "delete", "address", "take-over", "network", "orgs", "people", "org", "disable", "enable", "errors"]
     let sub = if subs.contains(second) { second.clone() } else { "" }
     let a = parse_words(words, if sub.is_empty() { 1 } else { 2 }, if sub.is_empty() { first.clone() } else { "$first $sub" })?
     if a.switches.contains("--help") {
@@ -434,6 +439,12 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
             }
             0
         },
+        "budget" => {
+            let r = call(mut io, at, .Get, api.Route.GetBudget.pattern(), "")?
+            let b = expect<api.BudgetView>(r, 200)?
+            if json { put_json(r.body) } else { print_budget_view(b, true) }
+            0
+        },
         "keys" => {
             if sub == "add" {
                 let .Some(name) = a.operands.get_cloned(0) else {
@@ -517,6 +528,18 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                 say(if d.result == "unchanged" { "they already are." } else { "done: they are now $role." })
                 return 0
             }
+            if sub == "budget" {
+                let draft = budget_draft_from_flags(a)?
+                let problem = draft.problem()
+                if !problem.is_empty() {
+                    say("$problem.")
+                    return 2
+                }
+                let r = act(mut io, at, a, mut secrets, .Post, api.Route.SetMemberBudget.path_for(id), std.json.encode(draft))?
+                let _ = expect<api.Done>(r, 200)?
+                say("member budget updated.")
+                return 0
+            }
             if sub == "remove" {
                 let r = act(mut io, at, a, mut secrets, .Post, api.Route.RemoveMember.path_for(id), "")?
                 let d = expect<api.Done>(r, 200)?
@@ -530,7 +553,7 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                 out_text("${l.link}\n")
                 return 0
             }
-            say("members takes role, remove or reset.")
+            say("members takes role, budget, remove or reset.")
             2
         },
         "leave" => {
@@ -760,6 +783,26 @@ priv fn operator_signed(mut io: Io, at: Endpoint, sub: str, a: Args, json: bool)
             say(if n < 0 { "no limit." } else { "at most $n open sessions." })
             return 0
         }
+        if what == "budget" {
+            if has_budget_flags(a) {
+                let draft = budget_draft_from_flags(a) catch {
+                    Done { code } => return code,
+                }
+                let problem = draft.problem()
+                if !problem.is_empty() {
+                    say("$problem.")
+                    return 2
+                }
+                let r = call(mut io, at, .Post, api.Route.OperatorSetOrgBudget.path_for(id), std.json.encode(draft))?
+                let _ = expect<api.Done>(r, 200)?
+                say("organization budget updated.")
+                return 0
+            }
+            let r = call(mut io, at, .Get, api.Route.OperatorOrgBudget.path_for(id), "")?
+            let b = expect<api.BudgetView>(r, 200)?
+            if json { put_json(r.body) } else { print_budget_view(b, false) }
+            return 0
+        }
         if what == "invite" {
             let r = call(mut io, at, .Post, api.Route.OperatorInviteOwner.path_for(id), "")?
             let l = expect<api.Link>(r, 201)?
@@ -770,7 +813,7 @@ priv fn operator_signed(mut io: Io, at: Endpoint, sub: str, a: Args, json: bool)
         if what == "delete" {
             return operator_delete_org_cmd(mut io, at, a, id, json)?
         }
-        say("operator org takes add, limit, invite or delete.")
+        say("operator org takes add, limit, budget, invite or delete.")
         return 2
     }
     let id = a.operands.get_cloned(0) ?? ""
@@ -1227,4 +1270,66 @@ priv fn operator_delete_org_cmd(mut io: Io, signed: Endpoint, a: Args, id: str, 
         say("deleted organization ${clean_text(p.name)} ($id): ${d.projects} project(s), ${d.sessions} session(s), ${d.machines} machine(s), ${d.members_removed} membership(s) removed.")
     }
     0
+}
+
+priv fn has_budget_flags(a: Args) -> bool {
+    a.flags.lookup("--sessions").is_some() || a.flags.lookup("--turns").is_some() || a.flags.lookup("--tokens").is_some() || a.flags.lookup("--store").is_some()
+}
+
+priv fn parse_budget_flag(a: Args, flag: str) -> i64 needs { std.sys.Stdio } fails { Done } {
+    let .Some(v) = a.flags.lookup(flag) else { return -2 }
+    let parsed: Option<i64> = try std.num.parse_i64(v.trim())
+    let .Some(n) = parsed else {
+        say("$flag expects an integer (-1 for unlimited, 0 to block new work, or a positive ceiling).")
+        fail done(2)
+    }
+    if n < -1 {
+        say("$flag expects -1 for unlimited, 0 to block new work, or a positive ceiling.")
+        fail done(2)
+    }
+    n
+}
+
+priv fn budget_draft_from_flags(a: Args) -> api.BudgetDraft needs { std.sys.Stdio } fails { Done } {
+    api.BudgetDraft {
+        max_open_sessions: parse_budget_flag(a, "--sessions")?,
+        max_turns_per_day: parse_budget_flag(a, "--turns")?,
+        max_tokens_per_month: parse_budget_flag(a, "--tokens")?,
+        max_store_bytes: parse_budget_flag(a, "--store")?,
+    }
+}
+
+priv fn limit_text(limit: i64) -> str { if limit < 0 { "unlimited" } else { "$limit" } }
+
+priv fn budget_pair(used: u64, limit: i64) -> str { "$used / ${limit_text(limit)}" }
+
+priv fn print_budget_view(b: api.BudgetView, show_self: bool) needs { std.sys.Stdio } {
+    out_text("Organization: ${b.organization_name} (${b.organization_id})\n")
+    out_text("  open sessions:    ${budget_pair(b.organization_usage.open_sessions, b.organization_limits.max_open_sessions)}\n")
+    out_text("  turns today:      ${budget_pair(b.organization_usage.turns_today, b.organization_limits.max_turns_per_day)} (resets ${b.day_resets_at})\n")
+    out_text("  tokens this month: ${budget_pair(b.organization_usage.tokens_this_month, b.organization_limits.max_tokens_per_month)} (resets ${b.month_resets_at})\n")
+    out_text("  store bytes:      ${budget_pair(b.organization_usage.store_bytes, b.organization_limits.max_store_bytes)}\n")
+    if show_self {
+        out_text("Your member budget:\n")
+        out_text("  open sessions:    ${budget_pair(b.member_usage.open_sessions, b.member_limits.max_open_sessions)}\n")
+        out_text("  turns today:      ${budget_pair(b.member_usage.turns_today, b.member_limits.max_turns_per_day)}\n")
+        out_text("  tokens this month: ${budget_pair(b.member_usage.tokens_this_month, b.member_limits.max_tokens_per_month)}\n")
+        out_text("  store bytes:      ${budget_pair(b.member_usage.store_bytes, b.member_limits.max_store_bytes)}\n")
+    }
+    if !b.members.is_empty() {
+        out_text("Members:\n")
+        let rows: Vec<Vec<str>> = [["PERSON", "NAME", "ROLE", "SESSIONS", "TURNS/DAY", "TOKENS/MONTH", "STORE BYTES"]]
+        for m in b.members {
+            rows.push([
+                m.id.clone(),
+                m.name.clone(),
+                m.role.clone(),
+                budget_pair(m.usage.open_sessions, m.limits.max_open_sessions),
+                budget_pair(m.usage.turns_today, m.limits.max_turns_per_day),
+                budget_pair(m.usage.tokens_this_month, m.limits.max_tokens_per_month),
+                budget_pair(m.usage.store_bytes, m.limits.max_store_bytes),
+            ])
+        }
+        print_table(rows)
+    }
 }

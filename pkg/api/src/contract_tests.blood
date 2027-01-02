@@ -49,9 +49,20 @@ priv fn shown_once() -> Vec<str> {
     ]
 }
 
-/// Answers whose name says secret but that hold none: a project's secrets by name, each with no
-/// value (`EnvEntry`), and whether the server keeps any.
-priv fn named_not_held() -> Vec<str> { ["ProjectEnv.secrets", "ProjectEnv.keeps_secrets"] }
+/// Fields whose name contains a secret word (`secrets`, `tokens`) but that hold no secret: a
+/// project's secret names (`EnvEntry`) and whether any exist, and integer LLM token budget counts.
+priv fn named_not_held() -> Vec<str> {
+    [
+        "ProjectEnv.secrets", "ProjectEnv.keeps_secrets",
+        "BudgetDraft.max_tokens_per_month",
+        "BudgetView.organization_limits.max_tokens_per_month",
+        "BudgetView.organization_usage.tokens_this_month",
+        "BudgetView.member_limits.max_tokens_per_month",
+        "BudgetView.member_usage.tokens_this_month",
+        "BudgetView.members[].limits.max_tokens_per_month",
+        "BudgetView.members[].usage.tokens_this_month",
+    ]
+}
 
 test "every secret a request takes is write-only, and a reply holds one only where it shows it once" {
     let wrong: Vec<str> = []
@@ -62,7 +73,7 @@ test "every secret a request takes is write-only, and a reply holds one only whe
             fields_of(b.schema(), b.name(), mut fs)
             for (path, write_only) in fs {
                 let last = last_name(path)
-                if secret_named(last) && !write_only { wrong.push("${r.name()} takes $path, a secret, not write-only") }
+                if secret_named(last) && !write_only && !named_not_held().contains(path) { wrong.push("${r.name()} takes $path, a secret, not write-only") }
             }
         }
         for a in c.answers {
