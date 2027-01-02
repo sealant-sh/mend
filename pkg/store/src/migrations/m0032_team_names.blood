@@ -4,7 +4,7 @@ namespace store
 /// (`team_name`), so an invitation reads as joining a team and not a person: only one whose name is
 /// still exactly the name of its one owner, so no name anyone chose is guessed at. Any other is
 /// left, for its owners to rename.
-pub const M0035_TEAM_NAMES: str = r#"
+pub const M0032_TEAM_NAMES: str = r#"
 UPDATE organizations o
    SET name = CASE WHEN right(p.name, 1) IN ('s', 'S') THEN p.name || chr(39) || ' team' ELSE p.name || chr(39) || 's team' END
   FROM memberships m
