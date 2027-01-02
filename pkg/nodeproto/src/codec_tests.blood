@@ -411,3 +411,29 @@ test "a moved repository's new address is said only as the server takes it back,
     // Another code has no address to say.
     assert refused_detail("not_listed", fine).is_empty()
 }
+
+test "standby messages validate names, tokens, outcomes, and Run.workspace" {
+    let sb = "b-0123456789abcdef0123456789abcdef"
+    let warm = ToNode.StandbyWarm { name: sb.clone(), image: "mend-base:test" }
+    assert warm.problem() is .None && decode_to_node(encode_to_node(warm.clone()).view_of())? == warm
+    assert ToNode.StandbyWarm { name: "s-0123456789abcdef0123456789abcdef", image: "mend-base:test" }.problem() == .Some("standby")
+    assert ToNode.StandbyWarm { name: sb.clone(), image: "" }.problem() == .Some("standby")
+    let ret = ToNode.StandbyRetire { name: sb.clone(), token: 1 }
+    assert ret.problem() is .None && decode_to_node(encode_to_node(ret.clone()).view_of())? == ret
+    assert ToNode.StandbyRetire { name: sb.clone(), token: 0 }.problem() == .Some("standby")
+    assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, workspace: sb.clone() }.problem() is .None
+    assert ToNode.Run { session: S, turn: T, prompt: "p", repo: "/r", thread: "", inc: 1, ask: 1, agent: "codex", approvals: false, workspace: "../bad" }.problem() == .Some("workspace")
+    let rdy = ToServer.StandbyReady { name: sb.clone(), image: "mend-base:test", image_id: "sha256:abc" }
+    assert rdy.problem() is .None && decode_to_server(encode_to_server(rdy.clone()).view_of())? == rdy
+    assert ToServer.StandbyReady { name: sb.clone(), image: "mend-base:test", image_id: "" }.problem() == .Some("standby")
+    let lost = ToServer.StandbyLost { name: sb.clone(), why: "exited" }
+    assert lost.problem() is .None && decode_to_server(encode_to_server(lost.clone()).view_of())? == lost
+    for o in ["removed", "gone", "bound"] {
+        let m = ToServer.StandbyRetired { name: sb.clone(), token: 2, outcome: o.clone() }
+        assert m.problem() is .None && decode_to_server(encode_to_server(m.clone()).view_of())? == m
+    }
+    assert ToServer.StandbyRetired { name: sb.clone(), token: 2, outcome: "other" }.problem() == .Some("standby")
+    assert ToServer.StandbyRetired { name: sb.clone(), token: 0, outcome: "removed" }.problem() == .Some("standby")
+    let h = ToServer.Hello { version: VERSION, node: "n1", sessions: [], program: "0.1", platform: "linux/x86_64", slots: 4, standbys: [StandbyMark { name: sb.clone(), image: "mend-base:test", image_id: "sha256:abc", ready: true }] }
+    assert h.problem() is .None && decode_to_server(encode_to_server(h.clone()).view_of())? == h
+}

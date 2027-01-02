@@ -31,6 +31,9 @@ pub struct Seen {
     /// Whether it may run the session at all (`fit`). Only a machine that fits takes a session
     /// anew; one the session is on keeps it while what stops it is only room.
     pub fit: Fit = .Fits
+    /// Whether this node holds a ready hot standby on its current image: preferred among fitting
+    /// nodes before load, without overriding any `fit` rule.
+    pub standby: bool = false
 }
 
 /// Where the session goes.
@@ -53,14 +56,19 @@ pub enum Place {
 /// No node yet.
 pub const NO_NODE: u64 = std.u64.MAX
 
-/// The connected node that fits with the fewest sessions, `skip` aside, the lowest index on a tie.
+/// The connected node that fits, preferring one with a ready standby, then fewest sessions,
+/// `skip` aside, lowest index on a tie.
 priv fn least(nodes: [Seen], skip: u64) -> Option<u64> {
     let best: Option<u64> = .None
     for i in 0..nodes.len() {
         if i == skip || !nodes[i].connected || nodes[i].fit != Fit.Fits { continue }
         best = match best {
             .None => .Some(i),
-            .Some(b) => if nodes[i].load < nodes[b].load { .Some(i) } else { .Some(b) },
+            .Some(b) => {
+                let better = (nodes[i].standby && !nodes[b].standby)
+                    || (nodes[i].standby == nodes[b].standby && nodes[i].load < nodes[b].load)
+                if better { .Some(i) } else { .Some(b) }
+            },
         }
     }
     best

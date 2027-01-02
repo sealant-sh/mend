@@ -624,6 +624,7 @@ pub fn forgets_of(node: str) -> Vec<Forgets> needs { sql.Db } fails { sql.Error 
 /// A node that comes back is refused, and removes nothing by itself. Returns how many workspaces.
 pub fn forget_node(node: str) -> u64 needs { sql.Db } fails { sql.Error } {
     let .Some(_) = sql"UPDATE nodes SET revoked_at = coalesce(revoked_at, now()), forgotten_at = coalesce(forgotten_at, now()) WHERE id::text = $node RETURNING id::text".scalar_opt<str>()? else { return 0 }
+    let _ = standby_forget_node(node)?
     let n: u64 = 0
     for f in move forgets_of(node)? {
         let sid = f.session_id.clone()

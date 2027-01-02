@@ -1,0 +1,56 @@
+namespace node
+
+// Unit tests for node-side standby scanning and on-disk bind fencing.
+
+test "scan_standbys finds ready, dead, half-booted, and orphan b-* dirs while excluding bound workspaces" {
+    provide { std.sys.Host } {
+        let root = "/tmp/mend-standby-scan-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(root)?
+        let done: Result<(), Broke> = try {
+            // 1. Ready standby whose container is running -> ready: true
+            let sb_ready = "b-11111111111111111111111111111111"
+            save_standby(root, StandbyRecord { name: sb_ready.clone(), image: "mend-base:v1", image_id: "sha256:aaa", ready: true })?
+            // 2. Ready standby whose container died -> ready: false
+            let sb_dead = "b-22222222222222222222222222222222"
+            save_standby(root, StandbyRecord { name: sb_dead.clone(), image: "mend-base:v1", image_id: "sha256:aaa", ready: true })?
+            // 3. Half-booted standby after crash mid-StandbyWarm -> ready: false
+            let sb_half = "b-33333333333333333333333333333333"
+            save_standby(root, StandbyRecord { name: sb_half.clone(), image: "mend-base:v1", image_id: "", ready: false })?
+            // 4. Orphan workspaces/b-* directory with no standby json and no workspace.json -> ready: false
+            let sb_orphan = "b-44444444444444444444444444444444"
+            std.sys.Fs.make_dir_all(workspace_dir(root, sb_orphan)) catch { e => fail io("make", e) }
+            // 5. Bound workspace with workspace.json -> excluded
+            let sb_bound_ws = "b-55555555555555555555555555555555"
+            save_standby(root, StandbyRecord { name: sb_bound_ws.clone(), image: "mend-base:v1", image_id: "sha256:aaa", ready: true })?
+            save_workspace(workspace_dir(root, sb_bound_ws), WorkspaceRecord { id: sb_bound_ws.clone(), image: "mend-base:v1", repo: "r", user: "u", base: "abc", runtime: "docker" })?
+            // 6. Bound workspace whose workspace.json is gone but ledger recorded inc > 0 -> excluded
+            let sb_bound_ledger = "b-66666666666666666666666666666666"
+            save_standby(root, StandbyRecord { name: sb_bound_ledger.clone(), image: "mend-base:v1", image_id: "sha256:aaa", ready: true })?
+            let _ = ledger_apply(root, sb_bound_ledger, .Adopt { inc: 1 })?
+
+            let running: Map<str, bool> = Map.new()
+            running.insert(sb_ready.clone(), true)
+            running.insert(sb_half.clone(), true)
+            running.insert(sb_bound_ws.clone(), true)
+
+            assert !is_bound_on_disk(root, sb_ready)
+            assert !is_bound_on_disk(root, sb_orphan)
+            assert is_bound_on_disk(root, sb_bound_ws)
+            assert is_bound_on_disk(root, sb_bound_ledger)
+
+            let marks = scan_standbys(root, running)
+            let by_name: Map<str, nodeproto.StandbyMark> = Map.new()
+            for m in marks { by_name.insert(m.name.clone(), m.clone()) }
+
+            assert by_name.len() == 4
+            assert by_name.lookup(sb_ready) == .Some(nodeproto.StandbyMark { name: sb_ready, image: "mend-base:v1", image_id: "sha256:aaa", ready: true })
+            assert by_name.lookup(sb_dead) == .Some(nodeproto.StandbyMark { name: sb_dead, image: "mend-base:v1", image_id: "sha256:aaa", ready: false })
+            assert by_name.lookup(sb_half) == .Some(nodeproto.StandbyMark { name: sb_half, image: "mend-base:v1", image_id: "", ready: false })
+            assert by_name.lookup(sb_orphan) == .Some(nodeproto.StandbyMark { name: sb_orphan, image: "", image_id: "", ready: false })
+            assert by_name.lookup(sb_bound_ws).is_none()
+            assert by_name.lookup(sb_bound_ledger).is_none()
+        }
+        let _ = try std.sys.Fs.remove_tree(root)
+        assert done.is_ok()
+    }
+}

@@ -166,6 +166,11 @@ pub struct Tallies {
     pub refreshes: Vec<(str, u64)> = []
     /// Turns a machine settled, by outcome (`completed`, `failed`, `interrupted`).
     pub turns: Vec<(str, u64)> = []
+    /// Hot standby claim attempts for new workspaces, by outcome (`hit`, `miss`).
+    pub standby_claims: Vec<(str, u64)> = []
+    /// Hot standby retirements initiated, by reason (`target_lowered`, `image_changed`, `drained`,
+    /// `lost`, `timeout`, `orphan`).
+    pub standby_retires: Vec<(str, u64)> = []
     /// API requests answered, by route code, as a sum of seconds and a count each, and in the
     /// fixed buckets of `duration_bounds()` (cumulative counts), for `/metrics`'s histogram.
     pub durations: Vec<(str, Vec<u64>, u64, u64)> = []
@@ -267,6 +272,10 @@ pub shareable service Hub {
     fn note_refresh(outcome: str)
     /// A machine settled a turn as `outcome`.
     fn note_turn(outcome: str)
+    /// A new workspace tried to claim a hot standby (`hit` or `miss`).
+    fn note_standby_claim(outcome: str)
+    /// A hot standby retirement was initiated for `reason`.
+    fn note_standby_retire(reason: str)
     /// A request of route `route` took `micros` to answer.
     fn note_duration(route: str, micros: u64)
     /// Retention looked at `now_ms`, and dropped `dropped` captures.
@@ -668,6 +677,14 @@ pub layer mend.server.Hub.Memory: Hub {
 
     fn note_turn(outcome: str) {
         std.sync.Shared.with_mutex(st, { mut s => s.tallies.turns = counted(s.tallies.turns, outcome) })
+    }
+
+    fn note_standby_claim(outcome: str) {
+        std.sync.Shared.with_mutex(st, { mut s => s.tallies.standby_claims = counted(s.tallies.standby_claims, outcome) })
+    }
+
+    fn note_standby_retire(reason: str) {
+        std.sync.Shared.with_mutex(st, { mut s => s.tallies.standby_retires = counted(s.tallies.standby_retires, reason) })
     }
 
     fn note_duration(route: str, micros: u64) {

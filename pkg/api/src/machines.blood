@@ -56,6 +56,10 @@ pub struct Machine {
     pub max_sessions: i64 = 0
     pub min_memory_mib: i64 = 0
     pub min_disk_mib: i64 = 0
+    /// Hot standby workspaces configured, ready, and warming on this machine.
+    pub standby_target: i64 = 0
+    pub standbys_ready: i64 = 0
+    pub standbys_warming: i64 = 0
     /// Free memory and disk it last said it has, and how many seconds ago; -1 for never.
     pub free_memory_mib: i64 = -1
     pub free_disk_mib: i64 = -1
@@ -83,8 +87,8 @@ pub struct MachineList {
 }
 
 /// `POST /machines/{id}`: `rename` (with `name`), `drain`, `undrain`, `limit` (with any of
-/// `sessions`, `memory_mib`, `disk_mib`; -1 keeps one), or `forget` (with the `confirm` code its
-/// preview gave). Removing is `POST /machines/{id}/remove`.
+/// `sessions`, `memory_mib`, `disk_mib`, `standbys`; -1 keeps one), or `forget` (with the `confirm`
+/// code its preview gave). Removing is `POST /machines/{id}/remove`.
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct MachineChange {
     pub action: str
@@ -92,6 +96,7 @@ pub struct MachineChange {
     pub sessions: i64 = -1
     pub memory_mib: i64 = -1
     pub disk_mib: i64 = -1
+    pub standbys: i64 = -1
     @std.Json(omit_empty) pub confirm: str = ""
 }
 

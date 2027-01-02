@@ -25,8 +25,16 @@ namespace nodeproto
 /// it ran on (`Body.Ran`): a node before it would run every turn on the agent's default. 32: an
 /// agent's own list of models (`ToServer.Models`), which a server before it could not read. 33:
 /// the commit each repository of a session of several started from (`Body.Base.repository`),
-/// which a node before it would say only of the first.
-pub const VERSION: u8 = 33
+/// which a node before it would say only of the first. 34: hot standbys (`StandbyWarm`,
+/// `StandbyRetire`, `StandbyReady`, `StandbyLost`, `StandbyRetired`, `Hello.standbys`,
+/// `Image.image_id`, `Run.workspace`), which a node before it would neither warm nor bind by
+/// explicit workspace name.
+pub const VERSION: u8 = 34
+
+/// The most unbound standbys a node reports in `Hello.standbys`.
+pub const MAX_STANDBYS_REPORTED: u64 = 64
+/// The longest image id digest a node reports.
+pub const MAX_IMAGE_ID: u64 = 256
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -192,6 +200,16 @@ pub struct Mark {
     pub running: bool = false
 }
 
+/// One unbound standby workspace (`b-...`) on disk reported by a node in `Hello.standbys`.
+/// `ready` is false for a half-booted or dead remnant on disk so the server retires it cleanly.
+@derive(bind.Pack, Eq, Show)
+pub struct StandbyMark {
+    pub name: str
+    pub image: str = ""
+    pub image_id: str = ""
+    pub ready: bool = false
+}
+
 /// From a node to the server.
 @derive(bind.Pack, Eq, Show)
 pub enum ToServer {
@@ -200,13 +218,14 @@ pub enum ToServer {
     /// `sentry`: where it can send error reports, `own` (a Sentry its operator named), `makers`
     /// (its program's built-in one only) or `off` (neither): what the operator's page lists of
     /// the nodes that would send nothing.
-    Hello { version: u8, node: str, sessions: Vec<Mark>, program: str, platform: str, slots: u64, sentry: str = "off", terminals: Vec<TermMark> = [] }
+    Hello { version: u8, node: str, sessions: Vec<Mark>, program: str, platform: str, slots: u64, sentry: str = "off", terminals: Vec<TermMark> = [], standbys: Vec<StandbyMark> = [] }
     /// What the machine has free for new sessions, in MiB: its memory available, and its disk
     /// where workspaces are kept. Its own word, sent every `ROOM_MS`.
     Room { memory_mib: u64, disk_mib: u64 }
     /// How the machine's workspace image stands (`node.image`): `image`, and `state` `ready`,
-    /// `preparing` or `failed`, with `why` in a person's words. Sent on each change, and with `Room`.
-    Image { image: str, state: str, why: str }
+    /// `preparing` or `failed`, with `why` in a person's words, and `image_id` (digest/root-disk
+    /// key when `ready`). Sent on each change, and with `Room`.
+    Image { image: str, state: str, why: str, image_id: str = "" }
     /// Entries of a session's log, in order, from just after what the server acknowledged.
     Entries { session: str, entries: Vec<Entry> }
     /// The answer to `Ask`.
@@ -235,6 +254,15 @@ pub enum ToServer {
     /// each entry already held to `model_option_ok`, at most `MAX_MODEL_OPTIONS`. The server keeps
     /// it for the session's owner, never for anyone else.
     Models { session: str, agent: str, version: str = "", models: Vec<ModelOption> = [] }
+    /// Standby `name` booted on `image` (`image_id`), guest answered probe, and egress proxy is
+    /// loaded in closed mode.
+    StandbyReady { name: str, image: str, image_id: str }
+    /// Standby `name` failed to warm or died / failed its health probe while unbound (`why` in
+    /// bounded words).
+    StandbyLost { name: str, why: str }
+    /// The node's answer to `StandbyRetire`: `outcome` is `removed`, `gone`, or `bound` (refused
+    /// because the workspace is already bound to a session on disk).
+    StandbyRetired { name: str, token: u64, outcome: str }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
@@ -259,7 +287,9 @@ pub enum ToNode {
     /// agent's default, as its prompt chose them; never on a command line. `named`: it, or a turn
     /// of the session before it, chose one: an agent resumed for it may still run on that, so its
     /// default is named.
-    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<RunRepo> = [], model: str = "", effort: str = "", named: bool = false }
+    /// `workspace`: the authoritative workspace name (`s-...` cold or `b-...` claimed standby),
+    /// empty for the default `s-<session_hex>`.
+    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<RunRepo> = [], model: str = "", effort: str = "", named: bool = false, workspace: str = "" }
     /// Stop this turn. A node that never had it records it as stopped, so it never runs it.
     Interrupt { session: str, turn: str }
     /// The server has every entry of the session's log up to `upto`.
@@ -335,6 +365,11 @@ pub enum ToNode {
     /// (`stopped`, `moved`, `access`) or `closed`, its owner's own. The way every shell is stopped
     /// but by its node's sweep and its own exit.
     TerminalStop { session: str, id: str, why: str }
+    /// Warm an empty, locked-down standby workspace `name` (`b-...`) on `image`.
+    StandbyWarm { name: str, image: str }
+    /// Retire unbound standby `name` (`b-...`) under `token`. The node must refuse (`bound`) if it
+    /// has already bound `name` to a session on disk.
+    StandbyRetire { name: str, token: u64 }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }

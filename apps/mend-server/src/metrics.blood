@@ -104,6 +104,32 @@ pub fn metrics_page(s: Scrape) -> str fails { metrics.Error } {
         let dropped = r.counter("retention_dropped_total", "Captures retention dropped since the server started.")?
         dropped.add(s.tallies.retention_dropped)
         dropped.close()
+        let sb_g = r.gauge_vec("standbys", "Hot standby workspaces on non-revoked machines, by state.", ["state"])?
+        let sb_set = try {
+            sb_g.set(["warming"], s.facts.standbys_warming)?
+            sb_g.set(["ready"], s.facts.standbys_ready)?
+            sb_g.set(["retiring"], s.facts.standbys_retiring)?
+        }
+        sb_g.close()
+        sb_set?
+        let sb_claims = r.counter_vec("standby_claims_total", "Hot standby claim attempts for new workspaces, by outcome.", ["outcome"])?
+        for (k, n) in s.tallies.standby_claims {
+            let added = try sb_claims.add([k.clone()], n)
+            if added is .Err(e) {
+                sb_claims.close()
+                fail e
+            }
+        }
+        sb_claims.close()
+        let sb_retires = r.counter_vec("standby_retires_total", "Hot standby retirements initiated, by reason.", ["reason"])?
+        for (k, n) in s.tallies.standby_retires {
+            let added = try sb_retires.add([k.clone()], n)
+            if added is .Err(e) {
+                sb_retires.close()
+                fail e
+            }
+        }
+        sb_retires.close()
     }
     let page = r.export_prometheus()
     r.close()

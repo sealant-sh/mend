@@ -112,6 +112,9 @@ pub struct MachineRow {
     pub max_sessions: i64
     pub min_memory_mib: i64
     pub min_disk_mib: i64
+    pub standby_target: i64 = 0
+    pub standbys_ready: i64 = 0
+    pub standbys_warming: i64 = 0
     pub platform: str
     pub version: str
     pub slots: i64
@@ -136,7 +139,7 @@ pub struct MachineRow {
 }
 
 priv fn machine_select() -> str {
-    "SELECT n.id::text AS id, n.name, coalesce(n.organization_id::text, '') AS organization_id, coalesce(n.owner_id::text, '') AS owner_id, coalesce(p.name, '') AS owner_name, n.drained_at IS NOT NULL AS drained, n.removing_at IS NOT NULL AS removing, n.max_sessions::bigint AS max_sessions, n.min_memory_mib, n.min_disk_mib, n.platform, n.version, n.slots::bigint AS slots, n.free_memory_mib, n.free_disk_mib, n.image, n.image_state, n.image_why, coalesce(extract(epoch FROM now() - n.reported_at)::bigint, -1) AS reported_secs, coalesce(extract(epoch FROM now() - n.last_seen_at)::bigint, -1) AS seen_secs, n.last_addr, (SELECT count(*) FROM sessions s WHERE s.node_id = n.id::text)::bigint AS sessions, (SELECT count(DISTINCT s.id) FROM sessions s JOIN turns t ON t.session_id = s.id WHERE s.node_id = n.id::text AND t.phase <> 'settled')::bigint AS running, extract(epoch FROM now() - n.created_at)::bigint AS created_secs, false AS limited FROM nodes n LEFT JOIN people p ON p.id = n.owner_id"
+    "SELECT n.id::text AS id, n.name, coalesce(n.organization_id::text, '') AS organization_id, coalesce(n.owner_id::text, '') AS owner_id, coalesce(p.name, '') AS owner_name, n.drained_at IS NOT NULL AS drained, n.removing_at IS NOT NULL AS removing, n.max_sessions::bigint AS max_sessions, n.min_memory_mib, n.min_disk_mib, n.standby_target::bigint AS standby_target, (SELECT count(*) FROM standbys sb WHERE sb.node_id = n.id::text AND sb.state = 'ready')::bigint AS standbys_ready, (SELECT count(*) FROM standbys sb WHERE sb.node_id = n.id::text AND sb.state = 'warming')::bigint AS standbys_warming, n.platform, n.version, n.slots::bigint AS slots, n.free_memory_mib, n.free_disk_mib, n.image, n.image_state, n.image_why, coalesce(extract(epoch FROM now() - n.reported_at)::bigint, -1) AS reported_secs, coalesce(extract(epoch FROM now() - n.last_seen_at)::bigint, -1) AS seen_secs, n.last_addr, (SELECT count(*) FROM sessions s WHERE s.node_id = n.id::text)::bigint AS sessions, (SELECT count(DISTINCT s.id) FROM sessions s JOIN turns t ON t.session_id = s.id WHERE s.node_id = n.id::text AND t.phase <> 'settled')::bigint AS running, extract(epoch FROM now() - n.created_at)::bigint AS created_secs, false AS limited FROM nodes n LEFT JOIN people p ON p.id = n.owner_id"
 }
 
 /// The machines `g` (`ListMachines`) shows: the organization's and the person's own, and, to an
@@ -200,15 +203,16 @@ pub fn drain_machine(g: access.Grant, on: bool) -> bool needs { sql.Db } fails {
 }
 
 /// The person's limits for machine `g` names; each `None` keeps what it was.
-pub fn limit_machine(g: access.Grant, sessions: Option<i64>, memory_mib: Option<i64>, disk_mib: Option<i64>) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn limit_machine(g: access.Grant, sessions: Option<i64>, memory_mib: Option<i64>, disk_mib: Option<i64>, standbys: Option<i64> = .None) -> bool needs { sql.Db } fails { sql.Error } {
     let id = g.subject()
     sql.tx({ mut tx =>
         if g.action() != access.Action.ManageMachine || !hold_machine(tx, g)? { return false }
         let s: i64 = sessions ?? -1
         let mem: i64 = memory_mib ?? -1
         let disk: i64 = disk_mib ?? -1
-        if tx.exec(sql"UPDATE nodes SET max_sessions = CASE WHEN $s < 0 THEN max_sessions ELSE $s::integer END, min_memory_mib = CASE WHEN $mem < 0 THEN min_memory_mib ELSE $mem END, min_disk_mib = CASE WHEN $disk < 0 THEN min_disk_mib ELSE $disk END WHERE id = $id::uuid")? != 1 { return false }
-        audit(tx, g.org(), g.person(), api.AuditAction.MachineLimited, id, sql"jsonb_build_object('sessions', $s::bigint, 'memory_mib', $mem::bigint, 'disk_mib', $disk::bigint)")?
+        let sb: i64 = standbys ?? -1
+        if tx.exec(sql"UPDATE nodes SET max_sessions = CASE WHEN $s < 0 THEN max_sessions ELSE $s::integer END, min_memory_mib = CASE WHEN $mem < 0 THEN min_memory_mib ELSE $mem END, min_disk_mib = CASE WHEN $disk < 0 THEN min_disk_mib ELSE $disk END, standby_target = CASE WHEN $sb < 0 THEN standby_target ELSE $sb::integer END WHERE id = $id::uuid")? != 1 { return false }
+        audit(tx, g.org(), g.person(), api.AuditAction.MachineLimited, id, sql"jsonb_build_object('sessions', $s::bigint, 'memory_mib', $mem::bigint, 'disk_mib', $disk::bigint, 'standbys', $sb::bigint)")?
         true
     })?
 }
@@ -255,7 +259,7 @@ pub fn note_owners_left() -> Vec<str> needs { sql.Db } fails { sql.Error } {
 /// Machines whose owner left their organization `leave_secs` ago or more, and did not come back:
 /// their tokens are revoked now, whatever they did not save left on them. Audited. Returns their ids.
 pub fn cut_off_left(leave_secs: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
-    sql.tx({ mut tx =>
+    let cut = sql.tx({ mut tx =>
         let out: Vec<str> = []
         for r in move tx.query_as<LeftRow>(sql"UPDATE nodes n SET revoked_at = now() WHERE n.owner_left_at IS NOT NULL AND n.owner_left_at <= now() - make_interval(secs => $leave_secs) AND n.revoked_at IS NULL RETURNING n.id::text AS node_id, coalesce(n.organization_id::text, '') AS org, coalesce(n.owner_id::text, '') AS owner")? {
             audit(tx, r.org, "", api.AuditAction.MachineCutOff, r.node_id, sql"jsonb_build_object('owner', ${r.owner}::text, 'why', 'its owner left the organization')")?
@@ -263,6 +267,8 @@ pub fn cut_off_left(leave_secs: i64) -> Vec<str> needs { sql.Db } fails { sql.Er
         }
         out
     })?
+    for node in cut { let _ = standby_forget_node(node)? }
+    cut
 }
 
 @derive(sql.Row, Eq, Show)
@@ -274,7 +280,9 @@ priv struct LeftRow { node_id: str, org: str, owner: str }
 /// stays on it, as on a stale writer.
 /// Returns each with why: "nothing of it is left", or "its leave time is up" with what was left.
 pub fn finish_removals(leave_secs: i64) -> Vec<Finished> needs { sql.Db } fails { sql.Error } {
-    sql"WITH due AS (SELECT n.id, n.removing_at <= now() - make_interval(secs => $leave_secs) AS late, (SELECT count(*) FROM sessions s JOIN turns t ON t.session_id = s.id WHERE s.node_id = n.id::text AND t.phase <> 'settled')::bigint AS turns, (SELECT count(*) FROM workspaces x WHERE x.node_id = n.id::text AND x.removal <> 'removed' AND NOT x.forgotten)::bigint AS workspaces FROM nodes n WHERE n.removing_at IS NOT NULL AND n.revoked_at IS NULL FOR UPDATE OF n) UPDATE nodes n SET revoked_at = now() FROM due WHERE n.id = due.id AND (due.late OR (due.turns = 0 AND due.workspaces = 0)) RETURNING n.id::text AS node_id, (due.turns = 0 AND due.workspaces = 0) AS empty, due.turns, due.workspaces".query_as<Finished>()?
+    let done = sql"WITH due AS (SELECT n.id, n.removing_at <= now() - make_interval(secs => $leave_secs) AS late, (SELECT count(*) FROM sessions s JOIN turns t ON t.session_id = s.id WHERE s.node_id = n.id::text AND t.phase <> 'settled')::bigint AS turns, (SELECT count(*) FROM workspaces x WHERE x.node_id = n.id::text AND x.removal <> 'removed' AND NOT x.forgotten)::bigint AS workspaces, (SELECT count(*) FROM standbys sb WHERE sb.node_id = n.id::text AND sb.state IN ('warming', 'ready', 'retiring'))::bigint AS standbys FROM nodes n WHERE n.removing_at IS NOT NULL AND n.revoked_at IS NULL FOR UPDATE OF n) UPDATE nodes n SET revoked_at = now() FROM due WHERE n.id = due.id AND (due.late OR (due.turns = 0 AND due.workspaces = 0 AND due.standbys = 0)) RETURNING n.id::text AS node_id, (due.turns = 0 AND due.workspaces = 0 AND due.standbys = 0) AS empty, due.turns, due.workspaces".query_as<Finished>()?
+    for f in done { if !f.empty { let _ = standby_forget_node(f.node_id)? } }
+    done
 }
 
 /// A machine whose removal finished: emptied, or cut off at its leave time with what was left.
@@ -318,6 +326,7 @@ pub struct EngineMachine {
     pub max_sessions: i64
     pub min_memory_mib: i64
     pub min_disk_mib: i64
+    pub standby_target: i64 = 0
     pub platform: str
     pub slots: i64
     pub free_memory_mib: Option<i64>
@@ -328,7 +337,7 @@ pub struct EngineMachine {
 
 /// Every machine whose token is live.
 pub fn engine_machines() -> Vec<EngineMachine> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id::text AS id, name, coalesce(organization_id::text, '') AS organization_id, coalesce(owner_id::text, '') AS owner_id, (drained_at IS NOT NULL OR owner_left_at IS NOT NULL) AS drained, max_sessions::bigint AS max_sessions, min_memory_mib, min_disk_mib, platform, slots::bigint AS slots, free_memory_mib, free_disk_mib, image_state, image_why FROM nodes WHERE revoked_at IS NULL".query_as<EngineMachine>()?
+    sql"SELECT id::text AS id, name, coalesce(organization_id::text, '') AS organization_id, coalesce(owner_id::text, '') AS owner_id, (drained_at IS NOT NULL OR owner_left_at IS NOT NULL) AS drained, max_sessions::bigint AS max_sessions, min_memory_mib, min_disk_mib, standby_target::bigint AS standby_target, platform, slots::bigint AS slots, free_memory_mib, free_disk_mib, image_state, image_why FROM nodes WHERE revoked_at IS NULL".query_as<EngineMachine>()?
 }
 
 /// The machine as `session.fit` weighs it, running `load` sessions.

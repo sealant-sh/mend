@@ -23,6 +23,7 @@ Package {
         Dep { name: "stdwrite", caps: [.Stdio], allow_ffi: true }
         Dep { name: "egress.node", caps: [.Fs, .Process, .Clock], allow_ffi: true }
         Dep { name: "session", caps: [] }
+        Dep { name: "standby", caps: [] }
         Dep { name: "egress", caps: [] }
         Dep { name: "wire", caps: [] }
         Dep { name: "agent", caps: [] }

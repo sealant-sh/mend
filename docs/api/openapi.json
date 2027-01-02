@@ -16491,6 +16491,19 @@
                   "type": "integer",
                   "default": 0
                 },
+                "standby_target": {
+                  "type": "integer",
+                  "default": 0,
+                  "description": "Hot standby workspaces configured, ready, and warming on this machine."
+                },
+                "standbys_ready": {
+                  "type": "integer",
+                  "default": 0
+                },
+                "standbys_warming": {
+                  "type": "integer",
+                  "default": 0
+                },
                 "free_memory_mib": {
                   "type": "integer",
                   "default": -1,
@@ -16578,6 +16591,10 @@
             "type": "integer",
             "default": -1
           },
+          "standbys": {
+            "type": "integer",
+            "default": -1
+          },
           "confirm": {
             "type": "string",
             "default": ""
@@ -16586,7 +16603,7 @@
         "required": [
           "action"
         ],
-        "description": "`POST /machines/{id}`: `rename` (with `name`), `drain`, `undrain`, `limit` (with any of\n`sessions`, `memory_mib`, `disk_mib`; -1 keeps one), or `forget` (with the `confirm` code its\npreview gave). Removing is `POST /machines/{id}/remove`."
+        "description": "`POST /machines/{id}`: `rename` (with `name`), `drain`, `undrain`, `limit` (with any of\n`sessions`, `memory_mib`, `disk_mib`, `standbys`; -1 keeps one), or `forget` (with the `confirm`\ncode its preview gave). Removing is `POST /machines/{id}/remove`."
       },
       "MachineChanged": {
         "type": "object",
@@ -16644,6 +16661,19 @@
                 "default": 0
               },
               "min_disk_mib": {
+                "type": "integer",
+                "default": 0
+              },
+              "standby_target": {
+                "type": "integer",
+                "default": 0,
+                "description": "Hot standby workspaces configured, ready, and warming on this machine."
+              },
+              "standbys_ready": {
+                "type": "integer",
+                "default": 0
+              },
+              "standbys_warming": {
                 "type": "integer",
                 "default": 0
               },

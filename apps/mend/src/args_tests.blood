@@ -201,3 +201,17 @@ test "project share, take-over and network reach the access commands, before pro
     // project's own are as they were.
     assert parsed(["project", "git", "allow", "web"])? is .ProjectGit { .. }
 }
+
+test "nodes limit takes --standbys and machine_lines prints standby counts" {
+    assert parsed(["nodes", "limit", "box", "--standbys", "2"])? == Cmd.NodesChange {
+        machine: "box",
+        change: api.MachineChange { action: "limit", standbys: 2 },
+        json: false,
+    }
+    assert refused(["nodes", "limit", "box", "--standbys", "nope"]).contains("--standbys takes a number")
+    let line = machine_lines([api.Machine {
+        id: "12345678-0000-0000-0000-000000000000", name: "box", whose: "organization", state: "connected",
+        standby_target: 2, standbys_ready: 1, standbys_warming: 1,
+    }], "0.1.0")
+    assert line.contains("standbys 1/2 ready, 1 warming")
+}

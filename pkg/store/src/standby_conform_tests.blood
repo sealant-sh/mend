@@ -235,6 +235,15 @@ test "a claimed standby feeds straight into open_ask, record_status, and report_
             // `record_status` matches the `b-...` workspace name and rejects a mismatched name.
             assert record_status(StatusIn { session: sid.clone(), node: "n1", workspace: "s-wrong", inc: 1, saved: false, taken: 1, seq: 1 })? is .None
             assert record_status(StatusIn { session: sid.clone(), node: "n1", workspace: name.clone(), inc: 1, saved: false, taken: 1, seq: 1 })? == .Some(removal.Label.Kept)
+            // A deleted session gets NoSession and never claims a ready standby.
+            let (_, sid_del, _) = (
+                "",
+                (p_create_session((sql"SELECT owner_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?), (sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?), "")? ?? fail sql.Error.NotFound).id,
+                "",
+            )
+            let _ = sql"UPDATE sessions SET deleted_at = now() WHERE id = $sid_del::uuid".exec()?
+            assert claim_standby(sid_del, "n1", "sha256:img-1")? == ClaimResult.NoSession
+            assert (standby_row(sb2.id)? ?? fail sql.Error.NotFound).state == "ready"
             // `standby_retire` and `standby_forget_node` never touch the claimed standby.
             assert standby_retire(sb.id, .Lost)? is .None
             assert standby_forget_node("n1")? == 1 // only sb2 (ready) was forgotten

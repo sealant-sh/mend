@@ -29,8 +29,10 @@ priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to the 
 @derive(Eq, Show)
 pub enum SlotMsg {
     /// Serve `session`. `gen` numbers the assignment, and the slot names it in what it says.
-    Assign { session: str, gen: u64 }
-    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<nodeproto.RunRepo> = [], model: str = "", effort: str = "", named: bool = false }
+    /// `workspace`: explicit workspace name (`b-...` claimed standby or `s-...` cold), empty for
+    /// `session_workspace(root, session)`.
+    Assign { session: str, gen: u64, workspace: str = "" }
+    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<nodeproto.RunRepo> = [], model: str = "", effort: str = "", named: bool = false, workspace: str = "" }
     /// The person's answer to request `request`.
     Answer { request: str, decision: str, keys: Vec<str>, values: Vec<str> }
     /// The session owner's login for its agent, newest first.
@@ -103,6 +105,12 @@ pub enum Up {
     /// The list of models the session's agent gave as it opened (`ToServer.Models`), each entry
     /// already held to `nodeproto.model_option_ok`.
     Models { session: str, agent: str, version: str, models: Vec<nodeproto.ModelOption> }
+    /// From the standby worker: standby `name` is ready on `image` (`image_id`).
+    StandbyReady { name: str, image: str, image_id: str }
+    /// From the standby worker: standby `name` failed to warm or failed its health probe.
+    StandbyLost { name: str, why: str }
+    /// From the standby worker: answer to `StandbyRetire` (`removed`, `gone`, or `bound`).
+    StandbyRetired { name: str, token: u64, outcome: str }
 }
 
 /// What every slot is told.
@@ -417,13 +425,20 @@ priv fn settle_uncertain(mut s: Slot, up: std.sync.Channel<Up>) needs { std.sys.
 /// Loads the session's record and log, and makes them agree: the log is what the server is told,
 /// so a turn it shows ended is ended, and a turn the record has and the log does not gets its
 /// entries now.
-priv fn open_slot(cfg: Serve, session: str, up: std.sync.Channel<Up>) -> Slot needs { std.sys.Fs } fails { Broke } {
+priv fn open_slot(cfg: Serve, session: str, ws: str, up: std.sync.Channel<Up>) -> Slot needs { std.sys.Fs } fails { Broke } {
     let dir = session_dir(cfg.ctx.root, session)
     std.sys.Fs.make_dir_all(std.path.join(dir, "prompts")) catch { e => fail io("make", e) }
     let st = load_state(dir)? ?? SessionState {
-        session: session.clone(), workspace: workspace_of(session), repo: "", thread: "", run: "", run_no: 0,
+        session: session.clone(), workspace: ws.clone(), repo: "", thread: "", run: "", run_no: 0,
         started: false, opened_with: "", writes: 0, writing: false, inputs: [], doomed: false, turns: [], login_hash: "",
         thread_told: "", moved: false, paused: "",
+    }
+    if !ws.is_empty() && st.workspace != ws {
+        let old_exists = std.sys.Fs.exists(std.path.join(workspace_dir(cfg.ctx.root, st.workspace), "workspace.json")) ?? true
+        if !old_exists {
+            st.workspace = ws.clone()
+            st.inc = 0
+        }
     }
     let (log, entries) = SessionLog.open(std.path.join(dir, "log"), session) catch { e => fail io("read the session log", e) }
     let s = Slot { cfg: cfg.clone(), dir, st, log, seen: 0, left: false, gen: 0 }
@@ -1074,15 +1089,16 @@ pub fn run_slot(cfg: Serve, slot: u64, inbox: std.sync.Channel<SlotMsg>, up: std
             return
         }
         // Messages for a session that failed here wait at the link again.
-        let .Assign { session, gen } = m else { continue }
+        let .Assign { session, gen, workspace } = m else { continue }
         let seen: u64 = 0
-        let dir = workspace_dir(cfg.ctx.root, session_workspace(cfg.ctx.root, session))
+        let ws = if !workspace.is_empty() && runtime.valid_id(workspace) { workspace } else { session_workspace(cfg.ctx.root, session) }
+        let dir = workspace_dir(cfg.ctx.root, ws)
         let locked = try lock_waiting(dir)
         let outcome: Result<bool, Broke> = match move locked {
             .Err(b) => .Err(b),
             .Ok(lock) => {
                 let served = try {
-                    let s = open_slot(cfg, session, up)?
+                    let s = open_slot(cfg, session, ws, up)?
                     s.gen = gen
                     let r = try serve_session(mut s, slot, inbox, up)
                     seen = s.seen

@@ -24,10 +24,11 @@ pub struct StandbyRow {
     pub next_token: i64
     pub session_id: str
     pub workspace_id: str
+    pub age_secs: i64 = 0
 }
 
 priv fn standby_select() -> str {
-    "SELECT id::text AS id, node_id, name, image, image_id, state, retire_token, retire_reason, next_token, coalesce(session_id::text, '') AS session_id, coalesce(workspace_id::text, '') AS workspace_id FROM standbys"
+    "SELECT id::text AS id, node_id, name, image, image_id, state, retire_token, retire_reason, next_token, coalesce(session_id::text, '') AS session_id, coalesce(workspace_id::text, '') AS workspace_id, greatest(extract(epoch FROM now() - created_at)::bigint, 0) AS age_secs FROM standbys"
 }
 
 /// Converts a SQL row to `standby.Row`, mapping its `image_id` string to `img_tag` (0 when empty).
@@ -82,6 +83,27 @@ pub fn standby_by_name(node: str, name: str) -> Option<StandbyRow> needs { sql.D
 pub fn live_standbys(node: str) -> Vec<StandbyRow> needs { sql.Db } fails { sql.Error } {
     let select = standby_select()
     sql"${sql.frag(select)} WHERE node_id = $node AND state IN ('warming', 'ready', 'retiring') ORDER BY created_at ASC, id ASC".query_as<StandbyRow>()?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ReadyStandbyNode {
+    pub node_id: str
+    pub image_id: str
+}
+
+/// Distinct `(node_id, image_id)` pairs that currently have at least one `ready` standby.
+pub fn ready_standby_nodes() -> Vec<ReadyStandbyNode> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT DISTINCT node_id, image_id FROM standbys WHERE state = 'ready' AND image_id <> ''".query_as<ReadyStandbyNode>()?
+}
+
+/// Whether `name` already belongs to a `workspaces` row on `node` (claimed or cold).
+pub fn standby_is_workspace(node: str, name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM workspaces WHERE node_id = $node AND name = $name)".scalar<bool>()?
+}
+
+/// Server-wide counts of live (`warming`, `ready`, `retiring`) standbys on non-revoked nodes.
+pub fn standby_counts_all() -> StandbyCounts needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FILTER (WHERE s.state = 'warming')::bigint AS warming, count(*) FILTER (WHERE s.state = 'ready')::bigint AS ready, count(*) FILTER (WHERE s.state = 'retiring')::bigint AS retiring FROM standbys s JOIN nodes n ON n.id::text = s.node_id WHERE n.revoked_at IS NULL AND s.state IN ('warming', 'ready', 'retiring')".query_one<StandbyCounts>()?
 }
 
 /// Input to `standby_ready`.
@@ -187,7 +209,7 @@ pub fn claim_standby(session: str, node: str, current_image_id: str) -> ClaimRes
     if current_image_id.is_empty() { return .NoneReady }
     let select = standby_select()
     sql.tx({ mut tx =>
-        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session::uuid FOR UPDATE")? else { return ClaimResult.NoSession }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session::uuid AND deleted_at IS NULL FOR UPDATE")? else { return ClaimResult.NoSession }
         if tx.query_opt<LiveWsBrief>(sql"SELECT id::text AS id, name, inc FROM workspaces WHERE session_id = $session::uuid AND node_id = $node AND removal <> 'removed' FOR UPDATE")? is .Some(w) {
             return ClaimResult.AlreadyHasWorkspace { workspace_id: w.id, name: w.name, inc: w.inc.to_u64() }
         }

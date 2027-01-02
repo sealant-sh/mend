@@ -1,0 +1,306 @@
+namespace node
+
+// Hot standby workspaces on the node (Phase 4.3a): empty, locked-down containers or microVMs
+// booted on the node's prepared image ahead of any session, and bound once at claim.
+//
+// Invariants enforced on disk:
+// - An unbound standby has a record at `<root>/standbys/<name>.json` and NO `workspace.json` (nor
+//   ledger `inc > 0`).
+// - Before launching the runtime, the node writes `<root>/standbys/<name>.json` (`ready: false`)
+//   so a crash mid-`StandbyWarm` leaves an on-disk record that `Hello.standbys` reports as
+//   `ready: false` for the server to retire cleanly.
+// - At bind (`open_workspace_saying`), under the workspace lock, the slot writes `workspace.json`
+//   FIRST and removes `<root>/standbys/<name>.json`.
+// - Before executing `StandbyRetire`, the worker acquires the workspace lock and checks
+//   `is_bound_on_disk`: if `workspace.json` or ledger `inc > 0` exists, it refuses removal and
+//   replies `StandbyRetired { outcome: "bound" }` (defense in depth).
+
+/// How often the standby worker probes unbound ready standbys (30 s).
+pub const STANDBY_HEALTH_MS: u64 = 30_000
+/// Bounded standby job queue size on the node.
+pub const STANDBY_QUEUE: u64 = 64
+
+/// On-disk record of an unbound standby at `<root>/standbys/<name>.json`.
+@derive(std.Json, Eq, Show)
+pub struct StandbyRecord {
+    pub name: str
+    pub image: str
+    pub image_id: str = ""
+    pub ready: bool = false
+}
+
+/// Work sent from the channel thread to the standby worker (never blocks the channel or slots).
+@derive(Eq, Show)
+pub enum StandbyJob {
+    Warm { name: str, image: str }
+    Retire { name: str, token: u64 }
+}
+
+pub fn standbys_dir(root: str) -> str { std.path.join(root, "standbys") }
+
+pub fn standby_path(root: str, name: str) -> str { std.path.join(standbys_dir(root), "$name.json") }
+
+pub fn load_standby(root: str, name: str) -> Option<StandbyRecord> needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text(standby_path(root, name))).ok() ?? return .None
+    (try std.json.decode<StandbyRecord>(text)).ok()
+}
+
+pub fn save_standby(root: str, rec: StandbyRecord) needs { std.sys.Fs } fails { Broke } {
+    let dir = standbys_dir(root)
+    std.sys.Fs.make_dir_all(dir) catch { e => fail io("make", e) }
+    std.sys.Fs.write_atomic(standby_path(root, rec.name), std.bytes.of_str(std.json.encode(rec)).view_of()) catch { e => fail io("write", e) }
+}
+
+pub fn remove_standby_record(root: str, name: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(standby_path(root, name)) // discard: record may already be gone after bind or retire
+}
+
+/// Whether workspace `name` is already bound to a session on disk (`workspace.json` exists or its
+/// removal ledger recorded an incarnation or removal record). Must be checked under the workspace
+/// lock before executing `StandbyRetire`.
+pub fn is_bound_on_disk(root: str, name: str) -> bool needs { std.sys.Fs } {
+    let dir = workspace_dir(root, name)
+    if std.sys.Fs.exists(std.path.join(dir, "workspace.json")) ?? true { return true }
+    match load_ledger(root, name) {
+        .Some(l) => l.inc > 0 || !l.records.is_empty(),
+        .None => true,
+    }
+}
+
+/// Scans disk (`<root>/standbys/`, `<root>/workspaces/b-*`) and `running_map` (from
+/// `Runtime.list()`) for every unbound `b-*` standby on this node, reporting `ready: false` for
+/// any half-booted or dead remnant so the server retires it cleanly on reconnect.
+pub fn scan_standbys(root: str, running_map: Map<str, bool>) -> Vec<nodeproto.StandbyMark> needs { std.sys.Fs } {
+    let names: Set<str> = Set.new()
+    let sdir = standbys_dir(root)
+    if std.sys.Fs.exists(sdir) ?? false {
+        for e in std.sys.Fs.list(sdir) ?? [] {
+            if e.name.ends_with(".json") && e.name.len() > 5 {
+                let n = e.name[0..e.name.len() - 5].clone()
+                if standby.is_standby_name(n) { let _ = names.insert(n) }
+            }
+        }
+    }
+    let wdir = std.path.join(root, "workspaces")
+    if std.sys.Fs.exists(wdir) ?? false {
+        for e in std.sys.Fs.list(wdir) ?? [] {
+            if standby.is_standby_name(e.name) { let _ = names.insert(e.name.clone()) }
+        }
+    }
+    for k in running_map.keys_view() {
+        if standby.is_standby_name(k) { let _ = names.insert(k.clone()) }
+    }
+    let out: Vec<nodeproto.StandbyMark> = []
+    for name in names.items_view() {
+        if out.len() >= nodeproto.MAX_STANDBYS_REPORTED { break }
+        if is_bound_on_disk(root, name) { continue }
+        let rec = load_standby(root, name)
+        let running = running_map.lookup(name) ?? false
+        match rec {
+            .Some(r) => out.push(nodeproto.StandbyMark { name: name.clone(), image: r.image, image_id: r.image_id, ready: r.ready && running }),
+            .None => out.push(nodeproto.StandbyMark { name: name.clone(), image: "", image_id: "", ready: false }),
+        }
+    }
+    out
+}
+
+/// Locks workspace `name` and boots an empty, closed-egress standby on `image`, probing the guest
+/// before reporting `StandbyReady`. Writes `ready: false` before launch so a crash mid-warm is
+/// visible to `scan_standbys` on restart.
+priv fn warm_one(cfg: Serve, name: str, image: str, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Net, std.sys.Threads, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let root = cfg.ctx.root
+    if !standby.is_standby_name(name) { return }
+    let dir = workspace_dir(root, name)
+    let locked = try lock_workspace(dir)
+    let .Ok(lock) = locked else { return }
+    let outcome: Result<str, Broke> = try {
+        if is_bound_on_disk(root, name) { fail broke("already bound to a session") }
+        if image != cfg.image { fail broke("image $image is not this node's current image ${cfg.image}") }
+        save_standby(root, StandbyRecord { name: name.clone(), image: image.clone(), image_id: "", ready: false })?
+        let img = runtime.Runtime.prepare(image) catch { e => fail broke("image $image: ${show_runtime(e)}") }
+        // Closed egress before claim: Restricted mode with zero allow rules, zero secrets, zero Git logins.
+        let closed_access = runtime.Access { restricted: true, hosts: [], serial: 0, rules: [], given: 0 }
+        let _ = runtime.Runtime.launch(runtime.Spec { id: name.clone(), image: image.clone(), guest: cfg.ctx.guest.clone(), access: closed_access, guest_env: cfg.test_guest_env.clone() }) catch { e => fail broke("launch $name: ${show_runtime(e)}") }
+        let c = connect(name, 20_000)?
+        let st = try c.status()
+        hang_up(c)
+        match st {
+            .Ok(s) if s.taken == 0 && !s.closed => {},
+            .Ok(_) => fail broke("standby $name guest was not clean"),
+            .Err(e) => fail guest_failed("probing standby $name", e),
+        }
+        save_standby(root, StandbyRecord { name: name.clone(), image: image.clone(), image_id: img.id.clone(), ready: true })?
+        img.id
+    }
+    std.sys.Fs.close_quiet(move lock)
+    match move outcome {
+        .Ok(image_id) => {
+            std.Log.log(.Info, "node.standby", "standby $name is ready on $image", [.Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.OUTCOME, "standby.warmed")])
+            let _ = up.send(.StandbyReady { name: name.clone(), image: image.clone(), image_id })
+        },
+        .Err(b) => {
+            let why = nodeproto.clip_keep_end(b.why, nodeproto.MAX_REASON)
+            std.Log.log(.Warn, "node.standby", "standby $name failed to warm: $why", [.Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.OUTCOME, "standby.lost"), .Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.standby.warm")])
+            let _ = up.send(.StandbyLost { name: name.clone(), why })
+        },
+    }
+}
+
+/// Retires unbound standby `name` under `token`. Refuses (`bound`) if `is_bound_on_disk` holds
+/// under the workspace lock.
+priv fn retire_one(root: str, name: str, token: u64, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Fs } {
+    if !standby.is_standby_name(name) || token == 0 { return }
+    let dir = workspace_dir(root, name)
+    let locked = try lock_workspace(dir)
+    let .Ok(lock) = locked else {
+        // Busy (a slot may be binding it right now): skip this try; the server retries.
+        return
+    }
+    if is_bound_on_disk(root, name) {
+        std.sys.Fs.close_quiet(move lock)
+        std.Log.log(.Warn, "node.standby", "refused StandbyRetire for $name (token $token): already bound to a session", [.Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.OUTCOME, "standby.bound"), .Str(telemetry.ERROR_KIND, "refused"), .Str(telemetry.ERROR_PLACE, "node.standby.retire")])
+        let _ = up.send(.StandbyRetired { name: name.clone(), token, outcome: "bound" })
+        return
+    }
+    let had_rec = load_standby(root, name).is_some()
+    let had_rt = (try runtime.Runtime.inspect(name)).ok() is .Some(.Some(_))
+    let removed = try runtime.Runtime.remove(name)
+    if removed is .Err(e) {
+        std.sys.Fs.close_quiet(move lock)
+        std.Log.log(.Warn, "node.standby", "retiring standby $name failed: ${show_runtime(e)}; will retry", [.Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.standby.retire")])
+        return
+    }
+    remove_standby_record(root, name)
+    std.sys.Fs.close_quiet(move lock)
+    let _ = try std.sys.Fs.remove_tree(dir) // discard: directory may already be gone or empty
+    let outcome = if had_rec || had_rt { "removed" } else { "gone" }
+    std.Log.log(.Info, "node.standby", "retired standby $name ($outcome, token $token)", [.Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.OUTCOME, "standby.retired")])
+    let _ = up.send(.StandbyRetired { name: name.clone(), token, outcome })
+}
+
+/// Probes unbound `ready` standbys periodically and reports `StandbyLost` for any that died or
+/// stopped answering. Never blocks on a locked workspace (which may be binding right now).
+priv fn health_check_standbys(root: str, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Net, std.sys.Threads, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let sdir = standbys_dir(root)
+    if !(std.sys.Fs.exists(sdir) ?? false) { return }
+    for e in std.sys.Fs.list(sdir) ?? [] {
+        if !e.name.ends_with(".json") || e.name.len() <= 5 { continue }
+        let name = e.name[0..e.name.len() - 5].clone()
+        if !standby.is_standby_name(name) { continue }
+        let dir = workspace_dir(root, name)
+        let locked = try lock_workspace(dir)
+        let .Ok(lock) = locked else { continue }
+        let lost_why: Option<str> = if is_bound_on_disk(root, name) {
+            .None
+        } else {
+            match load_standby(root, name) {
+                .Some(rec) if rec.ready => {
+                    let up_rt = match (try runtime.Runtime.inspect(name)) {
+                        .Ok(.Some(ws)) if ws.state == runtime.State.Running => true,
+                        _ => false,
+                    }
+                    if !up_rt {
+                        let bad = rec.clone()
+                        bad.ready = false
+                        let _ = try save_standby(root, bad) // discard: server is still told StandbyLost and will retire it
+                        .Some("standby container or VM is not running")
+                    } else {
+                        let probed = try {
+                            let c = connect(name, 5_000)?
+                            let st = try c.status()
+                            hang_up(c)
+                            match st {
+                                .Ok(s) if s.taken == 0 && !s.closed => "",
+                                .Ok(_) => "standby guest is no longer clean",
+                                .Err(err) => guest_failed("standby probe", err).why,
+                            }
+                        }
+                        match move probed {
+                            .Ok(why) if why.is_empty() => .None,
+                            .Ok(why) => {
+                                let bad = rec.clone()
+                                bad.ready = false
+                                let _ = try save_standby(root, bad) // discard: server is told StandbyLost
+                                .Some(why)
+                            },
+                            .Err(b) => {
+                                let bad = rec.clone()
+                                bad.ready = false
+                                let _ = try save_standby(root, bad) // discard: server is told StandbyLost
+                                .Some(b.why.clone())
+                            },
+                        }
+                    }
+                },
+                _ => .None,
+            }
+        }
+        std.sys.Fs.close_quiet(move lock)
+        if lost_why is .Some(why) {
+            let clipped = nodeproto.clip_keep_end(why, nodeproto.MAX_REASON)
+            std.Log.log(.Warn, "node.standby", "standby $name failed health probe: $clipped", [.Str(telemetry.WORKSPACE_ID, name), .Str(telemetry.OUTCOME, "standby.lost"), .Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.standby.health")])
+            let _ = up.send(.StandbyLost { name, why: clipped })
+        }
+    }
+}
+
+/// Dedicated standby worker: handles `StandbyWarm`, `StandbyRetire`, and periodic health probes
+/// until `jobs` closes. Never runs on the channel thread or occupies a session slot.
+pub fn run_standby_worker(cfg: Serve, jobs: std.sync.Channel<StandbyJob>, up: std.sync.Channel<Up>) needs { std.Log, runtime.Runtime, std.sys.Net, std.sys.Threads, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let next_health = now_ms() + STANDBY_HEALTH_MS
+    loop {
+        let now = now_ms()
+        let wait_ms: u64 = if now >= next_health { 100 } else { std.num.min(next_health - now, 2_000) }
+        match jobs.recv_timeout(wait_ms * 1_000_000) {
+            .Ok(.Warm { name, image }) => warm_one(cfg, name, image, up),
+            .Ok(.Retire { name, token }) => retire_one(cfg.ctx.root, name, token, up),
+            .Err(.Timeout) => {
+                if now_ms() >= next_health {
+                    health_check_standbys(cfg.ctx.root, up)
+                    next_health = now_ms() + STANDBY_HEALTH_MS
+                }
+            },
+            .Err(.Closed) => return,
+        }
+    }
+}
+
+/// Attempts to bind an already-running, clean standby workspace `w.id` to this session (called
+/// inside `open_workspace_saying` AFTER `workspace.json` has been persisted under the workspace
+/// lock and `<root>/standbys/<w.id>.json` removed). On success, swaps the closed proxy to the
+/// project's real network policy, Git logins, and Brokered secrets via `Runtime.broker` and
+/// returns the live guest connection. On any failure (dead runtime, unreachable/dirty guest,
+/// broker failure), returns `None` so the caller tears down any broken runtime under the same lock
+/// and cold-boots fresh under the SAME `w.id` name.
+pub fn try_bind_standby(ctx: Ctx, w: Want, parent: Option<std.log.SpanContext>) -> Option<guesthost.Conn<runtime.Channel>> needs { std.Log, runtime.Runtime, std.sys.Net, std.sys.Threads, std.sys.Poll, std.sys.Process, std.sys.Clock } {
+    let alive = match (try runtime.Runtime.inspect(w.id)) {
+        .Ok(.Some(ws)) if ws.state == runtime.State.Running => true,
+        _ => false,
+    }
+    if !alive { return .None }
+    let conn = match (try connect(w.id, 5_000)) {
+        .Ok(c) => c,
+        .Err(_) => return .None,
+    }
+    let clean = match (try conn.status()) {
+        .Ok(s) => s.taken == 0 && !s.closed,
+        .Err(_) => false,
+    }
+    if !clean {
+        hang_up(conn)
+        return .None
+    }
+    // Swap the closed proxy to the project's real network policy, Git logins, and Brokered secrets
+    // BEFORE any clone, restore, or agent process runs.
+    let brokered = try runtime.Runtime.broker(w.id, w.secrets, w.git, w.lend_version, .Some(w.access.clone()))
+    if brokered is .Err(e) {
+        hang_up(conn)
+        std.Log.log(.Warn, "node.standby", "binding standby ${w.id} failed to load project network policy: ${show_runtime(e)}", [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.WORKSPACE_ID, w.id), .Str(telemetry.OUTCOME, "standby.miss")])
+        return .None
+    }
+    std.Log.span_at(.Info, "node.start", parent, "start.image", [.Str(telemetry.RUNTIME, ctx.runtime), .Str(telemetry.SESSION_ID, w.session)]).end_with(.Ok, [.Str(telemetry.OUTCOME, "skipped")])
+    std.Log.span_at(.Info, "node.start", parent, "start.runtime", [.Str(telemetry.RUNTIME, ctx.runtime), .Str(telemetry.SESSION_ID, w.session)]).end_with(.Ok, [.Str(telemetry.OUTCOME, "standby.hit")])
+    std.Log.span_at(.Info, "node.start", parent, "start.guest", [.Str(telemetry.RUNTIME, ctx.runtime), .Str(telemetry.SESSION_ID, w.session)]).end_with(.Ok, [.Str(telemetry.OUTCOME, "standby.hit")])
+    std.Log.log(.Info, "node.standby", "session ${w.session} claimed hot standby ${w.id}", [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.WORKSPACE_ID, w.id), .Str(telemetry.OUTCOME, "standby.hit")])
+    .Some(conn)
+}

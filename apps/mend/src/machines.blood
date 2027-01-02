@@ -78,6 +78,10 @@ pub fn machine_lines(ms: Vec<api.Machine>, server_version: str) -> str {
         let limits: Vec<str> = []
         if m.min_memory_mib > 0 { limits.push("needs ${mib_text(m.min_memory_mib)} memory free") }
         if m.min_disk_mib > 0 { limits.push("needs ${mib_text(m.min_disk_mib)} disk free") }
+        if m.standby_target > 0 || m.standbys_ready > 0 || m.standbys_warming > 0 {
+            let warming = if m.standbys_warming > 0 { ", ${m.standbys_warming} warming" } else { "" }
+            limits.push("standbys ${m.standbys_ready}/${m.standby_target} ready$warming")
+        }
         out.push_str("${clean_text(m.name)} (${m.id[0..8].clone()}), $whose: ${m.state}; $heard\n")
         out.push_str("    $runs; $room${if limits.is_empty() { "" } else { "; ${std.text.join(limits, ", ")}" }}\n")
         let ver = if m.version.is_empty() { "" } else { "mend-node ${clean_text(m.version)}${if m.version != server_version { " (the server is $server_version)" } else { "" }}" }
