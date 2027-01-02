@@ -107,6 +107,12 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
   the id. Their reasons are
   the server's words for each state; what a machine, the store or git said stays on the thing's
   own route (`mend saves`, `mend land`).
+- `turn.model` `{turn_id, model, effort, ran_model, ran_effort}`: what a turn runs on as its agent
+  says it, beside what its prompt chose ("" each for the agent's default), each time what it runs
+  on changes; `ran_effort` is "" where the agent doesn't say it. `turn.queued` carries the turn's
+  `model` and `effort` too; a session's start takes them (`SessionDraft`), a prompt changes them
+  for its turn and the ones after (`PromptDraft`, left out: the session's stay), and `Session` and
+  `Turn` say them (docs/blood-agents.md, "Model and effort").
 - `session.renamed` `{title}`: the session's name, written when its owner renames it or its
   first prompt names it.
 - `session.waiting` is written when the words a session waits with change, and only then,

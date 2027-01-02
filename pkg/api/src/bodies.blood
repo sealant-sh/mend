@@ -55,6 +55,10 @@ pub struct SessionDraft {
     pub title: str = ""
     pub agent: str = "codex"
     pub approvals: bool = false
+    /// What its turns run on, "" each for the agent's default (docs/blood-agents.md, "Model and
+    /// effort"): the agent decides what it allows.
+    pub model: str = ""
+    pub effort: str = ""
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
@@ -72,6 +76,10 @@ pub struct Session {
     @std.Json(omit_empty) pub workspace: str = ""
     pub agent: str = "codex"
     pub approvals: bool = false
+    /// What its next turn runs on, as its start or its latest prompt chose, "" each for the
+    /// agent's default.
+    pub model: str = ""
+    pub effort: str = ""
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
@@ -92,6 +100,12 @@ pub struct Turn {
     /// The sequence number of the turn's first event, `turn.queued`. A client that follows this
     /// turn alone asks for the events after `first_seq - 1`.
     pub first_seq: u64 = 0
+    /// What its prompt chose it to run on ("" each for the agent's default), and what it ran on
+    /// as the agent said it ("" until it says; `ran_effort` "" where the agent never says it).
+    pub model: str = ""
+    pub effort: str = ""
+    pub ran_model: str = ""
+    pub ran_effort: str = ""
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
@@ -104,7 +118,13 @@ pub struct SessionDetail {
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
-pub struct PromptDraft { pub text: str }
+pub struct PromptDraft {
+    pub text: str
+    /// A model and effort for this turn and the ones after it: left out, the session's stay; ""
+    /// is the agent's default.
+    @std.Json(omit_empty) pub model: Option<str> = .None
+    @std.Json(omit_empty) pub effort: Option<str> = .None
+}
 
 /// A request as `turn.request` says it. `publish` is set for kind `publish`, and only then.
 @derive(std.Json, std.JsonSchema, Eq, Show)

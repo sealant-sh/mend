@@ -42,7 +42,7 @@ pub enum Cmd {
     ProjectList { json: bool }
     /// `mend codex` and `mend claude`: `prompt` is `None` when it comes from standard input.
     /// With `approvals` (`--ask`) the agent asks before it acts.
-    Codex { project: str, prompt: Option<str>, json: bool, agent: str = "codex", approvals: bool = false }
+    Codex { project: str, prompt: Option<str>, json: bool, agent: str = "codex", approvals: bool = false, model: str = "", effort: str = "" }
     /// `mend answer <session> [--request ID] (--accept | --accept-session | --decline | --cancel |
     /// <answer>...)`.
     Answer { session: str, request: str, decision: str, answers: Vec<str>, json: bool }
@@ -54,7 +54,7 @@ pub enum Cmd {
     /// `mend logins [--json]`, and `mend logins remove <agent> [--host HOST]`.
     Logins { json: bool }
     LoginsRemove { agent: str, host: str = "" }
-    Send { session: str, prompt: Option<str>, json: bool }
+    Send { session: str, prompt: Option<str>, json: bool, model: Option<str> = .None, effort: Option<str> = .None }
     /// `mend rename <session> <title>...`: the session's title, what lists and its page show.
     Rename { session: str, title: str }
     Attach { session: str, json: bool }
@@ -214,6 +214,16 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
         }
     }
     w
+}
+
+/// `--model` or `--effort`, when given: `default` is the agent's own (""), anything else a name
+/// the agent decides on, checked as the server checks it.
+priv fn model_of(w: Words, flag: str, topic: str) -> Option<str> fails { Usage } {
+    let .Some(v) = w.values.lookup(flag) else { return .None }
+    if v == "default" { return .Some("") }
+    let problem = api.model_problem(flag[2..].clone(), v)
+    if !problem.is_empty() { fail usage("$problem.", topic) }
+    .Some(v.clone())
 }
 
 /// `mend server ...`, from `args[1]` on.
@@ -409,9 +419,10 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             .Login { server: one(w, topic, "the server's URL")?, key_stdin: w.switches.contains("--key-stdin"), browser: w.switches.contains("--browser") }
         },
         "codex" | "claude" => {
-            let w = words(args, 1, topic, ["--project", "--json", "--ask"])?
+            let w = words(args, 1, topic, ["--project", "--json", "--ask", "--model", "--effort"])?
             if w.help { return .Help { topic } }
-            .Codex { project: w.project ?? "", prompt: prompt_of(w.operands, 0), json: w.json, agent: topic.clone(), approvals: w.switches.contains("--ask") }
+            let (model, effort) = (model_of(w, "--model", topic)?, model_of(w, "--effort", topic)?)
+            .Codex { project: w.project ?? "", prompt: prompt_of(w.operands, 0), json: w.json, agent: topic.clone(), approvals: w.switches.contains("--ask"), model: model ?? "", effort: effort ?? "" }
         },
         "answer" => {
             let w = words(args, 1, topic, ["--json", "--request", "--accept", "--accept-session", "--decline", "--cancel"])?
@@ -539,10 +550,10 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             .LoginsRemove { agent, host }
         },
         "send" => {
-            let w = words(args, 1, topic, ["--json"])?
+            let w = words(args, 1, topic, ["--json", "--model", "--effort"])?
             if w.help { return .Help { topic } }
             let .Some(session) = w.operands.get_cloned(0) else { fail usage("send needs a session.", topic) }
-            .Send { session, prompt: prompt_of(w.operands, 1), json: w.json }
+            .Send { session, prompt: prompt_of(w.operands, 1), json: w.json, model: model_of(w, "--model", topic)?, effort: model_of(w, "--effort", topic)? }
         },
         "rename" => {
             let w = words(args, 1, topic, [])?
@@ -839,13 +850,16 @@ pub fn help_for(topic: str) -> Option<str> {
 
             """,
         "claude" => """
-            Usage: mend claude [--project <name or id>] [--ask] [--json] [<prompt>]
+            Usage: mend claude [--project <name or id>] [--ask] [--model <model>] [--effort <effort>] [--json] [<prompt>]
 
             Starts a session with Claude Code, sends the prompt and prints the reply as it comes,
             with what Claude does along the way (commands, file changes, tools, plans) on
             standard error. It runs on your Claude login: connect one first with
             mend connect claude. With no prompt argument, the prompt is read from standard
-            input. --project is needed only when you have more than one project.
+            input. --project is needed only when you have more than one project. --model and
+            --effort choose what its turns run on; each is Claude's default when left out, or
+            given as default. A choice Claude doesn't take fails the turn, and never runs on
+            another.
 
             The workspace is the sandbox, so Claude acts without asking; with --ask it asks
             before each command or change, and waits for mend answer. Its questions always
@@ -986,22 +1000,26 @@ pub fn help_for(topic: str) -> Option<str> {
 
             """,
         "codex" => """
-            Usage: mend codex [--project <name or id>] [--ask] [--json] [<prompt>]
+            Usage: mend codex [--project <name or id>] [--ask] [--model <model>] [--effort <effort>] [--json] [<prompt>]
 
             Starts a session with Codex, sends the prompt and prints the reply as it comes.
             With no prompt argument, the prompt is read from standard input. --project is
             needed only when you have more than one project. With --json, every event is
-            printed as one JSON object per line.
+            printed as one JSON object per line. --model and --effort choose what its turns
+            run on; each is Codex's default when left out, or given as default. Codex decides
+            what it takes: a choice it doesn't take fails the turn, and never runs on another.
 
             If the connection drops, mend reconnects and carries on where it stopped.
             Ctrl-C stops following but leaves the agent working; Ctrl-C twice exits at once.
 
             """,
         "send" => """
-            Usage: mend send <session> [--json] [<prompt>]
+            Usage: mend send <session> [--model <model>] [--effort <effort>] [--json] [<prompt>]
 
             Sends another prompt to a session and prints the reply as it comes. With no prompt
-            argument, the prompt is read from standard input.
+            argument, the prompt is read from standard input. --model and --effort change what
+            this turn and the ones after it run on (default is the agent's own); left out, the
+            session's stay.
 
             """,
         "rename" => """

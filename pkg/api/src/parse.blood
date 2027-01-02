@@ -174,8 +174,28 @@ pub fn holds_login(url: str) -> bool {
     authority[0..user_end].contains(":")
 }
 
+/// The longest model or effort name (`nodeproto.MAX_MODEL`).
+pub const MAX_MODEL_BYTES: u64 = 100
+
+/// Why `name` cannot name a model or an effort (`field`), or "": "" is the agent's default; else at
+/// most `MAX_MODEL_BYTES` of letters, digits and `._:/@+-`, never a blank or a control character.
+/// Whether the agent has it is the agent's to say.
+pub fn model_problem(field: str, name: str) -> str {
+    if name.len() > MAX_MODEL_BYTES { return "$field is longer than $MAX_MODEL_BYTES bytes" }
+    for i in 0u64..name.len() {
+        let c = name.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '/' || c == '@' || c == '+' || c == '-'
+        if !ok { return "$field may hold only letters, digits and . _ : / @ + -" }
+    }
+    ""
+}
+
 pub fn SessionDraft.problem(d: SessionDraft) -> str {
     if d.agent != "codex" && d.agent != "claude" { return "agent must be codex or claude" }
+    let m = model_problem("model", d.model)
+    if !m.is_empty() { return m }
+    let e = model_problem("effort", d.effort)
+    if !e.is_empty() { return e }
     check_name("title", d.title, true)
 }
 
@@ -251,5 +271,7 @@ pub fn AnswerDraft.problem(d: AnswerDraft) -> str {
 pub fn PromptDraft.problem(d: PromptDraft) -> str {
     if d.text.trim().is_empty() { return "text is empty" }
     if d.text.len() > MAX_PROMPT_BYTES { return "text is longer than $MAX_PROMPT_BYTES bytes" }
+    if d.model is .Some(m) && !model_problem("model", m).is_empty() { return model_problem("model", m) }
+    if d.effort is .Some(e) && !model_problem("effort", e).is_empty() { return model_problem("effort", e) }
     ""
 }

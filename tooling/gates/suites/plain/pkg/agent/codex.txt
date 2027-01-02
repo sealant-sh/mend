@@ -5,6 +5,7 @@ agent.codex.EOF rejects truncated JSON and pending requests without acknowledgin
 agent.codex.ID exhaustion and ignored notification saturation never overflow
 agent.codex.a line exactly at the limit is accepted
 agent.codex.a malformed start reply reports its own request and does not invent an acknowledgement
+agent.codex.a model Codex refuses in turn/start is its own no, in its own words, and nothing runs
 agent.codex.a question is opened with its questions and answered by their ids
 agent.codex.a recorded Codex exchange yields the prompt, the streamed reply and a completion
 agent.codex.a refused login is told by Codex's error kind, not its words
@@ -17,6 +18,7 @@ agent.codex.bad JSON, missing fields, wrong types and unknown replies are recove
 agent.codex.command approval transcript preserves the JSON RPC id and is answered once
 agent.codex.deep JSON and invalid UTF8 are protocol errors, not traps
 agent.codex.dispatch model catches the provisional notification binding bug
+agent.codex.each turn names its model and effort: a chosen one, its own default effort, and back to Codex's default
 agent.codex.every single byte can be delivered separately
 agent.codex.exhaustive dispatch model binds only its own reply and ends only its own turn
 agent.codex.failed transcript keeps Codex's reason
@@ -33,3 +35,5 @@ agent.codex.steer uses the exact active turn precondition and replies correlate 
 agent.codex.terminal status and message text cannot silently default to success or empty
 agent.codex.unknown notifications are counted and unknown requests get method not found
 agent.codex.unrelated, duplicate and foreign-thread completions never end the active turn
+agent.codex.what runs is what Codex says: the thread's settings for the turn running, and a reroute
+agent.codex.with no list, its default is left to Codex on a fresh process, and asked for after another model, is an error

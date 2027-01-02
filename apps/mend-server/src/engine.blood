@@ -65,6 +65,9 @@ priv struct Active {
     /// The session's project (`store.TurnRow.project`), for `Run.project`.
     project: str = ""
     agent: str = "codex"
+    /// What its prompt chose it to run on (`store.TurnRow.model`), for `Run.model`.
+    model: str = ""
+    effort: str = ""
     approvals: bool = false
     /// The `traceparent` the turn was queued under, '' for none: the node runs it under that trace.
     trace: str = ""
@@ -309,7 +312,7 @@ priv fn recover(mut e: Engine) -> u64 needs { sql.Db, Hub } fails { sql.Error } 
             e.active.insert(row.id.clone(), Active {
                 session_id: row.session_id.clone(), epoch: t.epoch, phase: t.phase, stop: t.stop,
                 prompt: row.prompt.clone(), repo: row.repo.clone(), repo_was: row.repo_was.clone(), thread: row.thread.clone(), node: row.node.clone(), told: false, interrupted: false,
-                owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), project: row.project.clone(),
+                owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), project: row.project.clone(), model: row.model.clone(), effort: row.effort.clone(),
             })
         }
         Hub.changed(row.session_id)
@@ -975,7 +978,7 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
                             mine.ask = ask
                             std.Log.log(.Info, "server.engine", "turn $id sent again to node ${mine.node}", [.Str(telemetry.SESSION_ID, mine.session_id), .Str(telemetry.TURN_ID, id), .Str(telemetry.NODE_ID, mine.node)], telemetry.passed_parent(mine.trace))
                             ensure_env(mut e, i, mine.session_id)?
-                            tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone(), inc, ask, agent: mine.agent.clone(), approvals: mine.approvals, trace: mine.trace.clone(), repo_was: was_of(mine.repo_was), project: mine.project.clone(), repos: store.run_repositories(mine.session_id)? })
+                            tell(mut e, i, .Run { session: mine.session_id.clone(), turn: id.clone(), prompt: mine.prompt.clone(), repo: mine.repo.clone(), thread: mine.thread.clone(), inc, ask, agent: mine.agent.clone(), approvals: mine.approvals, trace: mine.trace.clone(), repo_was: was_of(mine.repo_was), project: mine.project.clone(), repos: store.run_repositories(mine.session_id)?, model: mine.model.clone(), effort: mine.effort.clone() })
                         },
                         _ => {
                             e.active.insert(id.clone(), mine)
@@ -1042,11 +1045,11 @@ priv fn tend(mut e: Engine) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Cloc
         tell_kept(mut e, i)?
         // The server's part of a start: from the prompt queued to its node told, on the database's clock.
         std.Log.log(.Info, "server.engine", "turn ${row.id} sent to node $node, ${row.queued_ms} ms after it was queued", [.Str(telemetry.SESSION_ID, row.session_id), .Str(telemetry.TURN_ID, row.id), .Str(telemetry.NODE_ID, node), .Str(telemetry.STATE, "turn.queued"), .Uint(telemetry.DURATION_MS, row.queued_ms.to_u64())], telemetry.passed_parent(row.trace))
-        tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), repo_was: was_of(row.repo_was), project: row.project.clone(), repos: store.run_repositories(row.session_id)? })
+        tell(mut e, i, .Run { session: row.session_id.clone(), turn: row.id.clone(), prompt: row.prompt.clone(), repo: row.repo.clone(), thread: thread.clone(), inc, ask, agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), repo_was: was_of(row.repo_was), project: row.project.clone(), repos: store.run_repositories(row.session_id)?, model: row.model.clone(), effort: row.effort.clone() })
         e.active.insert(row.id.clone(), Active {
             session_id: row.session_id.clone(), epoch: c.epoch, phase: .Sending, stop: false,
             prompt: row.prompt.clone(), repo: row.repo.clone(), repo_was: row.repo_was.clone(), thread, node, told: true, interrupted: false, inc, ask,
-            owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), project: row.project.clone(),
+            owner: row.owner.clone(), agent: row.agent.clone(), approvals: row.approvals, trace: row.trace.clone(), project: row.project.clone(), model: row.model.clone(), effort: row.effort.clone(),
         })
         Hub.changed(row.session_id)
     }
@@ -1406,6 +1409,7 @@ priv fn entry_kind(b: nodeproto.Body) -> str {
         .Thread { .. } => "thread",
         .Item { .. } => "item",
         .Usage { .. } => "usage",
+        .Ran { .. } => "ran",
         .Request { .. } => "request",
         .Answered { .. } => "answered",
         .LoginRefused { .. } => "login_refused",

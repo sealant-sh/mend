@@ -144,6 +144,9 @@ pub struct TurnRec {
     /// It ends because something the agent asked could not be told the server (`SlotMsg.Untold`):
     /// its end says so, not that someone stopped it.
     pub untold: bool = false
+    /// What its prompt chose it to run on, "" each for the agent's default (`Run.model`).
+    pub model: str = ""
+    pub effort: str = ""
 }
 
 /// What the current agent process was given, at which point of its output: the start of a turn,

@@ -46,6 +46,17 @@ priv enum Dispatch { Idle, Waiting { request_id: u64, uuid: str }, Running { req
 
 priv struct Pending { ask: agent.Ask, tool: str, input: str }
 
+/// A step of setting a turn's model and effort before its prompt is sent.
+@derive(Eq, Show)
+priv enum Step { Model, Effort, Check }
+
+/// A turn held while its model and effort are set: each step is sent once the one before it was
+/// answered, and its prompt only once `get_settings` says Claude applies what was chosen.
+priv struct Setting { id: u64, uuid: str, text: str, alias: str, effort: str, steps: Vec<Step>, at: u64, req: str, resolved: str }
+
+/// What Claude Code makes itself, with no real model behind it.
+pub const SYNTHETIC_MODEL: str = "<synthetic>"
+
 pub struct State {
     priv line: std.bytes.Bytes
     priv max_line: u64
@@ -67,6 +78,15 @@ pub struct State {
     /// How many blocks of each message an `assistant` line has given.
     priv cursors: std.SecureMap<str, u64>
     priv ignored: u64
+    /// What this process was set to (`set_model`'s alias, the effort, "" its default): a new
+    /// process starts knowing nothing, so its first turn sets both.
+    priv sent_model: Option<str>
+    priv sent_effort: Option<str>
+    /// What `get_settings` last said Claude applies, and the model last told for the turn.
+    priv applied_model: str
+    priv applied_effort: str
+    priv ran_told: str
+    priv setting: Option<Setting>
 }
 
 pub fn State.new(key: std.crypto.SipKey, max_line: u64 = MAX_LINE) -> State {
@@ -74,7 +94,8 @@ pub fn State.new(key: std.crypto.SipKey, max_line: u64 = MAX_LINE) -> State {
         line: std.bytes.Bytes.new(), max_line, dropping: false, closed: false, next_id: 1, session: "",
         opening: .None, ready: false, turn: .Idle, stopping: false, requests: std.SecureMap.with_key(key),
         tools: std.SecureMap.with_key(key), message: "", blocks: std.SecureMap.with_key(key),
-        cursors: std.SecureMap.with_key(key), ignored: 0,
+        cursors: std.SecureMap.with_key(key), ignored: 0, sent_model: .None, sent_effort: .None,
+        applied_model: "", applied_effort: "", ran_told: "", setting: .None,
     }
 }
 
@@ -100,16 +121,112 @@ pub fn State.open(mut s: State, session: str) -> Request fails { Error } {
     Request { id, bytes: std.bytes.of_str("{\"type\":\"control_request\",\"request_id\":\"mend-$id\",\"request\":{\"subtype\":\"initialize\"}}\n") }
 }
 
-/// Sends turn `uuid`: Claude's user message with that uuid. Only one turn at a time.
-pub fn State.start_turn(mut s: State, text: str, uuid: str) -> Request fails { Error } {
+priv fn user_line(s: State, text: str, uuid: str) -> str {
+    "{\"type\":\"user\",\"session_id\":${std.json.encode(s.session)},\"parent_tool_use_id\":null,\"uuid\":${std.json.encode(uuid)},\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}}\n"
+}
+
+/// Sends turn `uuid`: Claude's user message with that uuid, on `model` (an alias or name Claude
+/// takes; "" its default) at `effort` ("" its default). Only one turn at a time. What this process
+/// was not yet set to is set first, and checked, before the message goes.
+pub fn State.start_turn(mut s: State, text: str, uuid: str, model: str = "", effort: str = "") -> Request fails { Error } {
     if s.closed { fail .Closed }
     if !s.ready { fail .NotReady }
     if s.turn != Dispatch.Idle { fail .Busy }
     let id = next(mut s)?
     s.turn = .Waiting { request_id: id, uuid: uuid.clone() }
     s.stopping = false
-    let line = "{\"type\":\"user\",\"session_id\":${std.json.encode(s.session)},\"parent_tool_use_id\":null,\"uuid\":${std.json.encode(uuid)},\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}}\n"
+    let alias = if model.is_empty() { "default" } else { model.clone() }
+    let steps: Vec<Step> = []
+    if s.sent_model != .Some(alias.clone()) { steps.push(.Model) }
+    if s.sent_effort != .Some(effort.clone()) { steps.push(.Effort) }
+    if steps.is_empty() { return Request { id, bytes: std.bytes.of_str(user_line(s, text, uuid)) } }
+    steps.push(.Check)
+    let st = Setting { id, uuid: uuid.clone(), text: text.clone(), alias, effort: effort.clone(), steps, at: 0, req: "", resolved: "" }
+    let line = step_line(mut s, mut st)?
+    s.setting = .Some(st)
     Request { id, bytes: std.bytes.of_str(line) }
+}
+
+/// The control request of the setting's step `at`, under a request id of its own.
+priv fn step_line(mut s: State, mut st: Setting) -> str fails { Error } {
+    let n = next(mut s)?
+    st.req = "mend-$n"
+    let request = match st.steps[st.at] {
+        .Model => "{\"subtype\":\"set_model\",\"model\":${std.json.encode(st.alias)}}",
+        .Effort => "{\"subtype\":\"apply_flag_settings\",\"settings\":{\"effortLevel\":${if st.effort.is_empty() { "null" } else { std.json.encode(st.effort) }}}}",
+        .Check => "{\"subtype\":\"get_settings\"}",
+    }
+    "{\"type\":\"control_request\",\"request_id\":\"${st.req}\",\"request\":$request}\n"
+}
+
+/// The chosen model and effort, in words.
+priv fn chosen(st: Setting) -> str {
+    let m = if st.alias == "default" { "its default model" } else { st.alias.clone() }
+    let e = if st.effort.is_empty() { "its default effort" } else { "${st.effort} effort" }
+    "$m at $e"
+}
+
+/// The held turn is not sent: Claude's own words why, or, once stopped, an interrupted turn.
+priv fn unsent(mut s: State, st: Setting, why: str, mut out: Output) {
+    s.setting = .None
+    s.turn = .Idle
+    if s.stopping {
+        s.stopping = false
+        out.events.push(.TurnEnded { request_id: st.id, turn_id: st.uuid.clone(), outcome: .Interrupted })
+        return
+    }
+    out.events.push(.TurnRefused { request_id: st.id, reason: why.clone() })
+}
+
+/// Claude's answer to the held turn's step.
+priv fn setting_reply(mut s: State, r: std.json.DocNode, mut out: Output) {
+    let .Some(held) = s.setting else { return }
+    let st = held.clone()
+    let ok = optional_text(r, "subtype") == "success"
+    let said = optional_text(r, "error")
+    let why = if said.is_empty() { "Claude gave no reason" } else { said }
+    let answer = r.get("response")
+    if s.stopping { return unsent(mut s, st, "", mut out) }
+    match st.steps[st.at] {
+        .Model => {
+            if !ok { return unsent(mut s, st, "Claude didn't take the model ${st.alias}: $why. The prompt was not sent.", mut out) }
+            st.resolved = if answer is .Some(a) && a.is_object() { optional_text(a, "model") } else { "" }
+        },
+        .Effort => if !ok { return unsent(mut s, st, "Claude didn't take ${chosen(st)}: $why. The prompt was not sent.", mut out) },
+        .Check => {
+            if !ok { return unsent(mut s, st, "Claude didn't say what it runs on: $why. The prompt was not sent.", mut out) }
+            let am = ""
+            let ae = ""
+            if answer is .Some(a) && a.is_object() && a.get("applied") is .Some(p) && p.is_object() {
+                am = optional_text(p, "model")
+                ae = optional_text(p, "effort")
+            }
+            // A success proves nothing by itself: Claude takes an effort it doesn't know, and
+            // keeps the one it had.
+            let model_ok = st.resolved.is_empty() || am == st.resolved
+            let effort_ok = st.effort.is_empty() || ae == st.effort
+            if !model_ok || !effort_ok {
+                let runs = if ae.is_empty() { am.clone() } else { "$am at $ae effort" }
+                return unsent(mut s, st, "Claude would run on $runs, not ${chosen(st)}. The prompt was not sent.", mut out)
+            }
+            s.sent_model = .Some(st.alias.clone())
+            s.sent_effort = .Some(st.effort.clone())
+            s.applied_model = am
+            s.applied_effort = ae
+            s.setting = .None
+            out.bytes.push_str(user_line(s, st.text, st.uuid))
+            return
+        },
+    }
+    st.at += 1
+    let line = try step_line(mut s, mut st)
+    match move line {
+        .Ok(l) => {
+            out.bytes.push_str(l)
+            s.setting = .Some(st)
+        },
+        .Err(_) => unsent(mut s, st, "the prompt could not be sent", mut out),
+    }
 }
 
 /// Asks Claude to stop turn `uuid`. Its result still ends it.
@@ -266,6 +383,8 @@ priv fn took(mut s: State, uuid: str, mut out: Output) {
     if s.turn is .Waiting { request_id, uuid: expected } && expected == uuid {
         s.turn = .Running { request_id, uuid: uuid.clone() }
         out.events.push(.TurnStarted { request_id, turn_id: uuid.clone() })
+        s.ran_told = s.applied_model.clone()
+        if !s.applied_model.is_empty() { out.events.push(.ModelRan { turn_id: uuid.clone(), model: s.applied_model.clone(), effort: s.applied_effort.clone() }) }
     }
 }
 
@@ -291,6 +410,7 @@ priv fn handle(mut s: State, n: std.json.DocNode, mut out: Output) fails { Bad }
 priv fn control_reply(mut s: State, r: std.json.DocNode, mut out: Output) fails { Bad } {
     object(r)?
     let id = optional_text(r, "request_id")
+    if s.setting is .Some(st) && st.req == id { return setting_reply(mut s, r, mut out) }
     let .Some(open) = s.opening else { return }
     if id != "mend-$open" { return }
     s.opening = .None
@@ -393,6 +513,13 @@ priv fn assistant(mut s: State, n: std.json.DocNode, mut out: Output) fails { Ba
     if turn.is_empty() { return }
     let msg = field(n, "message")?
     object(msg)?
+    // What ran, from the main agent's own messages: a subagent's carry the call that made it, and
+    // Claude Code's own carry no real model.
+    let model = optional_text(msg, "model")
+    if n.get("parent_tool_use_id") is .Some(p) && p.is_null() && !model.is_empty() && model != SYNTHETIC_MODEL && model != s.ran_told {
+        s.ran_told = model.clone()
+        out.events.push(.ModelRan { turn_id: turn.clone(), model: model.clone(), effort: s.applied_effort.clone() })
+    }
     let mid = optional_text(msg, "id")
     let .Some(content) = msg.get("content") else { return }
     if !content.is_array() { return }

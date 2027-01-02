@@ -47,8 +47,8 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `attach` | `--json` | | N | lines | a server killed in the middle of a reply |
 | `audit` | `--json` `--after` | | S | indented | cli rows S |
 | `checkpoints` | `--json` | | N | lines | cli rows N |
-| `claude` | `--ask` `--json` | `--project`: needed only with more than one project, and the rig has one | N | lines | cli rows N |
-| `codex` | `--ask` `--json` | `--project`: needed only with more than one project, and the rig has one | N | lines | cli rows N |
+| `claude` | `--ask` `--json` `--model` `--effort` | `--project`: needed only with more than one project, and the rig has one | N | lines | cli rows N |
+| `codex` | `--ask` `--json` `--model` `--effort` | `--project`: needed only with more than one project, and the rig has one | N | lines | cli rows N |
 | `connect claude` | `--api-key` `--endpoint` | | S | | cli rows S |
 | `connect codex` | `--api-key` `--endpoint` `--from-file` | | S | | cli rows S |
 | `connect github\|gitlab` | `--host` | | F | | a pull request on GitHub from a landing |
@@ -114,7 +114,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `recover` | `--confirm` `--earlier` `--without` | `--json`: the recover suite reads what it chose through the API | N | object | a pack both the conversation and the repository name, lost |
 | `rename` | | | S | | cli rows S |
 | `saves` | `--json` | | S | object | cli rows S |
-| `send` | `--json` | | N | lines | a person logs in, adds a project |
+| `send` | `--json` `--model` `--effort` | | N | lines | cli rows N |
 | `server logs` | `-f` | | D | | mend server from nothing |
 | `server password` | `--login` `--password-file` | | D | | mend server from nothing |
 | `server start` | `--boot` `--image` `--port` `--runtime` | `--replay-agents`: the docker suite runs the stand-in agents from the image, which `--replay-agents` replaces | D | | mend server from nothing |

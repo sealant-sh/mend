@@ -168,6 +168,57 @@ standard output and a line for each item on standard error (`· ran: …`, `· c
 tokens at the end, and an event kind it does not know as such; `--json` carries each event's data
 whole.
 
+## Model and effort
+
+A session's model and effort are chosen at its start (`SessionDraft.model`, `.effort`) and changed
+by a prompt for its turn and the ones after (`PromptDraft.model`, `.effort`; left out, the
+session's stay). "" each is the agent's default; `mend codex|claude|send --model M --effort E`,
+with `default` for "". A queued turn keeps what its prompt chose. Names are checked as text
+(`api.model_problem`: at most 100 bytes of letters, digits and `._:/@+-`) and never put on a
+command line; whether the agent has one is the agent's to say.
+
+What the pinned agents say of it, read with no real login (Codex's schema generated with an empty
+`CODEX_HOME`; Claude run with a scratch home, an `apiKeyHelper` that prints a made-up key, and
+`ANTHROPIC_BASE_URL` at a port nothing listens on):
+
+- **Codex 0.180.0.** `model/list` gives each model's `model`, `displayName`, `isDefault`,
+  `hidden`, `defaultReasoningEffort`, `supportedReasoningEfforts` and `inputModalities`. `turn/start`
+  takes `model` and `effort`, kept "for this turn and subsequent turns", so leaving one out never
+  brings back the default. What runs is what `thread/settings/updated` says (`model`, `effort`), and
+  `model/rerouted` (`turnId`, `toModel`) when the provider moves a turn. A Turn carries no model.
+- **Claude Code 2.1.358.** `initialize`'s answer carries `models` (`value`: default, opus, fable,
+  sonnet, haiku; `resolvedModel`; `displayName`; `supportedEffortLevels`). `set_model` takes an
+  alias and answers the name it resolved; a model it doesn't know it asks the API about (offline:
+  "Network error · model not changed"). `apply_flag_settings` `{effortLevel}` answers success even
+  for an effort it doesn't know, and keeps the one it had; `null` puts back its default.
+  `get_settings` says what it applies (`applied.model`, `applied.effort`). Each main-agent
+  message carries `message.model` with `parent_tool_use_id` null; a subagent's carry the call that
+  made it, and Claude Code's own the model `<synthetic>`.
+
+What Mend does with it:
+
+- Each agent process is told both before its first turn, and again only when they change: a new
+  process (restart, another machine, a resumed conversation) knows nothing of the last one's.
+  Codex is sent both in every `turn/start`: "" is the model its own `model/list` marks default,
+  with that model's default effort. Claude is sent `set_model` ("" as `default`) and
+  `apply_flag_settings` (`null` for "") before the prompt, and the prompt goes only once
+  `get_settings` applies what was chosen.
+- A choice an agent doesn't take never runs on another model: Claude's refusal, or an applied model
+  or effort other than the one chosen, or Codex's refusal in `turn/start`, fails the turn in the
+  agent's own words and its prompt is not sent. Codex asked for its default after another model,
+  with no list saying which is its default, fails the turn the same way. An effort the new model
+  lacks is the agent's to refuse, the same way. A provider's reroute is not a refusal: the turn goes
+  on, and what ran is shown.
+- What ran comes back as `Body.Ran` and `turn.model` (`model`, `effort`, `ran_model`, `ran_effort`),
+  each time it changes: Codex's thread settings and reroutes; Claude's applied settings when it
+  takes the turn, then the main agent's own messages. `ran_effort` is Claude's applied effort.
+  The console shows what ran under the turn, and what was asked for when it differs (an alias
+  the agent resolved, a reroute).
+
+Only a real login can show: whether either list changes with a subscription login rather than an
+API key; Codex's hidden models; and where each provider refuses a model it doesn't allow. The code
+is safe either way: an agent's own refusal fails the turn in its words.
+
 ## Logins
 
 `mend connect codex` signs Codex in with a login of Mend's own (`codex login --device-auth` in a

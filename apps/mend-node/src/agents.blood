@@ -121,9 +121,10 @@ pub struct Said {
     pub bytes: Vec<u8>
 }
 
-/// A request the adapter refused, and why, in a person's words.
+/// A request the adapter refused, and why, in a person's words. `turn`: a turn the agent will not
+/// run, said in `why` (its default model unknown after another was set), never a lost agent.
 @derive(Eq, Show)
-pub struct Refused { pub why: str }
+pub struct Refused { pub why: str, pub turn: bool = false }
 
 priv fn codex_refused(e: agent.codex.Error) -> Refused { Refused { why: std.text.show(e) } }
 priv fn claude_refused(e: agent.claude.Error) -> Refused { Refused { why: std.text.show(e) } }
@@ -143,13 +144,16 @@ pub fn Adapter.open(mut a: Adapter, thread: str, cwd: str) -> Vec<u8> fails { Re
     match move r { .Ok(req) => req.bytes, .Err(e) => fail codex_refused(e) }
 }
 
-/// Starts our turn `turn` with `text`: the request's id and its bytes.
-pub fn Adapter.start_turn(mut a: Adapter, text: str, turn: str) -> (u64, Vec<u8>) fails { Refused } {
+/// Starts our turn `turn` with `text`, on `model` at `effort` ("" each for the agent's default):
+/// the request's id and its bytes. Each agent is told both on each process (agent.claude,
+/// agent.codex), and a choice it doesn't take never runs.
+pub fn Adapter.start_turn(mut a: Adapter, text: str, turn: str, model: str = "", effort: str = "") -> (u64, Vec<u8>) fails { Refused } {
     if a.claude_on {
-        let r = try a.claude.start_turn(text, turn)
+        let r = try a.claude.start_turn(text, turn, model, effort)
         return match move r { .Ok(req) => (req.id, req.bytes), .Err(e) => fail claude_refused(e) }
     }
-    let r = try a.codex.start_turn(text)
+    let r = try a.codex.start_turn(text, model, effort)
+    if r is .Err(agent.codex.Error.NoDefault) { fail Refused { why: "Codex hasn't said which model is its default, and this process runs another: the prompt was not sent", turn: true } }
     match move r { .Ok(req) => (req.id, req.bytes), .Err(e) => fail codex_refused(e) }
 }
 

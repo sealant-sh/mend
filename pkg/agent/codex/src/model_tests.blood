@@ -1,0 +1,74 @@
+namespace agent.codex
+
+// A turn's model and effort in Codex: each sent explicitly in `turn/start`, as Codex keeps a
+// turn's model for the turns after it; "" is the model Codex's own list marks its default, with
+// that model's default effort. What runs is what Codex says: the thread's settings, and a reroute.
+// The list in fixtures_tests.blood: gpt-5.4 (default, medium) and gpt-5.4-mini (low).
+
+priv fn sent(req: Request, key: str) -> str {
+    let doc = (try std.json.Doc.parse_bytes(req.bytes)).ok() ?? return "?"
+    let p = doc.root().get("params") ?? return "?"
+    let .Some(v) = p.get(key) else { return "" }
+    v.as_str() ?? "?"
+}
+
+priv fn ran_of(events: Vec<agent.Event>) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    for e in events { if e is .ModelRan { turn_id, model, effort } { out.push((turn_id.clone(), model.clone(), effort.clone())) } }
+    out
+}
+
+test "each turn names its model and effort: a chosen one, its own default effort, and back to Codex's default" {
+    let s = ready()?
+    let first = s.start_turn("hello")?
+    assert sent(first, "model") == "gpt-5.4" && sent(first, "effort") == "medium"
+    let _ = replay(mut s, accepted_fixture())
+    let _ = feed_text(mut s, "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}}\n")
+    // Another model, no effort: that model's own default effort.
+    let mini = s.start_turn("next", "gpt-5.4-mini", "")?
+    assert sent(mini, "model") == "gpt-5.4-mini" && sent(mini, "effort") == "low"
+    let _ = feed_text(mut s, "{\"id\":${mini.id},\"result\":{\"turn\":{\"id\":\"turn-2\"}}}\n{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-2\",\"status\":\"completed\"}}}\n")
+    // Back to the default: said, never left out, or Codex would go on with the mini.
+    let back = s.start_turn("again")?
+    assert sent(back, "model") == "gpt-5.4" && sent(back, "effort") == "medium"
+    let _ = feed_text(mut s, "{\"id\":${back.id},\"result\":{\"turn\":{\"id\":\"turn-3\"}}}\n{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-3\",\"status\":\"completed\"}}}\n")
+    // A chosen effort is sent as chosen: Codex decides whether the model has it.
+    let high = s.start_turn("hard", "gpt-5.4-mini", "high")?
+    assert sent(high, "model") == "gpt-5.4-mini" && sent(high, "effort") == "high"
+}
+
+test "with no list, its default is left to Codex on a fresh process, and asked for after another model, is an error" {
+    let s = fresh()
+    let _ = s.start_thread("/workspace")?
+    let _ = feed_text(mut s, "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\",\"turns\":[]}}}\n{\"id\":3,\"error\":{\"code\":-32601,\"message\":\"no list\"}}\n")
+    let first = s.start_turn("hello")?
+    assert sent(first, "model") == "" && sent(first, "effort") == ""
+    let _ = replay(mut s, accepted_fixture())
+    let _ = feed_text(mut s, "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}}\n")
+    let chosen = s.start_turn("next", "gpt-5.4-mini", "")?
+    assert sent(chosen, "model") == "gpt-5.4-mini" && sent(chosen, "effort") == ""
+    let _ = feed_text(mut s, "{\"id\":${chosen.id},\"result\":{\"turn\":{\"id\":\"turn-2\"}}}\n{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-2\",\"status\":\"completed\"}}}\n")
+    assert (try s.start_turn("back")).err() == .Some(Error.NoDefault)
+}
+
+test "a model Codex refuses in turn/start is its own no, in its own words, and nothing runs" {
+    let s = ready()?
+    let req = s.start_turn("hello", "gpt-nope", "")?
+    let out = feed_text(mut s, "{\"id\":${req.id},\"error\":{\"code\":-32602,\"message\":\"model gpt-nope is not available\"}}\n")
+    assert out.events == [agent.Event.TurnRefused { request_id: req.id, reason: "model gpt-nope is not available" }]
+    assert s.start_turn("again")?.id == req.id + 1
+}
+
+test "what runs is what Codex says: the thread's settings for the turn running, and a reroute" {
+    let s = ready()?
+    let req = s.start_turn("hello")?
+    let started = feed_text(mut s, "{\"method\":\"thread/settings/updated\",\"params\":{\"threadId\":\"thread-1\",\"threadSettings\":{\"model\":\"gpt-5.4\",\"effort\":\"medium\"}}}\n{\"id\":${req.id},\"result\":{\"turn\":{\"id\":\"turn-1\"}}}\n")
+    assert ran_of(started.events) == [("turn-1", "gpt-5.4", "medium")]
+    let changed = feed_text(mut s, "{\"method\":\"thread/settings/updated\",\"params\":{\"threadId\":\"thread-1\",\"threadSettings\":{\"model\":\"gpt-5.4\",\"effort\":\"high\"}}}\n")
+    assert ran_of(changed.events) == [("turn-1", "gpt-5.4", "high")]
+    let moved = feed_text(mut s, "{\"method\":\"model/rerouted\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"fromModel\":\"gpt-5.4\",\"toModel\":\"gpt-5.4-safe\",\"reason\":\"highRiskCyberActivity\"}}\n")
+    assert ran_of(moved.events) == [("turn-1", "gpt-5.4-safe", "high")]
+    // Another thread's say is not this one's.
+    let other = feed_text(mut s, "{\"method\":\"model/rerouted\",\"params\":{\"threadId\":\"thread-9\",\"turnId\":\"t\",\"fromModel\":\"a\",\"toModel\":\"b\",\"reason\":\"highRiskCyberActivity\"}}\n")
+    assert other.events.is_empty()
+}

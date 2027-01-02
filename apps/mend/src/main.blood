@@ -160,12 +160,12 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
         match cmd {
             .ProjectAdd { name, repositories, json, shared } => project_add(mut io, at, name, repositories, json, shared)?,
             .ProjectList { json } => project_list(mut io, at, json)?,
-            .Codex { project, json, agent, approvals, .. } => codex(mut io, at, project, prompt, json, agent, approvals)?,
+            .Codex { project, json, agent, approvals, model, effort, .. } => codex(mut io, at, project, prompt, json, agent, approvals, model, effort)?,
             .Answer { session, request, decision, answers, json } => answer(mut io, at, session, request, decision, answers, json)?,
             .ConnectReady { agent, kind, endpoint } => connect_send(mut io, at, agent, kind, secret, endpoint)?,
             .Logins { json } => logins(mut io, at, json)?,
             .LoginsRemove { agent, host } => logins_remove(mut io, at, agent, host)?,
-            .Send { session, json, .. } => send(mut io, at, session, prompt, json)?,
+            .Send { session, json, model, effort, .. } => send(mut io, at, session, prompt, json, model, effort)?,
             .Attach { session, json } => attach(mut io, at, session, json)?,
             .Rename { session, title } => rename(mut io, at, session, title)?,
             .Stop { session, json, save, wait } => if save { stop_save(mut io, at, session, json, wait)? } else { stop(mut io, at, session, json)? },
@@ -444,7 +444,7 @@ pub fn find_session(mut io: Io, at: Endpoint, wanted: str) -> (api.Session, str)
 
 /// `mend codex`.
 /// `mend codex` and `mend claude`.
-priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, agent: str, approvals: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, agent: str, approvals: bool, model: str = "", effort: str = "") -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let projects = list_projects(mut io, at)?
     let project = match pick_project(projects, wanted) {
         .One { index } => projects.get_cloned(index) ?? fail done(1),
@@ -477,7 +477,7 @@ priv fn codex(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, ag
     }
     // From here the server changes things, so a first Ctrl-C waits to hear what it did.
     io.hold = true
-    let draft = api.SessionDraft { project_id: project.id.clone(), title: "", agent: agent.clone(), approvals }
+    let draft = api.SessionDraft { project_id: project.id.clone(), title: "", agent: agent.clone(), approvals, model: model.clone(), effort: effort.clone() }
     let session = call_json<api.Session>(mut io, at.with_operation()?, .Post, api.Route.CreateSession.pattern(), std.json.encode(draft), 201)?
     let short = short_ids([session.id.clone()]).get_cloned(0) ?? ""
     let who = if agent == "claude" { "Claude" } else { "Codex" }
@@ -497,17 +497,17 @@ priv fn rename(mut io: Io, at: Endpoint, wanted: str, title: str) -> u8 needs { 
 }
 
 /// `mend send`.
-priv fn send(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+priv fn send(mut io: Io, at: Endpoint, wanted: str, prompt: str, json: bool, model: Option<str> = .None, effort: Option<str> = .None) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     io.hold = true
-    send_and_follow(mut io, at, session, short, prompt, json)?
+    send_and_follow(mut io, at, session, short, prompt, json, model, effort)?
 }
 
 /// Sends `prompt` to `session`, then follows the turn it made. `session.last_seq` was read
 /// before the prompt went, so every event of the new turn comes after it.
-priv fn send_and_follow(mut io: Io, at: Endpoint, session: api.Session, short: str, prompt: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+priv fn send_and_follow(mut io: Io, at: Endpoint, session: api.Session, short: str, prompt: str, json: bool, model: Option<str> = .None, effort: Option<str> = .None) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let path = api.Route.SendPrompt.path_for(session.id)
-    let body = std.json.encode(api.PromptDraft { text: prompt.clone() })
+    let body = std.json.encode(api.PromptDraft { text: prompt.clone(), model: model.clone(), effort: effort.clone() })
     let sent = try call_json<api.Turn>(mut io, at.with_operation()?, .Post, path, body, 202)
     let turn = match move sent {
         .Ok(t) => t,

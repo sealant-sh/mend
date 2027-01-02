@@ -70,6 +70,12 @@ export interface Turn {
   readonly items: ReadonlyMap<string, Item>;
   readonly requests: ReadonlyMap<string, Request>;
   readonly usage: EventData["turn.usage"]["usage"] | null;
+  /** What its prompt chose it to run on, "" each for the agent's default. */
+  readonly model: string;
+  readonly effort: string;
+  /** What it runs on as the agent says it, "" until it says; `ranEffort` "" where it never does. */
+  readonly ranModel: string;
+  readonly ranEffort: string;
 }
 
 /** Something that happened to the session between turns, in words a person reads. */
@@ -177,6 +183,21 @@ const pullWords = (forge: string, state: string, n: number | undefined, head: st
   }
 };
 
+/**
+ * What a turn ran on, in words, once its agent says it: and what its prompt asked for, when that
+ * differs (an alias the agent resolved, a reroute by the provider). "" before the agent says.
+ */
+export const modelWords = (t: Pick<Turn, "model" | "effort" | "ranModel" | "ranEffort">): string => {
+  if (t.ranModel === "") return "";
+  const effort = t.ranEffort !== "" ? t.ranEffort : t.effort;
+  const ran = effort === "" ? `Ran on ${t.ranModel}.` : `Ran on ${t.ranModel}, ${effort} effort.`;
+  const otherModel = t.model !== "" && t.model !== t.ranModel;
+  const otherEffort = t.effort !== "" && t.ranEffort !== "" && t.effort !== t.ranEffort;
+  if (!otherModel && !otherEffort) return ran;
+  const asked = [t.model, t.effort === "" ? "" : `${t.effort} effort`].filter((w) => w !== "").join(", ");
+  return `${ran} Asked for ${asked}.`;
+};
+
 /** The conversation after event `e`. An event already folded (a stream that follows on) changes nothing. */
 export const fold = (c: Conversation, e: SessionEvent): Conversation => {
   if (e.seq <= c.lastSeq) return c;
@@ -193,7 +214,7 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
   switch (e.kind) {
     case "turn.queued": {
       if (c.turns.has(e.data.turn_id)) return c;
-      const turn: Turn = { id: e.data.turn_id, ordinal: e.data.ordinal, prompt: e.data.prompt, phase: "queued", outcome: "", reason: "", parts: [], items: new Map(), requests: new Map(), usage: null };
+      const turn: Turn = { id: e.data.turn_id, ordinal: e.data.ordinal, prompt: e.data.prompt, phase: "queued", outcome: "", reason: "", parts: [], items: new Map(), requests: new Map(), usage: null, model: e.data.model ?? "", effort: e.data.effort ?? "", ranModel: "", ranEffort: "" };
       const turns = new Map(c.turns);
       turns.set(turn.id, turn);
       return { ...c, turns, entries: [...c.entries, { kind: "turn", id: turn.id }] };
@@ -225,6 +246,8 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
       });
     case "turn.usage":
       return withTurn(c, e.data.turn_id, (t) => ({ ...t, usage: e.data.usage }));
+    case "turn.model":
+      return withTurn(c, e.data.turn_id, (t) => ({ ...t, model: e.data.model ?? t.model, effort: e.data.effort ?? t.effort, ranModel: e.data.ran_model, ranEffort: e.data.ran_effort ?? "" }));
     case "turn.request":
       return withTurn(c, e.data.turn_id, (t) => {
         const r = e.data.request;

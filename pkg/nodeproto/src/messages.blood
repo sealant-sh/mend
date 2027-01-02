@@ -20,8 +20,10 @@ namespace nodeproto
 /// shell again (`Terminal.attach`, `TermOut.Replay`, `TermOut.Live`, `TermIn.Taken`): a node before it would start
 /// a second shell of the terminal's id, and refuse it. 27: every repository of the session's
 /// project (`Run.repos`), which a node before it would bring in only the first of
-/// (docs/blood-repositories.md).
-pub const VERSION: u8 = 28
+/// (docs/blood-repositories.md). 29: a turn's model and effort (`Run.model`, `Run.effort`,
+/// `Run.named`) and what it ran on (`Body.Ran`): a node before it would run every turn on the
+/// agent's default.
+pub const VERSION: u8 = 29
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -146,6 +148,9 @@ pub enum Body {
     Item { id: str, kind: str, status: str, agent_type: str, title: str, text: str, failed: bool, data: str, cut: bool }
     /// The turn's tokens so far, as the agent counts them: the latest replaces the earlier ones.
     Usage { input: u64, output: u64, cached: u64, reasoning: u64 }
+    /// What the turn runs on, as the agent says it: the latest replaces the earlier ones. `effort`
+    /// is "" where the agent does not say it.
+    Ran { model: str, effort: str }
     /// The agent waits for the person: `ask` is `approval` or `question`, `kind` what it is about.
     /// `id` is the node's name for it, unique in the session.
     Request { id: str, ask: str, kind: str, title: str, reason: str, questions: Vec<Question>, data: str }
@@ -237,8 +242,9 @@ pub enum ToNode {
     /// `project`: the session's project, whose repository `repo` is, for what the node may keep of
     /// it (`Kept`); '' from a server that says none. `repos`: every repository of the project, in
     /// its order, when it has more than one; `repo` and `repo_was` are still the first's, so a turn
-    /// of one reads as it always did.
-    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<RunRepo> = [] }
+    /// of one reads as it always did. `model` and `effort`: what the turn runs on, "" each for the
+    /// agent's default, as its prompt chose them; never on a command line.
+    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<RunRepo> = [], model: str = "", effort: str = "" }
     /// Stop this turn. A node that never had it records it as stopped, so it never runs it.
     Interrupt { session: str, turn: str }
     /// The server has every entry of the session's log up to `upto`.
