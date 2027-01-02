@@ -12,6 +12,7 @@ mend.a command's requests carry one traceparent, and its id is the one --verbose
 mend.a container or volume is gone only when docker's listing answered without it
 mend.a deleted session ends the follow, whichever turn is followed, once
 mend.a dropped stream resumes after the last event seen, and prints nothing twice
+mend.a first sign-in link is said with whom it signs in as, and a line that isn't one is said as nothing
 mend.a line that went is tried again with growing waits for a minute, and stopped at once by a refusal or a terminal gone
 mend.a load leaves out the names --skip gives and stores --rename's under their new names, and its refusal prints the command that stores the rest
 mend.a log stays under twice its limit, keeps everything written last, and is for its owner alone
