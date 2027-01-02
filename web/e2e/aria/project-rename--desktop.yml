@@ -42,7 +42,7 @@
   - region "Who sees it":
     - heading "Who sees it" [level=2]
     - paragraph: Only you see it
-    - text: Its sessions too. Shared, everyone in the organization would see it and read its sessions.
+    - text: You alone read its sessions. Turn this on to share it with everyone in the organization.
     - switch "Shared with everyone in the organization"
   - region "Network":
     - heading "Network" [level=2]
