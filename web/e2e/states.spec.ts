@@ -139,9 +139,37 @@ const STATES: ReadonlyArray<State> = [
   {
     name: "sign-in",
     says: "Sign in, as a signed-out visit finds it",
-    reach: async ({ page, server }) => {
+    reach: async ({ page, server, ada }) => {
+      // Someone has a password here: the ordinary page, with no first-time line.
+      expect(ada.login).toBe("ada");
       await page.goto(`${server.url}/sign-in`);
       await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+      await expect(page.getByText(/^No account\?/)).toBeVisible();
+    },
+  },
+  {
+    name: "sign-in-first-time",
+    says: "Sign in on a server nobody has a password on yet: where the first sign-in link comes from",
+    reach: async ({ page, server }) => {
+      await page.goto(`${server.url}/sign-in`);
+      await expect(page.getByText(/^First time here\?/)).toBeVisible();
+    },
+  },
+  {
+    name: "first-sign-in",
+    says: "The first sign-in link mend server start prints: choose your password, as whom",
+    reach: async ({ page, server }) => {
+      await page.goto(`${server.url}/reset?first=ada#${"ab".repeat(32)}`);
+      await expect(page.getByRole("heading", { name: "Choose your password" })).toBeVisible();
+    },
+  },
+  {
+    name: "settings-organization",
+    says: "Settings › Organization: its name, and Rename… for an owner",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/settings/organization`);
+      await expect(page.getByText("Ada Lovelace's team", { exact: true })).toBeVisible();
     },
   },
   {
