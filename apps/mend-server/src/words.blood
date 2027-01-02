@@ -112,6 +112,7 @@ pub fn words() -> Vec<str> {
         // What a look at an address before a project is added found (`api.AddressCheck.reach`).
         "readable",
         "private",
+        "login_refused",
         "not_found",
         "unreachable",
         "unclear",

@@ -367,7 +367,7 @@ priv fn project_add(mut io: Io, at: Endpoint, name: str, repositories: Vec<str>,
 pub fn address_words(c: api.AddressCheck) -> str {
     if c.words.is_empty() || c.reach == "readable" || c.reach == "local" { return "" }
     let said = "${clean_text(c.words)}."
-    if c.reach != "private" || c.host.is_empty() { return said }
+    if (c.reach != "private" && c.reach != "login_refused") || c.host.is_empty() { return said }
     refused_text(said, api.forge_connect_command(if c.host.contains("gitlab") { "gitlab" } else { "github" }, c.host))
 }
 

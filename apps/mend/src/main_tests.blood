@@ -58,5 +58,7 @@ test "project add says what the look at an address found, with the command that 
     assert private.starts_with("forge.test:8443 needs a login to read it.")
     assert private.contains("mend connect github --host forge.test:8443")
     assert address_words(api.AddressCheck { reach: "private", host: "gitlab.com", words: "gitlab.com needs a login to read it" }).contains("mend connect gitlab")
+    let refused = address_words(api.AddressCheck { reach: "login_refused", host: "github.com", words: "github.com didn't accept your Git login: it may have expired. Connect it again" })
+    assert refused.starts_with("github.com didn't accept your Git login: it may have expired. Connect it again.") && refused.contains("mend connect github")
     assert address_words(api.AddressCheck { reach: "unreachable", host: "nowhere.test", words: "Mend couldn't reach nowhere.test: its name has no address" }) == "Mend couldn't reach nowhere.test: its name has no address."
 }

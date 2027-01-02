@@ -49,7 +49,7 @@ export const schemeProblem = (url: string): { readonly words: string; readonly m
 export const asksFirst = (c: AddressCheck): boolean => c.reach === "not_found" || c.reach === "unreachable";
 
 /** A look worth saying on the new project's page: it needs a login, or couldn't tell. */
-const noted = (c: AddressCheck): boolean => c.reach === "private" || c.reach === "unclear";
+const noted = (c: AddressCheck): boolean => c.reach === "private" || c.reach === "login_refused" || c.reach === "unclear";
 
 const notes = new Map<string, AddressCheck>();
 

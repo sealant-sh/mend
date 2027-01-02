@@ -63,6 +63,10 @@ class Forge(http.server.BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "-")
         private = self.headers.get("PRIVATE-TOKEN", "-")
         seen(f"GET {self.path} host={self.headers.get('Host', '-')} auth={auth} private={private}")
+        # A repository under expired/ stands for one the forge no longer takes the login for: 401
+        # to any login, as GitHub answers a token that expired or was revoked, and 401 to none.
+        if "/info/refs" in self.path and self.path.startswith("/expired/"):
+            return self.answer(401, "Bad credentials", [("Content-Type", "text/plain")])
         if self.path == "/api/v3/user":
             token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
             gitlab = False

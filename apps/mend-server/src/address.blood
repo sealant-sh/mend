@@ -80,7 +80,8 @@ priv fn look_at(f: Forges, u: forge.RepoUrl, auth: std.Redacted<str>) -> forge.L
     let got = try objstore.fetch("GET", at, headers, none.view_of(), gitdata.ADVERT_MAX, CHECK_MS)
     match move got {
         .Ok(r) => {
-            if r.status == 401 || r.status == 403 || r.status == 404 { return .Refused }
+            if r.status == 401 { return .Unauthorized }
+            if r.status == 403 || r.status == 404 { return .Refused }
             let kind = egress.ascii_lower(r.header("Content-Type") ?? "")
             if r.status == 200 && kind.contains("application/x-git-upload-pack-advertisement") { return .Git }
             .Other { why: "${r.status}, not as git answers" }
