@@ -108,6 +108,12 @@ pub fn create_args(owner: str, spec: runtime.Spec, net: str) -> Vec<str> {
         a.push("--cpus")
         a.push("${spec.cpus}")
     }
+    // A test's hooks for the guest, and only the guest's own (`Spec.guest_env`).
+    for e in spec.guest_env {
+        if !e.starts_with("MEND_GUEST_") || !e.contains("=") { continue }
+        a.push("--env")
+        a.push(e.clone())
+    }
     a.push("--entrypoint")
     a.push(GUEST_PATH.clone())
     a.push(spec.image.clone())

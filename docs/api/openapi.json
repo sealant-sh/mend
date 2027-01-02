@@ -17574,7 +17574,8 @@
       "store_slow",
       "network_policy",
       "image_preparing",
-      "image_failed"
+      "image_failed",
+      "checkpointing"
     ],
     "waiting_on": [
       "request",

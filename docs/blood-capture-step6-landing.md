@@ -23,6 +23,18 @@ written before the code that covers them.
                                                        fast-forward to mend/<name>
 ```
 
+- **A turn's checkpoint saves the repository alone** (2 January 2027). The mark is the `repo`
+  chain's save and waits only for a worker of that chain, never for a build directory's, whose
+  first save may take minutes. Its answer is the `repo` chain's head, which is all a checkpoint
+  reads (`pkg/store` makes a checkpoint of a `repo` capture alone, and a restore takes each chain's
+  own newest). If it has not come 10 s after the turn ended (`CHECKPOINT_SAY_MS`), the node writes
+  `Saving` in the turn's log (node protocol 30), and the session waits with the code
+  `checkpointing` ("the agent has finished; its checkpoint is being saved"): its summary reads
+  `waiting`, not `running`, the CLI says so, and the console's inbox says "Finished, saving its
+  checkpoint". The turn's end takes the wait back. A worker that waits on the disk for 5 min, or
+  is ended and not reaped, answers the checkpoints that wait for it ("the disk is not answering")
+  and is left, so the turn settles with "no checkpoint" and why.
+
 - **`pkg/gitdata`** (pure): a repository read as bytes, each parser bounded and refusing what git
   would refuse: object ids (SHA-1 and SHA-256), loose refs and `HEAD`, `packed-refs`, `.git` files,
   `shallow`, the config (no include is ever followed), the index (versions 2 to 4; a split or sparse

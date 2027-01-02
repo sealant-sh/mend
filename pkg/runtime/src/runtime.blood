@@ -56,6 +56,9 @@ pub struct Spec {
     /// The `traceparent` the launch is part of, '' for none: what it starts (a runner, a proxy)
     /// gets it as `TRACEPARENT`.
     pub trace: str = ""
+    /// For tests only (`MEND_NODE_TEST_GUEST_ENV`): `MEND_GUEST_…=value` settings the guest starts
+    /// with, as its test hooks read them. Docker's runtime sets them; a microVM's does not.
+    pub guest_env: Vec<str> = []
 }
 
 /// What a workspace may reach through its proxy. Standard lets any public destination through;

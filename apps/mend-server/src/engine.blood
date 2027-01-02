@@ -1401,6 +1401,7 @@ priv fn entry_kind(b: nodeproto.Body) -> str {
         .Text { .. } => "text",
         .Ended { .. } => "ended",
         .Checkpoint { .. } => "checkpoint",
+        .Saving => "saving",
         .Base { .. } => "base",
         .Thread { .. } => "thread",
         .Item { .. } => "item",

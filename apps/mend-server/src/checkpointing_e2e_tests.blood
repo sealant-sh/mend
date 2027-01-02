@@ -1,0 +1,99 @@
+namespace mend.server
+
+// A turn's end and its checkpoint, on a real node and guest in Docker: the checkpoint is the
+// repository's save alone, so a build directory's save held still does not hold the turn; and a
+// checkpoint that takes longer than 10 s says so, the session reading `waiting` with
+// `checkpointing` in place of `running`, until the turn settles.
+
+/// What the guest's test hook file (`MEND_GUEST_TEST_STALL_FILE`, `/tmp/stall`) says in session
+/// `sid`'s workspace.
+priv fn stall_left(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    match try in_workspace(r, sid, "root", "cat /tmp/stall 2>/dev/null || echo none") { .Ok(o) => o.stdout.trim(), .Err(e) => std.text.show(e) }
+}
+
+/// How many holds session `sid`'s stand-in has gone into.
+priv fn holds_in(r: Rig, sid: str) -> u64 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    match try in_workspace(r, sid, "agent", "grep -c '^held ' /tmp/fake-codex.hold 2>/dev/null || echo 0") { .Ok(o) => std.num.parse_u64(o.stdout.trim()) ?? 0, .Err(_) => 0 }
+}
+
+/// Whether the session's events hold a `session.waiting` with the checkpoint's words.
+priv fn said_checkpointing(seen: [Seen]) -> bool {
+    seen.any({ e => e.kind == "session.waiting" && e.data.contains(api.CHECKPOINTING_WORDS) })
+}
+
+@tag("db")
+@timeout(ms: 1_200_000)
+test "a turn's checkpoint waits for no build directory's save, and one that takes longer than 10 s says the agent has finished and its checkpoint is being saved" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "a turn's checkpoint waits for no build directory's save, and one that takes longer than 10 s says the agent has finished and its checkpoint is being saved"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = bg_server(r, port, server_log, 0)?
+        // A worker of the guest held still stays so for 25 s, then is ended and its save asked again.
+        let hooks = "MEND_NODE_TEST_GUEST_ENV=MEND_GUEST_TEST_STALL_MS=25000 MEND_GUEST_TEST_STALL_FILE=/tmp/stall"
+        let node = try bg_node_with(r, port, node_log, [], [hooks])
+        let ran = try {
+            check(mut failures, wait_said(node_log, "MEND_NODE_TEST_GUEST_ENV is set", 1, 60_000), "the node says at start that its test hook is set")
+            // A repository with a build directory, and a turn held open while the test sets up.
+            let repo = rig_path(r, "repo")
+            std.sys.Fs.make_dir_all(std.path.join(repo, "node_modules/pkg"))?
+            std.sys.Fs.write(std.path.join(repo, ".gitignore"), std.bytes.of_str("node_modules/\n"))?
+            std.sys.Fs.write(std.path.join(repo, "node_modules/pkg/a.js"), std.bytes.of_str("one\n"))?
+            std.sys.Fs.write(std.path.join(repo, "codex-hold"), std.bytes.of_str("held\n"))?
+            make_repo(repo, "normal", 10)?
+            let sid = session_on(port, r.key, repo, mut failures)?
+
+            // 1. A build directory's save held still while the turn ends: the turn settles in
+            //    seconds, with its checkpoint, and no wait is said.
+            let t1 = prompt(port, r.key, sid, "one", mut failures)?
+            check(mut failures, until_ms(300_000, { => held_said(r, sid) }), "the first turn is in its hold")
+            let _ = in_workspace(r, sid, "root", "printf '1 bulk\\n' > /tmp/stall && printf 'two\\n' >> /workspace/repo/node_modules/pkg/a.js")?
+            check(mut failures, until_ms(240_000, { => stall_left(r, sid).starts_with("0") }), "the build directory's save takes the hold: ${stall_left(r, sid)}")
+            let t0 = now_ns()
+            check(mut failures, let_go(r, sid), "the first turn is let go")
+            let s1 = read_until_settled(port, r.key, sid, t1, 120_000)?
+            let took1 = (now_ns() - t0) / 1_000_000
+            check(mut failures, turn_text(s1.view_of(), t1).1 == "completed", "the first turn completed")
+            check(mut failures, took1 < 10_000, "with a build directory's save held still, the turn ended in $took1 ms")
+            check(mut failures, !said_checkpointing(s1.view_of()), "and said nothing of its checkpoint")
+            check(mut failures, !(std.sys.Fs.read_text(node_log) ?? "").contains("no checkpoint after turn $t1"), "and it has its checkpoint")
+            std.sys.Stdio.eprintln("checkpointing: with a build directory's save held still, a turn ended in $took1 ms")
+
+            // 2. The repository's own save held still once: the node says at 10 s that the agent has
+            //    finished and its checkpoint is being saved; the session reads waiting, not running;
+            //    the guest ends the still worker at 25 s, saves again, and the turn settles.
+            let _ = in_workspace(r, sid, "root", "printf '1 repo\\n' > /tmp/stall && touch /workspace/repo/codex-hold")?
+            let t2 = prompt(port, r.key, sid, "two", mut failures)?
+            // (A save of the repository the touch starts may take the hold before the checkpoint
+            // does: the checkpoint waits for that worker then, which is the same wait.)
+            check(mut failures, until_ms(300_000, { => holds_in(r, sid) >= 2 }), "the second turn is in its hold")
+            let t0b = now_ns()
+            check(mut failures, let_go(r, sid), "the second turn is let go")
+            let waiting = until_ms(60_000, { => match (try call(port, "GET", "/sessions", r.key, "")).ok() { .Some(x) => x.body.contains("\"waiting_reason\":\"${api.Waiting.Checkpointing.code()}\""), .None => false } })
+            let said_at = (now_ns() - t0b) / 1_000_000
+            check(mut failures, waiting, "the list says the session waits with checkpointing, after $said_at ms")
+            check(mut failures, said_at >= 9_000, "not before the checkpoint had 10 s: $said_at ms")
+            let s2 = read_until_settled(port, r.key, sid, t2, 300_000)?
+            let took2 = (now_ns() - t0b) / 1_000_000
+            check(mut failures, turn_text(s2.view_of(), t2).1 == "completed", "the second turn completed")
+            check(mut failures, said_checkpointing(s2.view_of()), "its events say the agent has finished and its checkpoint is being saved")
+            let after = call(port, "GET", "/sessions", r.key, "")?
+            check(mut failures, !after.body.contains("\"waiting_reason\":\"${api.Waiting.Checkpointing.code()}\""), "the wait went with the turn's end")
+            check(mut failures, !(std.sys.Fs.read_text(node_log) ?? "").contains("no checkpoint after turn $t2"), "and the turn has its checkpoint, saved again")
+            std.sys.Stdio.eprintln("checkpointing: a checkpoint held once was said waiting after $said_at ms, and the turn ended after $took2 ms")
+        }
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        check(mut failures, node.is_ok() && ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node said:\n${std.sys.Fs.read_text(node_log) ?? ""}\nserver said:\n${std.sys.Fs.read_text(server_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}

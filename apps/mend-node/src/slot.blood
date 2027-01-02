@@ -147,6 +147,8 @@ pub struct Serve {
     pub no_keep: bool = false
     /// `MEND_NODE_TEST_BRIDGE_TOKENS` (`Want.keep_tokens`).
     pub test_bridge_tokens: str = ""
+    /// `MEND_NODE_TEST_GUEST_ENV` (`test_guest_env`): the guest's own test hooks.
+    pub test_guest_env: Vec<str> = []
     /// `MEND_NODE_TEST_CLONE_TRACE`: a path in the workspace a start's own `git clone` writes
     /// `GIT_TRACE2_PERF` to, for a test that times it. '' in production.
     pub test_clone_trace: str = ""
@@ -907,7 +909,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         // comes meanwhile waits in the inbox, since nothing from here to `drive`'s `has_work`
         // reads it, and the loop opens again for it with the code. Keep it so: a read of the inbox
         // in between would run that turn on a workspace with no code.
-        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), repos: s.st.repos.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true, code_later: !has_work(s), project: s.st.project.clone(), keep_root: if s.cfg.no_keep { "" } else { s.cfg.ctx.root.clone() }, keep_guest: s.cfg.ctx.guest.clone(), keep_path: s.cfg.ctx.path.clone(), keep_tokens: s.cfg.test_bridge_tokens.clone(), clone_trace: s.cfg.test_clone_trace.clone() }
+        let w = Want { id: s.st.workspace.clone(), image: s.cfg.image.clone(), repo: s.st.repo.clone(), repo_was: s.st.repo_was.clone(), repos: s.st.repos.clone(), user: s.node_user.clone(), access: launch_access, secrets, git, lend_version, trace: under, session: s.st.session.clone(), end_in_start: s.cfg.end_in_start.clone(), served: true, code_later: !has_work(s), project: s.st.project.clone(), keep_root: if s.cfg.no_keep { "" } else { s.cfg.ctx.root.clone() }, keep_guest: s.cfg.ctx.guest.clone(), keep_path: s.cfg.ctx.path.clone(), keep_tokens: s.cfg.test_bridge_tokens.clone(), clone_trace: s.cfg.test_clone_trace.clone(), guest_env: s.cfg.test_guest_env.clone() }
         let opened = try prepare(s.cfg, s.st.session, s.st.workspace, move w)
         start.end_with(if opened.is_ok() { .Ok } else { .Error }, [])
         match move opened {

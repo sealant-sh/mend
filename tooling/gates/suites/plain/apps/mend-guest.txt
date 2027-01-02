@@ -1,6 +1,7 @@
 # The tests of apps/mend-guest that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 guest.a JDK store gets the workspace CA under an alias of its own, with the store's own password, once
+guest.a checkpoint waits only for the repository's own worker, and every other save asked for waits for any
 guest.a container's programs are sent to the forwarder in both spellings, and one may choose another proxy
 guest.a fold planned before the oldest was taken is dropped, never folded into what ships
 guest.a full segment rotates and the one before it is retired

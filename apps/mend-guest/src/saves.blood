@@ -457,16 +457,18 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
 
 /// For tests (`MEND_GUEST_TEST_STALL_FILE`): a worker that finds a count above 0 in that file takes
 /// one from it and then sits still, reading, writing and computing nothing, until it is ended.
-/// With `MEND_GUEST_TEST_STALL_CHAIN`, only a worker of a chain whose name starts so.
+/// With `MEND_GUEST_TEST_STALL_CHAIN`, or a second word in the file (`N PREFIX`), only a worker of a
+/// chain whose name starts so.
 priv fn stall_for_tests(chain: str) needs { std.sys.Env, std.sys.Fs, Sys } {
     let path = std.sys.Env.var("MEND_GUEST_TEST_STALL_FILE") ?? ""
     if path.is_empty() { return }
-    let only = std.sys.Env.var("MEND_GUEST_TEST_STALL_CHAIN") ?? ""
+    let words = (std.sys.Fs.read_text(path) ?? "").trim().split(" ")
+    let only = words.get_cloned(1) ?? (std.sys.Env.var("MEND_GUEST_TEST_STALL_CHAIN") ?? "")
     if !only.is_empty() && !chain.starts_with(only) { return }
-    let n: Option<u64> = try std.num.parse_u64((std.sys.Fs.read_text(path) ?? "").trim())
+    let n: Option<u64> = try std.num.parse_u64(words.get_cloned(0) ?? "")
     let left = n ?? 0
     if left == 0 { return }
-    let _ = try std.sys.Fs.write(path, std.bytes.of_str("${left - 1}\n")) // discard: a test's hook; its test reads what the guest says of the stall
+    let _ = try std.sys.Fs.write(path, std.bytes.of_str("${left - 1}${if words.len() > 1 { " $only" } else { "" }}\n")) // discard: a test's hook; its test reads what the guest says of the stall
     // Until it is ended: no worker sits here for ever in a run people use, which sets no file.
     while true { let _ = Sys.sleep_ms(3_600_000) }
 }
