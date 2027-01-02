@@ -1,7 +1,7 @@
 # A project of several repositories
 
-4.2c, SLNT-1792. A project holds up to 16 repositories (`api.MAX_REPOSITORIES`), but a session
-is refused unless its project has exactly one. This page says how a session takes several, as ADR
+4.2c, SLNT-1792. A project holds up to 16 repositories (`api.MAX_REPOSITORIES`), and a session
+takes from 1 to 8 (`SESSION_REPOS_MAX`). This page says how a session takes several, as ADR
 0032 (Mend on `main`, accepted 2026-12-27) decided it for the TypeScript Mend. The rules are:
 
 - one directory for each repository;
@@ -39,10 +39,10 @@ The design was approved by the orchestrator on 2027-01-01, and is built in five 
   consent rule and the proxy already take every repository of a project.
 - **Limits.** 8 repositories a session to begin with. A project stored with 9 to 16 is told so when
   a session is made, with what to do, never at the migration (`session_repos_refusal`).
-- **Not offered until it is whole.** Until each repository's saves, checkpoints and landing are built
-  (PRs 3 to 5), a session of a project of several is refused as it is now, in words that say what
-  to do. A test makes one with `MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1`, which the server says at
-  its start, as it says each of its test hooks.
+- **Offered once whole.** While PRs 2 to 5 were being built, sessions of several were behind
+  `MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1`. With saves, checkpoints, diffs, landing, pull
+  requests, console views and stale exports all landed (PRs 1 to 5c), the gate is removed: any
+  project of 1 to 8 repositories can make a session.
 - **A repository's own rules and settings.** The agent starts above the repositories, so it loads
   less of each than it does of the one repository it starts in today (below). So:
   - the note names each repository's rules file that is there (`AGENTS.md`, `CLAUDE.md`), and says
@@ -164,9 +164,9 @@ Nothing else changes. A session still needs a project with exactly one repositor
   node takes them with the session's first turn only, and keeps them (`SessionState.repos`,
   `session_repos_after`): a session of one stays one whatever a later turn names, and a repository
   added to the project later joins new sessions only.
-- **Who may make one.** `session_repos_refusal`: a project of one, as always; of 2 to 8 only where
-  `MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1` says, which the server says at its start, until PR 5;
-  of 9 to 16 never, in words that give the 8 and the command to make a project of fewer.
+- **Who may make one.** `session_repos_refusal`: originally gated on `MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1`
+  during PRs 2–5; now any project of 1 to 8 repositories is accepted, while 0 or 9 to 16 are
+  refused in words that give the limit of 8 and the command to make a project of fewer.
 - **A project of one** goes through `bring_code` into `REPO` as it always did: `KeepAt.at` is "",
   so `dir_of` is `REPO`, and its time on the forge is its own 20 s.
 - **Several** (`bring_all`, apps/mend-node/src/several.blood):
@@ -523,3 +523,13 @@ the machine, 2b, or two at a time, is worth building then.
   `several_export_e2e_tests` (two nodes, stand-in GitHub forge, committed and uncommitted work
   across `app` and `web`, removed `pub` marked `gone`, `mend export`, discard preview, login
   removal refusal, and zero token leaks).
+
+## Un-gating (after 5a, 5b, 5c)
+
+- Removed `MEND_SERVER_TEST_SEVERAL_REPOSITORIES` (`SEVERAL_ENV`, `Hub.several`, startup warning)
+  so projects with 1 to 8 repositories can create sessions directly without a test flag.
+- Extended `AGENTS.md` note detection (`NOTE_LOOK` / `RepoNote.settings`) to also note when a
+  repository has `.claude/settings.json` or `.claude/settings.local.json` hooks/project settings
+  that are not loaded automatically in a workspace of several repositories.
+- Per-repository MCP server lifting (3b) and the console's multi-repository Add project dialog /
+  optional session MCP notice follow separately.

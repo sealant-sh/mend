@@ -52,7 +52,7 @@ test "a first and a second start of 1, 2 and 8 forge repositories, timed" {
         let node_log = rig_path(r, "node.log")
         let started: Option<(u16, Bg, Bg)> = try {
             let port = free_port(r)?
-            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1"], server_log)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
             let node = bg_node_with(r, port, node_log, [], ["MEND_NODE_TEST_BRIDGE_TOKENS=${rig_path(r, "bridge-tokens")}", "MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
             (port, srv, node)
         }
@@ -161,7 +161,7 @@ test "a save and a restore of a session of 8 repositories of 30 MiB, timed" {
             }
         }
         let port = free_port(r)?
-        let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "$SEVERAL_ENV=1"], node_env: [], sid: "", starts: 0 }
+        let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], node_env: [], sid: "", starts: 0 }
         let srv = bg_server_env(s)?
         let node = bg_node_several(r, port, s.node_log, "m1", [])?
         let b = node_b(r)?

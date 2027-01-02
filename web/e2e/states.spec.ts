@@ -40,8 +40,6 @@ interface State {
   readonly keepsChanges?: boolean;
   /** A server whose terminals the stand-in shell answers (`MEND_SERVER_TEST_TERMINALS`). */
   readonly terminals?: boolean;
-  /** A server that accepts sessions of several repositories (`MEND_SERVER_TEST_SEVERAL_REPOSITORIES`). */
-  readonly severalRepositories?: boolean;
   /** What to do once the page is a phone's, before its pictures: home is the inbox there. */
   readonly onPhone?: (page: Page) => Promise<void>;
 }
@@ -2265,7 +2263,6 @@ const STATES: ReadonlyArray<State> = [
     name: "session-change-several",
     says: "Change tab of a 3-repository session: api with 2 files and an opened diff, web unchanged, docs removed, plus files outside every repository",
     keepsChanges: true,
-    severalRepositories: true,
     reach: async ({ page, server, ada, pg, scratch }) => {
       const { sid } = await severalSession(server, ada, pg, scratch, {
         web: "unchanged",
@@ -2285,7 +2282,6 @@ const STATES: ReadonlyArray<State> = [
     name: "session-change-several-refused",
     says: "Change tab of a session of several where web's checkpoint was refused while api's files still open",
     keepsChanges: true,
-    severalRepositories: true,
     reach: async ({ page, server, ada, pg, scratch }) => {
       const { sid } = await severalSession(server, ada, pg, scratch, { web: "refused", docs: "unchanged" });
       await signIn(page, server, ada);
@@ -2300,7 +2296,6 @@ const STATES: ReadonlyArray<State> = [
     name: "session-landing-partial",
     says: "Change tab with a partial multi-repository landing (api pushed, web failed, docs nothing, beside files) and an open pull request grouped under api",
     keepsChanges: true,
-    severalRepositories: true,
     reach: async ({ page, server, ada, pg, scratch }) => {
       const { sid, apiHead } = await severalSession(server, ada, pg, scratch, {
         web: "changed",
@@ -2319,7 +2314,6 @@ const STATES: ReadonlyArray<State> = [
     name: "session-publish-several",
     says: "An agent's multi-repository land consent card: api with a workflow warning and files, web with earlier commits, docs skipped, and beside files",
     keepsChanges: true,
-    severalRepositories: true,
     reach: async ({ page, server, ada, pg, scratch }) => {
       const { op, sid, apiHead, webHead } = await severalSession(server, ada, pg, scratch, { web: "changed", docs: "unchanged" });
       const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Land the checkout fix across repos." })).body.id;
@@ -2383,7 +2377,6 @@ const STATES: ReadonlyArray<State> = [
     name: "session-saves-several",
     says: "Saves tab of a multi-repository session showing The code (api and 2 more) in What is saved",
     keepsChanges: true,
-    severalRepositories: true,
     reach: async ({ page, server, ada, pg, scratch }) => {
       const { sid } = await severalSession(server, ada, pg, scratch);
       await page.route(
@@ -2481,16 +2474,11 @@ const picture = (state: State) =>
     test.info().annotations.push({ type: "says", description: state.says });
   });
 
-for (const state of STATES.filter((s) => s.keepsChanges !== true && s.terminals !== true && s.severalRepositories !== true)) picture(state);
+for (const state of STATES.filter((s) => s.keepsChanges !== true && s.terminals !== true)) picture(state);
 
 test.describe("states of a server that keeps changes", () => {
   test.use({ keepsChanges: true });
-  for (const state of STATES.filter((s) => s.keepsChanges === true && s.severalRepositories !== true)) picture(state);
-});
-
-test.describe("states of a server with several repositories", () => {
-  test.use({ keepsChanges: true, severalRepositories: true });
-  for (const state of STATES.filter((s) => s.severalRepositories === true)) picture(state);
+  for (const state of STATES.filter((s) => s.keepsChanges === true)) picture(state);
 });
 
 test.describe("states of a server with terminals", () => {

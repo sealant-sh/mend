@@ -6,7 +6,7 @@ import { signInAs } from "./api.ts";
 import { type Person, type Postgres, reposOf, type Server } from "./rig.ts";
 
 /**
- * Fixtures for sessions of several repositories (`MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1`):
+ * Fixtures for sessions of several repositories:
  * creates a 3-repository project (`api`, `web`, `docs`), seeds per-repository git commits and
  * checkpoints (`made`, `gone`, `refused`, `beside`), partial landings with `landing_parts`, and
  * per-repository pull requests.

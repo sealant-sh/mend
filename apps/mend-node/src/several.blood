@@ -94,9 +94,10 @@ priv fn names_of(repos: Vec<SessRepo>) -> Vec<str> {
     out
 }
 
-/// What the note reads of each repository in the guest: its branch, the rules files at its top, and
-/// whether it names MCP servers, one record a repository of five NUL-ended fields.
-priv const NOTE_LOOK: str = r#"cd "$0" || exit 0; for r in "$@"; do b=$(git -C "$r" rev-parse --abbrev-ref HEAD 2>/dev/null); a=; [ -f "$r/AGENTS.md" ] && a=1; l=; [ -f "$r/CLAUDE.md" ] && l=1; s=; { [ -f "$r/.mcp.json" ] || [ -f "$r/.codex/config.toml" ]; } && s=1; printf '%s\0%s\0%s\0%s\0%s\0' "$r" "$b" "$a" "$l" "$s"; done"#
+/// What the note reads of each repository in the guest: its branch, the rules files at its top,
+/// whether it names MCP servers, and whether it has Claude hooks/settings, one record a repository
+/// of six NUL-ended fields.
+priv const NOTE_LOOK: str = r#"cd "$0" || exit 0; for r in "$@"; do b=$(git -C "$r" rev-parse --abbrev-ref HEAD 2>/dev/null); a=; [ -f "$r/AGENTS.md" ] && a=1; l=; [ -f "$r/CLAUDE.md" ] && l=1; s=; { [ -f "$r/.mcp.json" ] || [ -f "$r/.codex/config.toml" ]; } && s=1; c=; { [ -f "$r/.claude/settings.json" ] || [ -f "$r/.claude/settings.local.json" ]; } && c=1; printf '%s\0%s\0%s\0%s\0%s\0%s\0' "$r" "$b" "$a" "$l" "$s" "$c"; done"#
 
 /// Writes the note's text ($1) at $2/$3, and links $4 to it.
 priv const NOTE_WRITE: str = r#"printf '%s' "$1" > "$2/$3" && ln -sfn "$3" "$2/$4""#
@@ -118,12 +119,12 @@ priv fn write_note(mut c: guesthost.Conn<runtime.Channel>, w: Want) needs { std.
     }
     let notes: Vec<RepoNote> = []
     let k: u64 = 0
-    while k + 5 <= f.len() {
+    while k + 6 <= f.len() {
         let rules: Vec<str> = []
         if f[k + 2] == "1" { rules.push(NOTE_FILE.clone()) }
         if f[k + 3] == "1" { rules.push(NOTE_LINK.clone()) }
-        notes.push(RepoNote { name: f[k].clone(), branch: f[k + 1].clone(), rules, servers: f[k + 4] == "1" })
-        k += 5
+        notes.push(RepoNote { name: f[k].clone(), branch: f[k + 1].clone(), rules, servers: f[k + 4] == "1", settings: f[k + 5] == "1" })
+        k += 6
     }
     let text = note_text(notes)
     need(exec(mut c, w.user, ["sh", "-c", NOTE_WRITE, "mend-note", text, REPO, NOTE_FILE, NOTE_LINK], "/", [])?, "writing the note")?

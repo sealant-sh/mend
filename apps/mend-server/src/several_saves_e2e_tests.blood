@@ -189,7 +189,7 @@ priv fn several_moved(name: str, first: str) -> bool needs { linux.Sys, std.sys.
             return report(failures)
         },
     }
-    let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "$SEVERAL_ENV=1"], node_env: [], sid: "", starts: 0 }
+    let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], node_env: [], sid: "", starts: 0 }
     let srv = match try bg_server_env(s) {
         .Ok(b) => b,
         .Err(e) => {

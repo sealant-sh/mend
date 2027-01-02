@@ -1,7 +1,7 @@
 namespace mend.server
 
-// A session of a project of several repositories (docs/blood-repositories.md), made in a test
-// only (`MEND_SERVER_TEST_SEVERAL_REPOSITORIES`): each repository comes into its own directory of
+// A session of a project of several repositories (docs/blood-repositories.md): each repository
+// comes into its own directory of `/workspace/repo/<name>`, with the note and links; a start that
 // `/workspace/repo`, one after another; the note and the links are there; the first that fails ends
 // the start by its name, and the next start is clean; a stop between two ends the start there; and
 // the start's time on the forge is one allowance for them all.
@@ -94,9 +94,8 @@ test "a session of several repositories brings each into its own directory with 
         // takes its file away.
         let between = rig_path(r, "between")
         std.sys.Fs.write(between, std.bytes.of_str("not yet\n"))?
-        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], ["MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1"], server_log)?
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
         check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
-        check(mut failures, wait_said(server_log, "MEND_SERVER_TEST_SEVERAL_REPOSITORIES is set", 1, 10_000), "the server says at its start that its test hook is set")
         let node: Result<Bg, std.sys.IoError> = try bg_node_several(r, port, node_log, "api", ["MEND_NODE_TEST_END_IN_START=between:$between"])
         let ran = try {
             check(mut failures, wait_said(node_log, "this machine is", 1, 60_000), "the node is connected to its server")
@@ -238,7 +237,7 @@ test "a start of several forge repositories loses at most 20 s on the forge in a
         let node_log = rig_path(r, "node.log")
         let started: Option<(u16, Bg, Bg)> = try {
             let port = free_port(r)?
-            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_SEVERAL_REPOSITORIES=1"], server_log)?
+            let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()], ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}"], server_log)?
             let node = bg_node_several(r, port, node_log, "aa", ["MEND_NODE_TEST_BRIDGE_TOKENS=${rig_path(r, "bridge-tokens")}", "MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
             (port, srv, node)
         }

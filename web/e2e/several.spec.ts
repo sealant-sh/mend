@@ -12,7 +12,7 @@ import { seedPartialLanding, SEVERAL_REPOS, severalSession } from "./several.ts"
  * "api and N more" in Saves and Projects at desktop (1280) and phone (390) widths.
  */
 
-test.use({ keepsChanges: true, severalRepositories: true });
+test.use({ keepsChanges: true });
 
 const signIn = async (page: Page, server: Server, who: Pick<Person, "login" | "password">) => {
   await page.goto(`${server.url}/sign-in`);
