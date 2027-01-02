@@ -142,7 +142,10 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   await bea.getByRole("button", { name: "Send answer", exact: true }).click();
   // Answered: neither says so any more.
   await expect(header.getByText("Waiting on you", { exact: true })).toHaveCount(0, { timeout: 10_000 });
-  await expect(row).not.toContainText("Asks you", { timeout: 10_000 });
+  // Running now, a group the sidebar folds: its row may not be on the page at all. No link of
+  // the session's that says it asks is right either way.
+  const asks = row.filter({ hasText: "Asks you" });
+  await expect(asks).toHaveCount(0, { timeout: 10_000 });
   await expect(header.getByText("Completed", { exact: true })).toBeVisible({ timeout: 300_000 });
   await look(bea, "bea-turn-done");
 
@@ -177,7 +180,7 @@ test("the console walked as a person, on a real node", async ({ browser }) => {
   while (!(await landing.isVisible())) {
     expect(Date.now(), "the landing pushed within 3 minutes").toBeLessThan(until);
     await expect(header.getByText("Waiting on you", { exact: true })).toHaveCount(0);
-    await expect(row).not.toContainText("Asks you");
+    await expect(asks).toHaveCount(0);
     await expect(changeTab).toBeVisible();
     await bea.waitForTimeout(1_000); // wait: each second of the landing, looked at
   }
