@@ -200,9 +200,46 @@ priv fn proxy_log(r: Net, id: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.read_text("${r.state}/vm/workspaces/$id/egress/egress.log") ?? ""
 }
 
+/// One-line diagnostics (`/proc/<pid>/{comm,cmdline,status(State,PPid)}`) for each pid in `pids`,
+/// for a failure message when a process stays in a removed workspace's network namespace.
+priv fn describe_pids(pids: str) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for raw in pids.lines() {
+        let p = raw.trim()
+        if p.is_empty() { continue }
+        let comm = (std.sys.Fs.read_text("/proc/$p/comm") ?? "<gone>").trim()
+        let status = std.sys.Fs.read_text("/proc/$p/status") ?? ""
+        let state = ""
+        let parent = ""
+        for l in status.lines() {
+            if l.starts_with("State:") { state = l["State:".len()..].trim() }
+            if l.starts_with("PPid:") { parent = l["PPid:".len()..].trim() }
+        }
+        let cmd_bytes: Vec<u8> = (try std.sys.Fs.read("/proc/$p/cmdline")).ok() ?? []
+        let args: Vec<str> = []
+        let start: u64 = 0
+        for i in 0u64..cmd_bytes.len() {
+            if cmd_bytes[i] == 0 {
+                args.push(std.text.from_utf8_lossy(cmd_bytes[start..i]))
+                start = i + 1
+            }
+        }
+        if start < cmd_bytes.len() { args.push(std.text.from_utf8_lossy(cmd_bytes[start..cmd_bytes.len()])) }
+        let cmd = if args.is_empty() { "<empty>" } else { std.text.join(args, " ") }
+        out.push("pid=$p comm=$comm state=$state parent=$parent cmdline=$cmd")
+    }
+    std.text.join(out, "; ")
+}
+
 /// Removes `id` and checks that nothing of it is left: no process, no namespace, no socket, no
 /// file.
 priv fn removed_clean(r: Net, id: str, ns: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, Broke } {
+    // Hold the monitor's network namespace open across `rm` and `in_namespace`: Linux's
+    // `proc_alloc_inum` recycles a freed `net:[N]` inode immediately, so another parallel `vm`
+    // test's new namespace can otherwise reuse `ns` before `in_namespace` runs.
+    let mon = net_monitor(r, id)?
+    let ns_pin = std.sys.Fs.open("/proc/$mon/ns/net", std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move ns_pin)
     let out = node_run(r, ["rm", "--discard-unsaved", id.clone()])?
     want(ok_out(out), "rm $id: ${out.stderr}")?
     want(left_running(r, id)?.is_empty(), "nothing of $id runs after rm: ${left_running(r, id)?}")?
@@ -214,7 +251,7 @@ priv fn removed_clean(r: Net, id: str, ns: str) needs { std.sys.Env, std.sys.Pro
         std.sys.Clock.sleep(std.time.millis(100))
         inside = in_namespace(ns)?
     }
-    want(inside.is_empty(), "no process is left in $id's namespace $ns, and there is $inside")?
+    want(inside.is_empty(), "no process is left in $id's namespace $ns, and there is $inside (${describe_pids(inside)})")?
     want(!(std.sys.Fs.exists("${r.state}/vm/workspaces/$id") ?? true), "no file of $id is left")?
     want(!(std.sys.Fs.exists("${r.state}/vm/run/${runtime.socket_name(id)}") ?? true), "no socket of $id is left")?
 }

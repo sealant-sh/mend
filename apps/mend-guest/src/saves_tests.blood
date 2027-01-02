@@ -924,7 +924,7 @@ test "a checkpoint made while a build directory's save is half written leaves th
         let t_w = now()
         let writing = false
         while !writing && now() - t_w < 240_000 {
-            writing = (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
+            writing = (bash("ps -eo args | grep -F -- '${a.dir}' | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
             if !writing { let _ = Sys.sleep_ms(200) }
         }
         assert writing
@@ -938,7 +938,7 @@ test "a checkpoint made while a build directory's save is half written leaves th
             .Ok(.Saved { heads }) => (heads.find { h => h.chain == "repo" } ?? guestproto.Head { chain: "", id: [], n: 0 }).n,
             _ => 0,
         }
-        let still = (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
+        let still = (bash("ps -eo args | grep -F -- '${a.dir}' | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
         if repo_n <= before || !still {
             let (chains, _, _) = saves(a)?
             let places: Vec<str> = []
@@ -989,7 +989,7 @@ test "a turn's checkpoint asks the agent's home at once beside it: the turn's co
         let t_w = now()
         let writing = false
         while !writing && now() - t_w < 240_000 {
-            writing = (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
+            writing = (bash("ps -eo args | grep -F -- '${a.dir}' | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
             if !writing { let _ = Sys.sleep_ms(200) }
         }
         assert writing
@@ -1007,7 +1007,7 @@ test "a turn's checkpoint asks the agent's home at once beside it: the turn's co
             .Ok(.Saved { heads }) => (heads.find { h => h.chain == "repo" } ?? guestproto.Head { chain: "", id: [], n: 0 }).n,
             _ => 0,
         }
-        let still = (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
+        let still = (bash("ps -eo args | grep -F -- '${a.dir}' | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
         // The home, saved within seconds of the checkpoint's answer, though it is not quiet.
         let home_n = home_before
         while home_n <= home_before && now() - t_mark < 6_000 {
