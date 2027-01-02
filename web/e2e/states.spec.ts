@@ -820,6 +820,27 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "session-question-answered",
+    says: "A question answered, read again later: what was asked, under its header, and what was chosen",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Add the discount rule" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Add the discount rule from the ticket." })).body.id;
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      askedFor(pg, server, sid, turn, { id: "q1", ask: "question", kind: "question", title: "", questions: [{ id: "which", header: "Discount", text: "Which discount comes first when both apply?", options: ["Percentage", "Fixed amount"] }] });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      const card = page.getByRole("region", { name: "The agent's question" });
+      await card.getByText("Fixed amount").click();
+      await card.getByRole("button", { name: "Send answer" }).click();
+      await expect(card).toContainText("Answered.");
+      // As whoever comes back to it later reads it.
+      await page.reload();
+      await expect(page.getByRole("region", { name: "The agent's question" })).toContainText("Discount: Which discount comes first when both apply?");
+      await expect(page.getByRole("region", { name: "The agent's question" })).toContainText("Fixed amount");
+    },
+  },
+  {
     name: "session-start-step",
     says: "A first turn's start, in its step: getting the second of three repositories",
     reach: async ({ page, server, ada, pg }) => {

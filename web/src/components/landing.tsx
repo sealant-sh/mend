@@ -115,9 +115,18 @@ function RefusalAlert({ refusal, projectId, onAllowed }: { readonly refusal: Ref
   );
 }
 
-/** What the branch's box says it does: where a landing with no name goes, as the server says it. */
-export const unnamedToWords = (to: string): string =>
-  to === "" ? "Pushed as mend/ and this name to the project's repository." : `Pushed as mend/ and this name to the project's repository. Left empty, it goes to ${to}.`;
+/**
+ * What the branch's box says it does: where a landing with no name goes, as the server says it.
+ * The branch stays on one line: at a phone's width, "mend/s-" and its id apart read as two things.
+ */
+function UnnamedTo({ to }: { readonly to: string }) {
+  if (to === "") return <>Pushed as mend/ and this name to the project's repository.</>;
+  return (
+    <>
+      Pushed as mend/ and this name to the project's repository. Left empty, it goes to <span className="whitespace-nowrap">{to}</span>.
+    </>
+  );
+}
 
 function LandForm({ session, projectId, under, unnamedTo, subject, onAsked, onConversation }: { readonly session: string; readonly projectId: string; readonly under: Landing | null; readonly unnamedTo: string; readonly subject: string; readonly onAsked: () => void; readonly onConversation: ((landing: string) => void) | undefined }) {
   const [name, setName] = useState("");
@@ -165,7 +174,7 @@ function LandForm({ session, projectId, under, unnamedTo, subject, onAsked, onCo
             </Button>
           </div>
           <FieldDescription id={`${nameId}-hint`}>
-            {unnamedToWords(unnamedTo)}
+            <UnnamedTo to={unnamedTo} />
             {/* What a commit it writes is titled, as the server writes it: often the prompt's first words, pushed where others read. */}
             {subject === "" ? null : ` Work left uncommitted is committed as “${subject}”: rename the session first to call it otherwise.`}
           </FieldDescription>
