@@ -2261,6 +2261,8 @@ const normalize = (aria: string): string =>
     .replace(/mend_[0-9a-f]{64}/g, "mend_KEY")
     // A session's short id, in the commands that follow it.
     .replace(/(mend (?:attach|diff)) [0-9a-f]{8}/g, "$1 ID")
+    // …and in the branch a landing with no name goes to, `mend/s-<id>`.
+    .replace(/\bs-[0-9a-f]{8}\b/g, "s-ID")
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "UUID")
     // A link's token, new each run: an invitation's or a reset link's, in a link or shown as text.
     .replace(/#[0-9a-f]{64}\b/g, "#TOKEN");
