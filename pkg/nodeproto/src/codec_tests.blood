@@ -126,6 +126,12 @@ test "ids, sizes and positions are checked" {
     for good in ["", "0123456789abcdef0123456789abcdef01234567", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] {
         assert Body.Base { commit: good.clone() }.problem() is .None
     }
+    // A repository of a session of several, by its name as the store keeps it.
+    let c = "0123456789abcdef0123456789abcdef01234567"
+    assert Body.Base { commit: c.clone(), repository: "web" }.problem() is .None
+    for bad in ["Web", "../web", "web/x", "-web", ".web"] {
+        assert Body.Base { commit: c.clone(), repository: bad.clone() }.problem() == .Some("base")
+    }
     assert ToNode.Mark { session: "not-a-uuid", ask: 1 }.problem() == .Some("session")
     assert ToServer.Hello { version: VERSION, node: "Bad Name", sessions: [], program: "", platform: "", slots: 0 }.problem() == .Some("node")
     // Where error reports go is one of three words, never a DSN or anything else.

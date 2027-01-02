@@ -1,0 +1,6 @@
+# The tests of pkg/capture/git that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+capture.git.a link is Mend's only in its three places, one level down, and only into a repository of the session
+capture.git.a repository of a session of several is its own directory in the save, and a file or a symlink in its place is never it
+capture.git.past BESIDE_NAMED the rest are counted, and the words say how many more
+capture.git.what is beside the repositories is named, and never the repositories, the note, its link, the list or Mend's links

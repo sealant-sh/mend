@@ -1,0 +1,28 @@
+namespace store
+
+/// A checkpoint for each repository of a session of several (docs/blood-repositories.md, "4. As
+/// built").
+pub const M0035_REPOSITORY_CHECKPOINTS: str = r#"
+-- Checkpoint N of a session of several is a row for each of its repositories, by its position in
+-- `session_repositories`; a session of one has the one row it always had, repository 1.
+ALTER TABLE checkpoints DROP CONSTRAINT checkpoints_pkey;
+ALTER TABLE checkpoints ADD PRIMARY KEY (worktree_id, n, repository);
+-- `gone`: the repository was not in the workspace when its capture was saved (the person removed
+-- it), or something else had its name. Not a failure: a diff goes on without it, and says so.
+ALTER TABLE checkpoints DROP CONSTRAINT checkpoints_state_check;
+ALTER TABLE checkpoints ADD CONSTRAINT checkpoints_state_check CHECK (state IN ('due', 'again', 'made', 'refused', 'gone'));
+-- What its capture held at the top beside the repositories, in none of them and not Mend's own:
+-- the first paths, how many more, and whether the walk stopped before the end.
+ALTER TABLE checkpoints ADD COLUMN beside text NOT NULL DEFAULT '' CHECK (length(beside) <= 20000);
+ALTER TABLE checkpoints ADD COLUMN beside_more bigint NOT NULL DEFAULT 0 CHECK (beside_more >= 0);
+ALTER TABLE checkpoints ADD COLUMN beside_cut boolean NOT NULL DEFAULT false;
+
+-- The commit each repository of a session of several started from, as its node said.
+ALTER TABLE session_repositories ADD COLUMN base_commit text NOT NULL DEFAULT '' CHECK (length(base_commit) <= 64);
+
+-- What earlier derives found is of one repository of the server's: what it says is there may not
+-- be in another. '' is the project's own, `<project>.git`, as it always was.
+ALTER TABLE checkpoint_cache ADD COLUMN repo text NOT NULL DEFAULT '' CHECK (length(repo) <= 200);
+ALTER TABLE checkpoint_cache DROP CONSTRAINT checkpoint_cache_pkey;
+ALTER TABLE checkpoint_cache ADD PRIMARY KEY (project_id, repo, kind, key);
+"#

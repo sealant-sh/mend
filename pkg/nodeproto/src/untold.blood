@@ -57,8 +57,9 @@ pub fn told(b: Body, pos: u64) -> Told {
         .Ended { outcome, .. } => .Instead { body: .Ended { outcome, reason: UNTOLD_END_REASON }, says: false },
         // The turn's checkpoint, with its capture: only its reason could fail.
         .Checkpoint { n, .. } => .Instead { body: .Checkpoint { n, why: UNTOLD_CHECKPOINT }, says: false },
-        // Not the agent's words: the server takes no base rather than a wrong one.
-        .Base { .. } => .Instead { body: .Base { commit: "" }, says: false },
+        // Not the agent's words: the server takes no base rather than a wrong one, of the same
+        // repository of a session of several when its name is one the server takes.
+        .Base { repository, .. } => .Instead { body: .Base { commit: "", repository: if repo_name_ok(repository) { repository.clone() } else { "" } }, says: false },
         // The agent waits for an answer nobody would see: the turn ends, in words.
         .Request { .. } => .InsteadEnding { body: untold_notice(pos, UNTOLD_ASK_WORDS) },
         // The server's request waits for it to close: it closes, without the words.

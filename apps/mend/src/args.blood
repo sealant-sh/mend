@@ -89,8 +89,8 @@ pub enum Cmd {
     EnvLoad { project: str, file: str, secrets: Vec<str>, all_secret: bool, yes: bool, skip: Vec<str> = [], rename: Vec<str> = [], skip_unread: bool = false, moves: Vec<str> = [], variables: Vec<str> = [] }
     /// `mend project git allow|without <project> [--repository URL]`.
     ProjectGit { project: str, answer: str, repository: str = "" }
-    /// `mend diff <session> [--turn N | --checkpoint N]`.
-    Diff { session: str, turn: str = "", checkpoint: str = "" }
+    /// `mend diff <session> [--turn N | --checkpoint N] [--repository NAME]`.
+    Diff { session: str, turn: str = "", checkpoint: str = "", repository: str = "" }
     /// `mend checkpoints <session> [--json]`.
     Checkpoints { session: str, json: bool }
     /// `mend shell <session> [--attach [<terminal>]] [--list] [--close <terminal>]`.
@@ -624,7 +624,7 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             .Sessions { json: w.json }
         },
         "diff" => {
-            let w = words(args, 1, topic, ["--turn", "--checkpoint"])?
+            let w = words(args, 1, topic, ["--turn", "--checkpoint", "--repository"])?
             if w.help { return .Help { topic } }
             let turn = w.values.lookup("--turn") ?? ""
             let parsed: Option<u64> = try std.num.parse_u64(turn)
@@ -633,7 +633,13 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             let cp: Option<u64> = try std.num.parse_u64(checkpoint)
             if !checkpoint.is_empty() && cp.is_none() { fail usage("--checkpoint takes a checkpoint's number, not $checkpoint.", topic) }
             if !turn.is_empty() && !checkpoint.is_empty() { fail usage("--turn and --checkpoint are not taken together.", topic) }
-            .Diff { session: one(w, topic, "a session")?, turn, checkpoint }
+            let repository = w.values.lookup("--repository") ?? ""
+            // A repository's name as the server keeps it, so it goes in the query as it is.
+            for i in 0u64..repository.len() {
+                let c = repository.byte(i)
+                if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') { fail usage("--repository takes a repository's name, such as web, not $repository.", topic) }
+            }
+            .Diff { session: one(w, topic, "a session")?, turn, checkpoint, repository }
         },
         "shell" => {
             let w = words(args, 1, topic, ["--attach", "--list", "--close"])?
@@ -725,7 +731,7 @@ pub const MAIN_HELP: str = """
       mend session delete <session> [--confirm CODE]
       mend recover <session> <chain> (--earlier N | --without) [--confirm CODE]
       mend project store <project> [--json]
-      mend diff <session> [--turn <n> | --checkpoint <n>]
+      mend diff <session> [--turn <n> | --checkpoint <n>] [--repository <name>]
       mend checkpoints <session> [--json]
       mend land <session> [--as <name>] [--json] [--no-wait] [--pr [--base <branch>]]
       mend pr <session> [--base <branch>] [--title <title>] [--body <text>] [--list | --show | --merge]
@@ -1142,7 +1148,7 @@ pub fn help_for(topic: str) -> Option<str> {
 
             """,
         "diff" => """
-            Usage: mend diff <session> [--turn <n> | --checkpoint <n>]
+            Usage: mend diff <session> [--turn <n> | --checkpoint <n>] [--repository <name>]
 
             Prints the session's change, as git diff shows it, against the commit it started
             from: the change as of its newest checkpoint. With --turn, the change turn n made,
@@ -1150,6 +1156,11 @@ pub fn help_for(topic: str) -> Option<str> {
             n holds it, while a turn runs too: what an agent's call of land asks you about. It
             comes from the server's checkpoints, so it works once the workspace is gone and after
             the session moved to another machine.
+
+            A session of several repositories prints each one's change, every path under the
+            repository's name, so git apply at the top of its workspace takes it whole; the lines
+            before it say which have no changes and what is in no repository. With --repository,
+            that repository's change alone, with its own paths.
 
             """,
         "shell" => """

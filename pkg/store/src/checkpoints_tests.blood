@@ -150,7 +150,7 @@ test "the derive cache keeps many rows in a few statements, an empty value and a
 }
 
 @tag("db")
-test "a mark of a session of several is a checkpoint refused as it is registered, in words, with nothing kept for it" {
+test "a mark of a session of several is a checkpoint of each repository, its capture kept until the last is done, and one gone counts nothing" {
     provide { std.sys.Host } {
         let .Some(url) = test_database_url("checkpoint of several") else {
             assert database_unset()
@@ -159,22 +159,68 @@ test "a mark of a session of several is a checkpoint refused as it is registered
         let (base, name, pool) = scratch_pool(url, 4)?
         let checked = try {
             provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
-                let (_, sid, w) = a_session()?
-                // Made a session of several, as `create_session` makes one.
+                let (ada, sid, w) = a_session()?
+                // Made a session of three, as `create_session` makes one.
                 let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
-                sql"INSERT INTO repositories (project_id, url, position) VALUES ($pid::uuid, '/tmp/second', 2)".exec()?
+                sql"INSERT INTO repositories (project_id, url, position) VALUES ($pid::uuid, '/tmp/second', 2), ($pid::uuid, '/tmp/third', 3)".exec()?
                 sql"INSERT INTO session_repositories (session_id, position, repository_id) SELECT $sid::uuid, r.position, r.id FROM repositories r WHERE r.project_id = $pid::uuid".exec()?
+                let names = session_repo_names(sid)?
+                assert names.len() == 3 && names[1] == "second" && names[2] == "third"
                 let _ = take_lease(w, "n1/a", false)?
                 assert register(mark_reg(w, 1, 1, 1, 0, "mark"), true, "")?.answer == .Taken
-                let cp = checkpoint_of(sid, 1)? ?? fail sql.Error.NotFound
-                assert cp.state == "refused" && cp.why == SEVERAL_CHECKPOINT
-                // Nothing is due, and nothing of the capture is kept for it.
-                assert due_checkpoints(10)?.is_empty()
+                // A row for each, by its position and name; the first is the project's first.
+                let rows = checkpoint_rows(sid, 1)?
+                assert rows.len() == 3
+                for i in 0u64..3 { assert rows[i].repository == (i + 1).to_i64() && rows[i].repository_name == names[i] && rows[i].state == "due" }
+                let due = due_checkpoints(10)?
+                assert due.len() == 3 && due[0].repository == 1 && due[0].name == names[0] && due[0].first && !due[1].first && !due[2].first
+                assert due[0].repository_id != due[1].repository_id && due[1].repository_id != due[2].repository_id
+                // Registered again, whatever it answers, nothing more.
+                let _ = register(mark_reg(w, 1, 1, 1, 0, "mark"), true, "")?
+                assert checkpoint_rows(sid, 1)?.len() == 3
+                // The capture is kept until no row of it is still to derive.
+                assert capture_keeps(w)? == [("repo", 1)]
+                let made = Made { algo: "sha1", commit: "c".repeat(40), tree: "t".repeat(40), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "", added: 3, removed: 1, files: 2, beside: Beside { named: "plan.txt", more: 0 } }
+                checkpoint_made(w, 1, made, 1)?
+                assert capture_keeps(w)? == [("repo", 1)]
+                checkpoint_gone(w, 1, 2, "second is not in the workspace, so it has no changes here", Beside { named: "plan.txt" })?
+                assert capture_keeps(w)? == [("repo", 1)]
+                checkpoint_failed(w, 1, false, "the store was away", 3)?
+                assert capture_keeps(w)? == [("repo", 1)]
+                assert newest_whole(sid, [])? == (1, 0)
+                assert newest_whole(sid, [1, 2])? == (1, 1)
+                let third = Made { algo: "sha1", commit: "d".repeat(40), tree: "u".repeat(40), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "", added: 10, removed: 0, files: 1 }
+                checkpoint_made(w, 1, third, 3)?
                 assert capture_keeps(w)?.is_empty()
-                // A final save the same.
-                assert register(mark_reg(w, 1, 2, 2, 1, "final"), true, "")?.answer == .Taken
-                assert (checkpoint_of(sid, 2)? ?? fail sql.Error.NotFound).state == "refused"
-                assert due_checkpoints(10)?.is_empty()
+                assert newest_whole(sid, [])? == (1, 1)
+                let after = checkpoint_rows(sid, 1)?
+                assert after[0].state == "made" && after[0].beside == "plan.txt" && after[1].state == "gone" && after[1].why.contains("second is not in the workspace") && after[2].state == "made" && after[2].commit_id == "d".repeat(40)
+                // The event of each says its repository.
+                let said = sql"SELECT string_agg(data->>'repository', ',' ORDER BY seq) FROM session_events WHERE session_id = $sid::uuid AND kind = 'checkpoint.made'".scalar<str>()?
+                assert said == "${names[0]},third"
+                // The session's counts are each repository's sum; the gone one counts nothing.
+                let page = listed(ada, "", 10)?
+                assert page.rows.len() == 1 && page.rows[0].added == 13 && page.rows[0].removed == 1 && page.rows[0].files == 3
+                assert session_unlanded(sid)?
+                // A repository gone at a later checkpoint counts nothing, not its work before.
+                assert register(mark_reg(w, 1, 2, 2, 1, "mark"), true, "")?.answer == .Taken
+                checkpoint_gone(w, 2, 1, "gone", Beside {})?
+                checkpoint_gone(w, 2, 2, "gone", Beside {})?
+                checkpoint_gone(w, 2, 3, "gone", Beside {})?
+                let later = listed(ada, "", 10)?
+                assert later.rows[0].added == 0 && later.rows[0].files == 0
+                assert !session_unlanded(sid)?
+                // Each repository's start, the first time its node says it; an unknown name, and
+                // the session's own, change nothing.
+                let c1 = "0123456789abcdef0123456789abcdef01234567"
+                let c2 = "89abcdef0123456789abcdef0123456789abcdef"
+                sql.tx({ mut tx =>
+                    note_base(tx, sid, c1, "second")?
+                    note_base(tx, sid, c2, "second")?
+                    note_base(tx, sid, c2, "nothing-of-that-name")?
+                })?
+                assert sql"SELECT string_agg(base_commit, ',' ORDER BY position) FROM session_repositories WHERE session_id = $sid::uuid".scalar<str>()? == ",$c1,"
+                assert sql"SELECT base_commit FROM sessions WHERE id = $sid::uuid".scalar<str>()? == ""
             }
         }
         provide { tls.Disabled } { pool.close() }

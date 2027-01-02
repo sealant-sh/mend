@@ -50,14 +50,18 @@ pub struct SessionLost {
 /// start) and from the tree of the checkpoint its last landing was made from (pushed, or `nothing`
 /// new since), and no export of its work was asked after that checkpoint. A session with turns and
 /// no checkpoint made is one the store cannot tell of: it has them. One with no turn has none.
+///
+/// A session of several has them when any of its repositories does, each by its own latest
+/// checkpoint and its own landings. A repository the person removed (its latest `gone`) has
+/// none: that work is no longer there.
 pub fn session_unlanded(sid: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT CASE
-        WHEN c.tree_id IS NULL THEN EXISTS (SELECT 1 FROM turns t WHERE t.session_id = $sid::uuid)
-        WHEN c.files = 0 THEN false
-        WHEN c.tree_id = coalesce((SELECT k.tree_id FROM landings l JOIN worktrees w ON w.session_id = l.session_id JOIN checkpoints k ON k.worktree_id = w.id AND k.n = l.checkpoint_n AND k.state = 'made' WHERE l.session_id = $sid::uuid AND l.state IN ('pushed', 'nothing') ORDER BY l.seq DESC LIMIT 1), '') THEN false
-        WHEN EXISTS (SELECT 1 FROM stale_workspaces s WHERE s.session_id = $sid::uuid AND s.export_state = 'exported' AND s.export_asked_at >= c.made_at) THEN false
-        ELSE true END
-      FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT k.tree_id, k.files, k.made_at FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $sid::uuid AND k.state = 'made' ORDER BY k.made_at DESC NULLS LAST, k.n DESC LIMIT 1) c ON true".scalar<bool>()?
+        WHEN NOT EXISTS (SELECT 1 FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $sid::uuid AND k.state = 'made') THEN EXISTS (SELECT 1 FROM turns t WHERE t.session_id = $sid::uuid)
+        ELSE EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (k.repository) k.repository, k.state, k.tree_id, k.files, k.made_at FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $sid::uuid AND k.state IN ('made', 'gone') ORDER BY k.repository, k.made_at DESC NULLS LAST, k.n DESC) c
+          WHERE c.state = 'made' AND c.files > 0
+            AND c.tree_id <> coalesce((SELECT k.tree_id FROM landings l JOIN worktrees w ON w.session_id = l.session_id JOIN checkpoints k ON k.worktree_id = w.id AND k.n = l.checkpoint_n AND k.repository = l.repository AND k.state = 'made' WHERE l.session_id = $sid::uuid AND l.repository = c.repository AND l.state IN ('pushed', 'nothing') ORDER BY l.seq DESC LIMIT 1), '')
+            AND NOT EXISTS (SELECT 1 FROM stale_workspaces s WHERE s.session_id = $sid::uuid AND s.export_state = 'exported' AND s.export_asked_at >= c.made_at))
+        END".scalar<bool>()?
 }
 
 @derive(sql.Row)

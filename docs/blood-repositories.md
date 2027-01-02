@@ -316,11 +316,9 @@ the machine, 2b, or two at a time, is worth building then.
   never fails for that, and never brings its code in again over the restore.
 - **A new address** is followed for each repository in its own directory (`follow_origin`), when
   the workspace opens and before each turn.
-- **Checkpoints**: a mark or final save of a session of several has its checkpoint row written
-  refused as it is registered, "a session of several repositories has no checkpoints yet", with
-  nothing kept for it and nothing for the checkpointer to try. A landing of it, a person's or the
-  agent's `land`, ends at once refused: "this session has several repositories, and landing them
-  isn't offered yet". PR 4 makes one checkpoint for each repository.
+- **Checkpoints**: one for each repository, from the one save of the top (PR 4, below). A
+  landing of a session of several, a person's or the agent's `land`, ends at once refused: "this
+  session has several repositories, and landing them isn't offered yet". PR 5 lands them.
 - **An export** of a stale workspace of several is refused (409 `several`). An export is for work
   that could not be saved, so it says only what is true: when the code was last saved, that
   anything done in the workspace since is only there, and that the workspace is left as it is.
@@ -340,5 +338,78 @@ the machine, 2b, or two at a time, is worth building then.
   dies, once with its first repository on a branch with no commit and another removed, once with
   its first removed: a turn completes, everything is there, the removed one is said once and not
   brought in, one the project gained is not there, node B started again clears nothing; and in the
-  first, every checkpoint refused in words, a landing refused within seconds, an export refused in
-  its words.
+  first, a landing refused within seconds and an export refused in its words. PR 4 adds the
+  checkpoints' checks to both (below).
+
+## 4. As built: a checkpoint and a diff of each repository
+
+- **Rows.** Checkpoint N is capture N of the one `repo` chain, as for one repository, with a row
+  for each of the session's repositories (migration 35): `checkpoints.repository` is its position
+  in `session_repositories` (1 for every row of a session of one), in the primary key with the
+  worktree and N. `add_checkpoint` writes them all when the capture is registered, and the one
+  `capture_needs` row stays until the last of them is made, gone or refused, so retention keeps the
+  capture while any repository still needs it.
+- **Each from its own directory.** The checkpointer takes the repository's `<name>/` from the
+  capture's top (`capture.git.repository_root`) and derives from it as from a root. Only a real
+  directory is the repository: a file or a symlink of its name is never followed.
+  - One that is not there, or not a directory, is `gone`: "docs is not in the workspace, so it has
+    no changes here". Not a failure: a diff goes on without it and says so.
+  - A repository on a branch with no commit makes its row as one repository does, with head "".
+- **Where the commits go.** The project's first repository, by its id, keeps `<project>.git`; each
+  other one has a repository of the server's of its own, `<project>-r-<repository id>.git` (and a
+  shallow session's, `<project>-s-<session>-r-<id>.git`). A repository's first checkpoint decides,
+  and every later one goes to the same (`repo_of_repository`), so a turn's diff is always between
+  two commits of one repository whatever the project's repositories became. The derive cache is
+  kept for each repository of the server's (`checkpoint_cache.repo`): what one holds another may
+  not. The sweep reads whose each repository is (`repo_owners`), and removes one whose repository
+  its project no longer has.
+- **Each repository's start.** The node says the commit each repository came in at
+  (`nodeproto.Body.Base.repository`, protocol 33), once, when
+  the workspace opens with a turn to run; the server keeps the first of each
+  (`session_repositories.base_commit`). A name the session has no repository of changes nothing.
+- **Beside the repositories.** The agent works from the top, so it may write a file there, in no
+  repository: saved, but in no checkpoint, so no diff would show it and no landing take it. Each
+  row keeps what its capture held there (`capture.git.beside`): the first 20 paths, how many more,
+  and whether the walk of at most 10,000 entries stopped first. Mend's own are left out: the note,
+  its link, `.mend-links`, and its links in `.claude/commands/`, `.claude/skills/` and
+  `.agents/skills/` into a repository of the session.
+- **`GET /sessions/{id}/diff`** of a session of several is each repository's diff in the session's
+  order, every path under the repository's name (`a/web/...`, `b/web/...`), so `git apply` at the
+  top of the workspace takes it whole. It opens with lines `git apply` passes over: each
+  repository gone, and what is in no repository. The 16 MiB and 60 s bound the whole, not each
+  repository's. `?repository=NAME` is that repository's alone, with its own paths; a name the
+  session has none of is `404 no_repository`, with its names. `?path=` takes the path the change
+  lists. With none named, it is the newest checkpoint whose every row is made or gone
+  (`X-Mend-Behind` says when a newer one is not).
+- **A row really refused** refuses the whole diff, by name, with the command for each of the
+  others: "web's checkpoint 4 could not be made: …; `mend diff 0b1e2f3a --repository api` reads
+  api's alone". A patch someone pipes into `git apply` must be whole. One still being made is
+  `503 making`, as for one repository.
+- **`GET /sessions/{id}/change`** gives what there is: each repository's files under its name,
+  each with `repository`, every repository's state in `repositories` (`made`, `gone`, `refused`
+  with why, `making`), and `beside`, `beside_more` and `beside_cut`.
+- **The session's "+N −N"** is the sum over its repositories of each one's newest checkpoint made
+  or gone, against its own start: a repository the person removed counts nothing, never its work
+  before, which is no longer there. Whether there is work since the last landing reads the first
+  repository's, the one a landing is of (PR 5 changes that). A project deleted asks about work
+  never landed in any of its repositories the same way (`session_unlanded`).
+- **`GET /sessions/{id}/checkpoints`**: a row for each (N, repository), each with `repository`,
+  and `bases`, where each repository started; `base` is "". `mend checkpoints` shows each row's
+  repository and each start; `mend diff --repository NAME` reads one repository's change.
+- **What an older client reads.** Sessions of several are not offered yet, so little: every new
+  field has a default and is left out for a session of one, and a plain test reads the new JSON
+  with the structs of before (`api_tests`).
+- **Not in PR 4**: landing, `pull_request`, the agent's land ask and the console's view of several
+  (PR 5). Until then a landing of several is refused at once, and the agent's ask never reaches
+  the person (`ask_ends`).
+- **Tests.** Plain: `capture.git`'s `several_tests` (a repository only ever a real directory, what
+  is beside and never Mend's own, the words), `severaldiff_tests` (the names of the server's
+  repositories and whose each is, the cache's scope, a patch's opening lines), the node's
+  `bases_to_say`, the protocol's checks, the old client's reading. Store, db: a row for each
+  repository, the capture kept until the last is done, one gone counting nothing, the counts
+  summed, each repository's start. CI, `resume`: `several_saves_e2e_tests` after the move, with a
+  repository removed, and once with the first removed: each row made or gone in words, each start
+  kept, the change listed under each name with each state and what is in no repository, the
+  session's counts the change's, the whole diff opening with its lines and taken by
+  `git apply --check` at the top of the workspace as it started, one repository's alone, a turn's
+  own, a name the session has none of refused.

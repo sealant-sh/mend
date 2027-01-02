@@ -23,8 +23,10 @@ namespace nodeproto
 /// (docs/blood-repositories.md). 29: a start's steps (`ToServer.Step`), which a server before it
 /// would not take. 30: a turn's model and effort (`Run.model`, `Run.effort`, `Run.named`) and what
 /// it ran on (`Body.Ran`): a node before it would run every turn on the agent's default. 32: an
-/// agent's own list of models (`ToServer.Models`), which a server before it could not read.
-pub const VERSION: u8 = 32
+/// agent's own list of models (`ToServer.Models`), which a server before it could not read. 33:
+/// the commit each repository of a session of several started from (`Body.Base.repository`),
+/// which a node before it would say only of the first.
+pub const VERSION: u8 = 33
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -138,8 +140,10 @@ pub enum Body {
     /// The turn's agent has finished, and its checkpoint is still being saved, a while after: for
     /// showing only. The turn's `Checkpoint` and `Ended` follow.
     Saving
-    /// The commit the session's code started from, once, when the code first went in.
-    Base { commit: str }
+    /// The commit the session's code started from, once, when the code first went in. For a
+    /// session of several, one for each repository, by its name (`repository`); "" for a session
+    /// of one, whose repository is the first.
+    Base { commit: str, repository: str = "" }
     /// The agent's own id for the conversation (Codex's thread, Claude's session), so a
     /// workspace on another node resumes it.
     Thread { id: str }

@@ -199,10 +199,15 @@ pub fn step_landing(k: Keeping, r: Repos, cfg: LandCfg, logins: Option<LoginKey>
             return
         },
         "deriving" => {
+            // A session of several has a checkpoint for each repository, and no landing yet: each
+            // of them would push on its own (docs/blood-repositories.md, PR 5).
+            if !store.session_repo_names(l.session_id)?.is_empty() {
+                let _ = store.landing_step(l.id, "deriving", "refused", store.SEVERAL_LANDING, l.mark_n, l.checkpoint_n, "", false)?
+                return
+            }
             let .Some(cp) = store.checkpoint_of(l.session_id, l.checkpoint_n)? else { return }
             if cp.state == "refused" {
-                let words = if cp.why == store.SEVERAL_CHECKPOINT { store.SEVERAL_LANDING } else { "its checkpoint could not be made: ${cp.why}" }
-                let _ = store.landing_step(l.id, "deriving", "refused", words, l.mark_n, l.checkpoint_n, "", false)?
+                let _ = store.landing_step(l.id, "deriving", "refused", "its checkpoint could not be made: ${cp.why}", l.mark_n, l.checkpoint_n, "", false)?
                 return
             }
             if cp.state != "made" {

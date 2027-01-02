@@ -101,6 +101,7 @@ node.contract gate, joined again in the middle: the same output and inputs ask f
 node.contract: a question is opened by both agents and answered once, in each one's words
 node.contract: a turn is started, streamed and ended the same way by both agents
 node.contract: an answer that cannot be read, or the end of the output, is unknown and never a refusal
+node.each repository of a session of several tells the server the commit it came in at, once, by a name it takes, and never one that is not a commit
 node.each repository's commands and skills are linked beside the repositories, to where they really are
 node.every code the node's sources send is one of its words
 node.git's words are read while it runs and kept within their bound, so a refusal of thousands of objects is said, not waited out

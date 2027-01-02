@@ -252,6 +252,8 @@ priv struct Slot {
     git_tried: Tried = Tried {}
     /// The base commit this slot said, once its workspace was open with a turn to run.
     base_said: str = ""
+    /// Each repository's of a session of several said so, as `name commit`.
+    bases_said: Vec<str> = []
     /// The last try of giving the project's Brokered secrets to the workspace's proxy.
     env_tried: Tried = Tried {}
     /// The version of the last withdrawn login this slot opened the workspace for, to take the
@@ -987,6 +989,12 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
                         fail b
                     }
                     s.base_said = rec.base.clone()
+                }
+                // Of a session of several, each repository's too, by its name.
+                let told_bases = try say_bases(mut s, up, first, rec.bases)
+                if told_bases is .Err(b) {
+                    hang_up(conn)
+                    fail b
                 }
                 // A final save stopped every process: a new turn is the person working on.
                 if s.delivered > 0 || !waits_on_ask(s) { thaw_if_frozen(s.cfg.ctx, s.st.workspace, mut conn) }
@@ -1747,6 +1755,30 @@ priv fn launched_with(mut s: Slot, up: std.sync.Channel<Up>, serial: u64) {
 /// connection for it, and the message, kept in the session's log, went again at every reconnect.
 /// Pure.
 pub fn base_to_say(base: str) -> bool { !base.is_empty() && nodeproto.commit_ok(base) }
+
+/// Says the commit each repository of a session of several came in at, once each, in turn
+/// `turn`'s log: none that is not a commit, and none by a name the server would refuse.
+pub fn say_bases(mut s: Slot, up: std.sync.Channel<Up>, turn: str, bases: Vec<RepoBase>) needs { std.sys.Fs } fails { Broke } {
+    if turn.is_empty() { return }
+    for b in bases_to_say(bases, s.bases_said) {
+        log_entry(mut s, up, turn, .Base { commit: b.commit.clone(), repository: b.name.clone() }, NO_SRC)?
+        s.bases_said.push("${b.name} ${b.commit}")
+    }
+}
+
+/// Of `bases`, the ones to say: a commit, by a name the server takes, not said before (`said`,
+/// as `name commit`), each once.
+pub fn bases_to_say(bases: Vec<RepoBase>, said: Vec<str>) -> Vec<RepoBase> {
+    let out: Vec<RepoBase> = []
+    let keys: Vec<str> = said.clone()
+    for b in bases {
+        let key = "${b.name} ${b.commit}"
+        if !base_to_say(b.commit) || !nodeproto.repo_name_ok(b.name) || keys.contains(key) { continue }
+        keys.push(key)
+        out.push(b.clone())
+    }
+    out
+}
 
 /// `base` for a workspace whose code came back from its saves with no commit (a branch with none
 /// yet, `git switch --orphan`): it has its code, so no later start brings it in again

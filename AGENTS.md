@@ -33,7 +33,9 @@ rules describe `main` and do not apply here.
   `docs/blood-capture-step6-retention.md`. `checkpoints.blood` makes the commit of each `mark` and
   `final` capture of a session's repository in a repository of the server's own for each project
   (`<repos>/<project>.git`; a shallow session's is its own), on three threads, never two of one
-  project at once, and answers diffs from those commits; `landing.blood` lands a session's change
+  project at once, and answers diffs from those commits; a session of several repositories has
+  one for each, from its directory in the one save, and `severaldiff.blood` answers their diffs;
+  `landing.blood` lands a session's change
   as `mend/<name>` of the project's repository, a row moved step by step on another thread.
   `docs/blood-capture-step6-landing.md`. `words.blood`: the server's vocabulary of codes that may
   leave, which `words_tests.blood` checks against its sources. `machines.blood`: pairing (`/pair/start`, `/pair/claim`), a
