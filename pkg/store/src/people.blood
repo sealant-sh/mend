@@ -10,7 +10,7 @@ pub struct PersonRow {
 priv struct IdRow { id: str }
 
 /// Makes a person with one access key, stored as `key_sha256`, in a new organization of their own
-/// named after them, as its owner. The first person of an install is its operator too. Returns
+/// named as their team (`team_name`), as its owner. The first person of an install is its operator too. Returns
 /// the person.
 pub fn create_person(name: str, key_sha256: Vec<u8>, label: str) -> PersonRow needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
@@ -18,10 +18,11 @@ pub fn create_person(name: str, key_sha256: Vec<u8>, label: str) -> PersonRow ne
         let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(7001)")?
         let first = !tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM people)")?
         let person = tx.returning_one<PersonRow>(sql"INSERT INTO people (name, operator) VALUES ($name, $first) RETURNING id::text AS id, name")?
-        let org = tx.scalar<str>(sql"INSERT INTO organizations (name) VALUES ($name) RETURNING id::text")?
+        let team = team_name(name)
+        let org = tx.scalar<str>(sql"INSERT INTO organizations (name) VALUES ($team) RETURNING id::text")?
         let _ = tx.exec(sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($org::uuid, ${person.id}::uuid, 'owner')")?
         let _ = tx.exec(sql"INSERT INTO access_keys (person_id, organization_id, key_sha256, label) VALUES (${person.id}::uuid, $org::uuid, $key_sha256, $label)")?
-        let _ = tx.exec(sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) VALUES ($org::uuid, ${person.id}::uuid, 'organization.created', $org, jsonb_build_object('name', $name::text, 'first_owner', ${person.id}::text, 'operator', $first::boolean))")?
+        let _ = tx.exec(sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) VALUES ($org::uuid, ${person.id}::uuid, 'organization.created', $org, jsonb_build_object('name', $team::text, 'first_owner', ${person.id}::text, 'operator', $first::boolean))")?
         person
     })?
 }

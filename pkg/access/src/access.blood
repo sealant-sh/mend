@@ -73,6 +73,8 @@ pub enum Action {
     ReadAudit
     /// The private projects of people no longer in it: names only, for a take-over.
     ListOrphans
+    /// Its name, changed: what its members and whoever it invites read.
+    RenameOrg
     // A project's.
     ReadProject
     /// Say whether one's own Git login may be used for a project's repositories: anyone who sees
@@ -161,7 +163,7 @@ pub enum Action {
 }
 
 pub fn Action.all() -> Vec<Action> {
-    [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans,
+    [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans, .RenameOrg,
      .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .RenameProject, .DeleteProject, .ChangeRepository, .TakeOver, .ReadNetwork, .ChangeNetwork, .ReadEnv, .ChangeEnv,
      .ReadSession, .Steer, .RenameSession, .StopSession, .Land, .UseTool, .MergePullRequest, .Export, .Discard, .DeleteSession, .Recover, .OpenTerminal,
      .ChangeRole, .RemoveMember, .Leave, .ResetLink,
@@ -176,7 +178,7 @@ pub enum Kind { Org, Project, Session, Member, Own, Machine, Server }
 
 pub fn Action.kind(a: Action) -> Kind {
     match a {
-        .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .ListMachines => .Org,
+        .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .RenameOrg | .ListMachines => .Org,
         .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .RenameProject | .DeleteProject | .ChangeRepository | .TakeOver | .ReadNetwork | .ChangeNetwork | .ReadEnv | .ChangeEnv => .Project,
         .ReadSession | .Steer | .RenameSession | .StopSession | .Land | .UseTool | .MergePullRequest | .Export | .Discard | .DeleteSession | .Recover | .OpenTerminal | .AnswerRequest => .Session,
         .ChangeRole | .RemoveMember | .Leave | .ResetLink => .Member,

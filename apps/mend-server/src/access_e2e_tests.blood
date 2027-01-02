@@ -212,6 +212,7 @@ priv fn walk_body(r: api.Route, w: World, asker: Who) -> str {
         .ChangeRole => r#"{"role":"member"}"#,
         .ShareProject => r#"{"shared":true}"#,
         .RenameProject => r#"{"name":"walked"}"#,
+        .RenameOrg => r#"{"name":"walked"}"#,
         .ChangeAddress => r#"{"url":"https://example.com/walked.git"}"#,
         .CheckAddress => r#"{"url":"/srv/walked"}"#,
         .DeleteProject => r#"{"code":"000000"}"#,
@@ -284,7 +285,7 @@ priv fn probes(w: World, asker: Who) -> Vec<Probe> {
 /// mapped to the wrong action there is caught here. `None`: it asks no one.
 priv fn walk_action(r: api.Route) -> Option<access.Action> {
     match r {
-        .Health | .SignIn | .UseReset | .LookInvitation | .AcceptInvitation | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm => .None,
+        .Health | .FirstRun | .SignIn | .UseReset | .LookInvitation | .AcceptInvitation | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm => .None,
         .ListProjects => .Some(.ListProjects),
         .CreateProject => .Some(.CreateProject),
         .ListSessions => .Some(.ListSessions),
@@ -314,6 +315,7 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .SwitchOrg => .Some(.SwitchOrg),
         .ChangePassword => .Some(.ChangePassword),
         .GetOrg => .Some(.ReadOrg),
+        .RenameOrg => .Some(.RenameOrg),
         .CreateInvitation => .Some(.Invite),
         .ListInvitations => .Some(.ListInvites),
         .RevokeInvitation => .Some(.RevokeInvite),

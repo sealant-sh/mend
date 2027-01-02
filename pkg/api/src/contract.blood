@@ -138,6 +138,7 @@ pub fn contract(r: Route) -> Contract {
 priv fn route_contract(r: Route) -> Contract {
     match r {
         .Health => Contract { caller: .Anyone, answers: [ok(200, .Health)] },
+        .FirstRun => Contract { caller: .Anyone, answers: [ok(200, .Done)] },
         .ListProjects => plain([ok(200, .ProjectList)], .None, []),
         .CreateProject => plain([ok(201, .Project)], .Json(.ProjectDraft), []),
         .ListSessions => plain([ok(200, .SessionList)], .None, []),
@@ -181,6 +182,7 @@ priv fn route_contract(r: Route) -> Contract {
         .LookInvitation => by_secret([ok(200, .InvitationLook)], .TokenDraft, [f(404, "not_found")]),
         .AcceptInvitation => by_secret([ok(201, .Accepted)], .AcceptDraft, [f(404, "not_found"), f(409, "login_taken"), f(410, "spent")]),
         .GetOrg => plain([ok(200, .Org)], .None, []),
+        .RenameOrg => plain([ok(200, .Done)], .Json(.RenameDraft), [f(400, "invalid")]),
         .CreateInvitation => plain([ok(201, .Invitation)], .Json(.InvitationDraft), []),
         .ListInvitations => plain([ok(200, .InvitationList)], .None, []),
         .RevokeInvitation => on_id([ok(200, .Done)], .None, []),

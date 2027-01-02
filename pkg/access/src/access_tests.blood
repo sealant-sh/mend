@@ -47,7 +47,7 @@ priv enum Else { Refused, Hidden, OwnersRefused }
 priv fn table() -> Vec<(Action, Who, Else, bool)> {
     [
         (.ListProjects, .Member, .Hidden, true), (.CreateProject, .Member, .Hidden, true), (.ListSessions, .Member, .Hidden, true), (.ReadOrg, .Member, .Hidden, true),
-        (.Invite, .Owner, .Hidden, false), (.ListInvites, .Owner, .Hidden, true), (.RevokeInvite, .Owner, .Hidden, true), (.ReadAudit, .Owner, .Hidden, true), (.ListOrphans, .Owner, .Hidden, true),
+        (.Invite, .Owner, .Hidden, false), (.ListInvites, .Owner, .Hidden, true), (.RevokeInvite, .Owner, .Hidden, true), (.ReadAudit, .Owner, .Hidden, true), (.ListOrphans, .Owner, .Hidden, true), (.RenameOrg, .Owner, .Hidden, true),
         (.ReadProject, .Member, .Refused, true), (.AnswerGit, .Member, .Refused, true), (.CreateSession, .Member, .Refused, true), (.ShareProject, .OwnerWhoSees, .Refused, true), (.RenameProject, .CreatorOrOwnerWhoSees, .Refused, true), (.DeleteProject, .CreatorAloneOrOwnerWhoSees, .Refused, false), (.ChangeRepository, .CreatorOrOwnerWhoSees, .Refused, false), (.TakeOver, .OwnerOfOrphan, .Refused, true),
         (.ReadNetwork, .Member, .Refused, true), (.ChangeNetwork, .OwnerWhoSees, .Refused, false),
         (.ReadEnv, .Member, .Refused, true), (.ChangeEnv, .CreatorOrOwnerWhoSees, .Refused, true),

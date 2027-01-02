@@ -793,6 +793,54 @@ pub fn store_command(url: str) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, 
     0
 }
 
+/// `mend-server first-link`: a link for the first sign-in of the person whose access key is in
+/// `key_file` (this machine's person, as `mend server start` made them), while they have no
+/// password: its token and their login on one line of standard output, for `mend server start`
+/// and `mend server status` to put after the console's address. Each ends the one before it; once
+/// a password is set, nothing is printed, and nothing is made.
+pub fn first_link_command(url: str, key_file: str) -> u8 needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, std.sys.Fs, ossl.Sys } {
+    if url.is_empty() {
+        say("no database URL: pass --database-url or set $DATABASE_ENV")
+        return 2
+    }
+    let k = read_first_line(key_file) ?? ""
+    if !api.is_access_key(k) {
+        say("$key_file holds no access key: a key is ${api.KEY_PREFIX} and 64 hexadecimal digits")
+        return 2
+    }
+    let .Some(token) = new_token() else {
+        say("no randomness for the link")
+        return 1
+    }
+    let pool = open_once(url) catch { e => {
+        say(control_problem(e))
+        return 1
+    } }
+    let made: Result<store.FirstLink, sql.Error> = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+        try {
+            let who = store.person_for_key(key_hash(k))? ?? ""
+            if who.is_empty() { store.FirstLink.NotFound } else { store.first_link(who, token_hash(token))? }
+        }
+    }
+    provide { tls.Disabled } { pool.close() }
+    match move made {
+        .Ok(.Made { login }) => {
+            std.Log.log(.Info, "server.first_link", "made a link for the first sign-in; the one before it, if any, no longer works", [])
+            let wrote = try std.sys.Stdio.write_out(std.bytes.of_str("${token.expose()} $login\n").view_of())
+            if wrote is .Ok(_) { 0 } else { 1 }
+        },
+        .Ok(.HasPassword) => 0,
+        .Ok(.NotFound) => {
+            say("no person has the key in $key_file")
+            1
+        },
+        .Err(e) => {
+            say("the database refused: ${std.text.show(e)}")
+            1
+        },
+    }
+}
+
 /// `set-password`: sets person `person`'s password from the first line of standard input, and
 /// with `login` what they sign in as. Their browser sign-ins end. It rests on the database URL
 /// alone: whoever can reach the server's database can do this.

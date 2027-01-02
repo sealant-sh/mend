@@ -69,6 +69,9 @@ pub enum Command {
     Store
     /// Sets a person's password from standard input, on the database's word alone.
     SetPassword { person: str, login: str }
+    /// A link for the first sign-in of the person whose key is in `--key-file`, while they have no
+    /// password: its token and their login, on one line of standard output; nothing once they have one.
+    FirstLink
     /// Writes the API document to standard output.
     ApiDoc
     Version
@@ -189,6 +192,9 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
         } else if first == "set-password" {
             o.command = .SetPassword { person: "", login: "" }
             i = 1
+        } else if first == "first-link" {
+            o.command = .FirstLink
+            i = 1
         } else if first == "--version" {
             o.command = .Version
             return o
@@ -252,6 +258,8 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
         } else if flag == "--login" && o.command is .SetPassword { .. } {
             let person = if o.command is .SetPassword { person, .. } { person.clone() } else { "" }
             o.command = .SetPassword { person, login: value.to_owned() }
+        } else if flag == "--key-file" && o.command is .FirstLink {
+            o.secret_file = value.to_owned()
         } else if flag == "--key-file" && o.command is .CreatePerson { .. } {
             o.secret_file = value.to_owned()
         } else if flag == "--token-file" && o.command is .CreateNode { .. } {
@@ -275,6 +283,7 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
     if o.command is .ForgetNode { node, .. } && !api.is_uuid(node) { fail BadArgs {} }
     let bad_person = if o.command is .SetPassword { person, .. } { !api.is_uuid(person) && o.secret_file.is_empty() } else { false }
     if bad_person { fail BadArgs {} }
+    if o.command is .FirstLink && o.secret_file.is_empty() { fail BadArgs {} }
     o
 }
 
@@ -389,6 +398,7 @@ priv fn command(o: Options, q: telemetry.export.Queue, move watching: Option<std
             .ForgetNode { node, yes } => forget_node_command(o.database_url.expose().to_owned(), node, yes),
             .Store => store_command(o.database_url.expose().to_owned()),
             .SetPassword { person, login } => set_password_command(o.database_url.expose().to_owned(), person, o.secret_file, login),
+            .FirstLink => first_link_command(o.database_url.expose().to_owned(), o.secret_file),
             // Served above, with the watcher it was given.
             .Serve => 0,
         }

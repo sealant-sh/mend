@@ -200,6 +200,12 @@ const loginsRoute = createRoute({
   component: lazyPage(async () => (await import("#/pages/settings-logins.tsx")).LoginsSettings),
 });
 
+const organizationRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/organization",
+  component: lazyPage(async () => (await import("#/pages/settings-organization.tsx")).OrganizationSettings),
+});
+
 const peopleRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/people",
@@ -224,7 +230,7 @@ const serverRoute = createRoute({
   component: lazyPage(async () => (await import("#/pages/settings-server.tsx")).ServerSettings),
 });
 
-const routeTree = rootRoute.addChildren([signInRoute, joinRoute, resetRoute, appRoute.addChildren([homeRoute, newRoute, sessionRoute, projectsRoute, projectRoute, machinesRoute, settingsRoute.addChildren([settingsIndexRoute, accountRoute, loginsRoute, keysRoute, peopleRoute, activityRoute, serverRoute])])]);
+const routeTree = rootRoute.addChildren([signInRoute, joinRoute, resetRoute, appRoute.addChildren([homeRoute, newRoute, sessionRoute, projectsRoute, projectRoute, machinesRoute, settingsRoute.addChildren([settingsIndexRoute, accountRoute, loginsRoute, keysRoute, organizationRoute, peopleRoute, activityRoute, serverRoute])])]);
 
 export const makeRouter = (queryClient: QueryClient) =>
   createRouter({
