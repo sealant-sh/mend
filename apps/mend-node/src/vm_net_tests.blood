@@ -187,7 +187,9 @@ priv fn counted_drop(table: str) -> u64 {
 /// Every process of workspace `id` that is still there: its runner, its proxy, its monitor.
 /// Empty `id`: of any workspace of the rig.
 priv fn left_running(r: Net, id: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    let pattern = if id.is_empty() { "${r.state}/" } else { "${r.state}/vm/(workspaces/$id|run/${runtime.socket_name(id)})/" }
+    let sn = runtime.socket_name(id)
+    let snp = "${sn[0..sn.len() - 1]}p"
+    let pattern = if id.is_empty() { "${r.state}/" } else { "${r.state}/vm/(workspaces/$id|run/$sn|run/$snp)/" }
     sh("pgrep -af -- '$pattern' | grep -v pgrep || true")?.stdout.trim()
 }
 
@@ -253,7 +255,10 @@ priv fn removed_clean(r: Net, id: str, ns: str) needs { std.sys.Env, std.sys.Pro
     }
     want(inside.is_empty(), "no process is left in $id's namespace $ns, and there is $inside (${describe_pids(inside)})")?
     want(!(std.sys.Fs.exists("${r.state}/vm/workspaces/$id") ?? true), "no file of $id is left")?
-    want(!(std.sys.Fs.exists("${r.state}/vm/run/${runtime.socket_name(id)}") ?? true), "no socket of $id is left")?
+    let sn = runtime.socket_name(id)
+    let snp = "${sn[0..sn.len() - 1]}p"
+    want(!(std.sys.Fs.exists("${r.state}/vm/run/$sn") ?? true), "no socket of $id is left")?
+    want(!(std.sys.Fs.exists("${r.state}/vm/run/$snp") ?? true), "no bridge socket dir of $id is left")?
 }
 
 // -- What a guest reaches, and what it does not ------------------------------------------------
@@ -473,6 +478,8 @@ priv fn restricted_trusts_ca(r: Net) needs { std.sys.Env, std.sys.Process, std.s
     let mon = net_monitor(r, id)?
     same("the monitor sees its own socket directory", sh("test -S '/proc/$mon/root${std.path.join(sockets, name)}/v' && echo yes || echo no")?.stdout.trim(), "yes")?
     same("the monitor never sees the bridge socket", sh("test -e '/proc/$mon/root$bsock' && echo yes || echo no")?.stdout.trim(), "no")?
+    same("the monitor never sees the admin socket", sh("test -e '/proc/$mon/root$bdir/e' && echo yes || echo no")?.stdout.trim(), "no")?
+    same("the monitor never sees the runner socket", sh("test -e '/proc/$mon/root$bdir/r' && echo yes || echo no")?.stdout.trim(), "no")?
     let sc = std.path.join(absolute("apps/mend-egress/testdata")?, "sockclient.py")
     same("a host on the list, on the bridge socket", sh("python3 -I '$sc' '$bsock' CONNECT web.test:443 | head -1 | cut -c1-19")?.stdout.trim(), "status=HTTP/1.1 200")?
     same("a host not on the list, on the bridge socket", sh("python3 -I '$sc' '$bsock' CONNECT api.test:443 | head -1")?.stdout.trim(), "status=HTTP/1.1 403 Forbidden")?
