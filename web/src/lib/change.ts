@@ -25,18 +25,18 @@ export const checkpointChange = (n: number): Which => `c${n}`;
 /** The query that asks for a change: `turn=3`, `checkpoint=12`, or none for the whole session's. */
 export const whichQuery = (which: Which): string => (which === "" ? "" : which.startsWith("t") ? `turn=${which.slice(1)}` : `checkpoint=${which.slice(1)}`);
 
-/** The files of the session's change, of one turn's, or at one checkpoint. */
-export const readChange = (session: string, which: Which): Promise<Result<ChangeList>> => {
+/** The files of the session's change, of one turn's, or at one checkpoint; optionally for one repository. */
+export const readChange = (session: string, which: Which, repository = ""): Promise<Result<ChangeList>> => {
   const schema = SCHEMAS["ChangeList"];
-  const q = whichQuery(which);
-  const query = q === "" ? "" : `?${q}`;
+  const params = [whichQuery(which), repository === "" ? "" : `repository=${encodeURIComponent(repository)}`].filter((p) => p !== "");
+  const query = params.length === 0 ? "" : `?${params.join("&")}`;
   return call<ChangeList>(`/sessions/${encodeURIComponent(session)}/change${query}`, (v) => (schema === undefined ? "no schema" : conforms(v, schema, resolve)));
 };
 
-/** One file's diff, by its path as the change lists it, as git's text. */
-export const readDiff = async (session: string, path: string, which: Which, fetcher: typeof fetch = (...a) => fetch(...a)): Promise<Result<string>> => {
-  const q = whichQuery(which);
-  const query = `?path=${encodeURIComponent(path)}${q === "" ? "" : `&${q}`}`;
+/** One file's diff, by its path as the change lists it, as git's text; optionally for one repository. */
+export const readDiff = async (session: string, path: string, which: Which, repository = "", fetcher: typeof fetch = (...a) => fetch(...a)): Promise<Result<string>> => {
+  const params = [`path=${encodeURIComponent(path)}`, whichQuery(which), repository === "" ? "" : `repository=${encodeURIComponent(repository)}`].filter((p) => p !== "");
+  const query = `?${params.join("&")}`;
   let response: Response;
   try {
     response = await fetcher(`/sessions/${encodeURIComponent(session)}/diff${query}`, { credentials: "same-origin", cache: "no-store", headers: { Accept: "text/x-diff, application/json" } });
@@ -201,4 +201,81 @@ export const columnsOf = (text: string, tab = 8): number => {
     else n += wide(c) ? 2 : 1;
   }
   return n;
+};
+
+export type ChangeFile = ChangeList["files"][number];
+
+/** One repository's part of a multi-repository change, with its files and line totals. */
+export interface RepoChangeGroup {
+  readonly repository: string;
+  readonly state: string;
+  readonly why: string;
+  readonly files: ReadonlyArray<ChangeFile>;
+  readonly added: number;
+  readonly removed: number;
+}
+
+/**
+ * Strips the leading `<repository>/` prefix from a workspace-relative path for display under that
+ * repository's heading, leaving paths without that prefix unchanged.
+ */
+export const stripRepoPrefix = (path: string, repository: string): string => (repository !== "" && path.startsWith(`${repository}/`) ? path.slice(repository.length + 1) : path);
+
+/**
+ * Groups `ChangeList.files` under `ChangeList.repositories` in the server's order. Returns `null`
+ * for a session of one repository (`repositories` empty) so single-repository views stay unchanged.
+ */
+export const groupChangeFiles = (list: ChangeList): ReadonlyArray<RepoChangeGroup> | null => {
+  const repos = list.repositories ?? [];
+  if (repos.length === 0) return null;
+  const byRepo = new Map<string, ChangeFile[]>();
+  for (const r of repos) byRepo.set(r.repository, []);
+  const extra: ChangeFile[] = [];
+  for (const f of list.files) {
+    const repo = f.repository ?? "";
+    const bucket = repo !== "" ? byRepo.get(repo) : undefined;
+    if (bucket !== undefined) bucket.push(f);
+    else {
+      // Fallback if an older item omitted `repository` and used `<name>/...`.
+      const slash = f.path.indexOf("/");
+      const guess = slash > 0 ? byRepo.get(f.path.slice(0, slash)) : undefined;
+      if (guess !== undefined) guess.push(f);
+      else extra.push(f);
+    }
+  }
+  const groups: RepoChangeGroup[] = repos.map((r) => {
+    const files = byRepo.get(r.repository) ?? [];
+    return {
+      repository: r.repository,
+      state: r.state,
+      why: r.why ?? "",
+      files,
+      added: files.reduce((n, f) => n + f.added, 0),
+      removed: files.reduce((n, f) => n + f.removed, 0),
+    };
+  });
+  if (extra.length > 0) {
+    groups.push({
+      repository: "Other",
+      state: "made",
+      why: "",
+      files: extra,
+      added: extra.reduce((n, f) => n + f.added, 0),
+      removed: extra.reduce((n, f) => n + f.removed, 0),
+    });
+  }
+  return groups;
+};
+
+/** How many more files sit beside the repositories beyond the named list, in words (`""` when none). */
+export const besideMoreWords = (more?: number | null, cut?: boolean | null): string => {
+  if (more !== undefined && more !== null && more > 0) return cut === true ? `, and at least ${more.toLocaleString("en")} more` : `, and ${more.toLocaleString("en")} more`;
+  return cut === true ? ", and more" : "";
+};
+
+/** Files at the top of the workspace outside every repository, as a single string (`""` when none). */
+export const besideSummary = (beside?: ReadonlyArray<string>, more?: number | null, cut?: boolean | null): string => {
+  const list = beside ?? [];
+  if (list.length === 0) return "";
+  return `${list.join(", ")}${besideMoreWords(more, cut)}`;
 };

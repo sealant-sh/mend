@@ -32,6 +32,8 @@ describe("whether the work is safe, in a sentence", () => {
 describe("the parts of the saves, and their size", () => {
   it("names each part for what it holds", () => {
     expect(chainName("repo")).toBe("The code");
+    expect(chainName("repo", ["https://github.com/acme/api.git"])).toBe("The code");
+    expect(chainName("repo", ["https://github.com/acme/api.git", "https://github.com/acme/web.git", "https://github.com/acme/docs.git"])).toBe("The code (api and 2 more)");
     expect(chainName("home")).toBe("The agent's home");
     expect(chainName("bulk-linux-x86_64")).toBe("Dependencies and build files");
   });
@@ -100,6 +102,7 @@ describe("work left on another machine, and its export", () => {
     const refused = (code: string): Failure => ({ kind: "refused", status: 409, code, message: "m", retryAfter: null });
     expect(exportRefusal(refused("git_login")).fix).toBe("logins");
     expect(exportRefusal(refused("git_consent")).fix).toBe("allow");
+    expect(exportRefusal(refused("several"))).toMatchObject({ title: "Exporting work from a session of several repositories isn't available yet.", fix: null, reread: false });
   });
 });
 

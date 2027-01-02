@@ -1,0 +1,21 @@
+- main:
+  - link "Back to Inbox":
+    - /url: /
+  - heading "Update checkout across repos" [level=1]
+  - button "Rename the session"
+  - paragraph: storefront · Codex
+  - status
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change · 2 files"
+    - tab "Saves" [selected]
+    - tab "Terminal"
+  - tabpanel "Saves":
+    - paragraph: Saved 2 minutes ago. It saves as it goes.
+    - group:
+      - text: What is saved
+      - list:
+        - listitem: The code (api and 2 more) saved 2 minutes ago, at a turn's end
+        - listitem: The agent's home saved 7 minutes ago, as it went
+      - paragraph: Its saves take 400 MiB in Mend's store; deleting the session would free 20 MiB of it.

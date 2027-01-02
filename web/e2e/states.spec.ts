@@ -6,6 +6,7 @@ import type { Page } from "@playwright/test";
 import { appendEvent, askedFor, askedToPublish, invite, keptModels, personId, type Session, signInAs, todayAt } from "./api.ts";
 import { sessionWithChange, sessionWithToolLanding } from "./changes.ts";
 import { githubSession, openPull, pushed } from "./landings.ts";
+import { seedPartialLanding, SEVERAL_REPOS, severalSession } from "./several.ts";
 import { BUILD_A } from "./builds.ts";
 import { expect, expectAccessible, test, type Fixtures } from "./fixtures.ts";
 import { machineNamed, madeUpPassword, type Person, type Postgres, type Server } from "./rig.ts";
@@ -39,6 +40,8 @@ interface State {
   readonly keepsChanges?: boolean;
   /** A server whose terminals the stand-in shell answers (`MEND_SERVER_TEST_TERMINALS`). */
   readonly terminals?: boolean;
+  /** A server that accepts sessions of several repositories (`MEND_SERVER_TEST_SEVERAL_REPOSITORIES`). */
+  readonly severalRepositories?: boolean;
   /** What to do once the page is a phone's, before its pictures: home is the inbox there. */
   readonly onPhone?: (page: Page) => Promise<void>;
 }
@@ -2247,6 +2250,169 @@ const STATES: ReadonlyArray<State> = [
     expects: [/a file of the console failed to load: (404|net::ERR_ABORTED) \/assets\/settings-account-/, /Failed to fetch dynamically imported module/],
   },
   {
+    name: "projects-several",
+    says: "The projects list with both a single-repository project and a 3-repository project (api and 2 more on desktop and phone)",
+    reach: async ({ page, server, ada }) => {
+      const op = await signInAs(server, ada);
+      await op.post("/projects", { name: "checkout", repositories: ["https://github.com/acme/checkout.git"] });
+      await op.post("/projects", { name: "storefront", repositories: [...SEVERAL_REPOS], shared: true });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p`);
+      await expect(page.getByRole("link", { name: "storefront" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-change-several",
+    says: "Change tab of a 3-repository session: api with 2 files and an opened diff, web unchanged, docs removed, plus files outside every repository",
+    keepsChanges: true,
+    severalRepositories: true,
+    reach: async ({ page, server, ada, pg, scratch }) => {
+      const { sid } = await severalSession(server, ada, pg, scratch, {
+        web: "unchanged",
+        docs: "gone",
+        beside: { names: ["scratch.txt", "notes.md"], more: 1 },
+      });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: /Change/ }).click();
+      await expect(page.getByRole("heading", { name: "api" })).toBeVisible();
+      await page.getByRole("button", { name: /src\/total\.ts/ }).click();
+      await expect(page.getByRole("group", { name: "Diff of src/total.ts" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Not in any repository" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-change-several-refused",
+    says: "Change tab of a session of several where web's checkpoint was refused while api's files still open",
+    keepsChanges: true,
+    severalRepositories: true,
+    reach: async ({ page, server, ada, pg, scratch }) => {
+      const { sid } = await severalSession(server, ada, pg, scratch, { web: "refused", docs: "unchanged" });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: /Change/ }).click();
+      await expect(page.getByText("Checkpoint refused", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: /src\/total\.ts/ }).click();
+      await expect(page.getByRole("group", { name: "Diff of src/total.ts" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-landing-partial",
+    says: "Change tab with a partial multi-repository landing (api pushed, web failed, docs nothing, beside files) and an open pull request grouped under api",
+    keepsChanges: true,
+    severalRepositories: true,
+    reach: async ({ page, server, ada, pg, scratch }) => {
+      const { sid, apiHead } = await severalSession(server, ada, pg, scratch, {
+        web: "changed",
+        docs: "unchanged",
+        beside: { names: ["scratch.txt"], more: 2 },
+      });
+      seedPartialLanding(pg, server, sid, apiHead, { withApiPull: true });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: /Change/ }).click();
+      await expect(page.getByText("Some repositories pushed and others didn't.")).toBeVisible();
+      await expect(page.getByRole("link", { name: /#14 Update checkout across repos/ })).toBeVisible();
+    },
+  },
+  {
+    name: "session-publish-several",
+    says: "An agent's multi-repository land consent card: api with a workflow warning and files, web with earlier commits, docs skipped, and beside files",
+    keepsChanges: true,
+    severalRepositories: true,
+    reach: async ({ page, server, ada, pg, scratch }) => {
+      const { op, sid, apiHead, webHead } = await severalSession(server, ada, pg, scratch, { web: "changed", docs: "unchanged" });
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Land the checkout fix across repos." })).body.id;
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      appendEvent(pg, server, sid, turn, "turn.request", {
+        turn_id: turn,
+        request: {
+          id: "pub-sev-1",
+          ask: "approval",
+          kind: "publish",
+          title: "Push mend/checkout-fix",
+          publish: {
+            tool: "land",
+            landing: "land-sev-1",
+            branch: "mend/checkout-fix",
+            repository: "",
+            login: "",
+            checkpoint: 1,
+            commit: "",
+            saved_at: "2027-01-01T14:02:09Z",
+            files: [],
+            parts: [
+              {
+                name: "api",
+                repository: "github.com/acme/api",
+                login: "ada-gh",
+                commit: apiHead,
+                files: [
+                  { path: "src/total.ts", status: "modified", added: 1, removed: 1, binary: false },
+                  { path: ".github/workflows/ci.yml", status: "modified", added: 2, removed: 0, binary: false },
+                ],
+                files_count: 2,
+                forge_runs: [{ path: ".github/workflows/ci.yml", status: "modified", added: 2, removed: 0, binary: false }],
+                forge_runs_count: 1,
+                notifies: ["@billing-team", "#41"],
+                notifies_count: 2,
+              },
+              {
+                name: "web",
+                repository: "github.com/acme/web",
+                login: "ada-gh",
+                commit: webHead,
+                files: [{ path: "src/cart.tsx", status: "modified", added: 1, removed: 1, binary: false }],
+                files_count: 1,
+                commits: 3,
+                earlier: ["old-draft.env"],
+              },
+            ],
+            skipped: ["docs (no changes)"],
+            beside: ["scratch.txt"],
+            beside_more: 1,
+          },
+        },
+      });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("button", { name: "Push to 2 repositories" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-saves-several",
+    says: "Saves tab of a multi-repository session showing The code (api and 2 more) in What is saved",
+    keepsChanges: true,
+    severalRepositories: true,
+    reach: async ({ page, server, ada, pg, scratch }) => {
+      const { sid } = await severalSession(server, ada, pg, scratch);
+      await page.route(
+        (url) => url.pathname === `/sessions/${sid}/saves`,
+        (r) =>
+          r.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              state: "live",
+              label: "saving as it goes",
+              last_secs: 130,
+              chains: [
+                { chain: "repo", n: 12, kind: "mark", secs: 130 },
+                { chain: "home", n: 5, kind: "auto", secs: 400 },
+              ],
+              store: { bytes: 419_430_400, only: 20_971_520, captures: 17, packs: 4, deleting: 0 },
+            }),
+          }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Saves" }).click();
+      await expect(page.getByText("Saved 2 minutes ago. It saves as it goes.")).toBeVisible();
+      await page.getByText("What is saved").click();
+      await expect(page.getByText("The code (api and 2 more)")).toBeVisible();
+    },
+  },
+  {
     name: "console-unavailable",
     says: "The server's page when its console can't be served",
     reach: async ({ page, server }) => {
@@ -2315,11 +2481,16 @@ const picture = (state: State) =>
     test.info().annotations.push({ type: "says", description: state.says });
   });
 
-for (const state of STATES.filter((s) => s.keepsChanges !== true && s.terminals !== true)) picture(state);
+for (const state of STATES.filter((s) => s.keepsChanges !== true && s.terminals !== true && s.severalRepositories !== true)) picture(state);
 
 test.describe("states of a server that keeps changes", () => {
   test.use({ keepsChanges: true });
-  for (const state of STATES.filter((s) => s.keepsChanges === true)) picture(state);
+  for (const state of STATES.filter((s) => s.keepsChanges === true && s.severalRepositories !== true)) picture(state);
+});
+
+test.describe("states of a server with several repositories", () => {
+  test.use({ keepsChanges: true, severalRepositories: true });
+  for (const state of STATES.filter((s) => s.severalRepositories === true)) picture(state);
 });
 
 test.describe("states of a server with terminals", () => {

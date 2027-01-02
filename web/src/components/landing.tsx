@@ -3,6 +3,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Button } from "@mend/ui/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@mend/ui/components/ui/field";
 import { Input } from "@mend/ui/components/ui/input";
+import { NativeSelect, NativeSelectOption } from "@mend/ui/components/ui/native-select";
 import { RadioGroup, RadioGroupItem } from "@mend/ui/components/ui/radio-group";
 import { Textarea } from "@mend/ui/components/ui/textarea";
 import { keepPreviousData, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,8 +14,9 @@ import { newOperation } from "#/api/client.ts";
 import type { Landing, PullRequest } from "#/api/generated.ts";
 import { answerGit, askPullRequest, land, listLandings, listPullRequests, mergePullRequest } from "#/api/routes.ts";
 import { useFocusAfterChange, useFocusBack } from "#/components/focus-back.ts";
-import { noStore, ReadQueue } from "#/lib/change.ts";
-import { bodyNote, draftBody, emptyWords, going, landingState, landRefusal, live, forgeName, forgeOf, mergeRefusal, movedWords, numbered, requestNoun, wayChoice, waysOf, pullable, pullRefusal, pullState, readPreview, type Refusal, shortCommit } from "#/lib/landing.ts";
+import { MARKS_DRAWN_IN_LIST, ShownText } from "#/components/marked.tsx";
+import { besideMoreWords, noStore, ReadQueue } from "#/lib/change.ts";
+import { bodyNote, draftBody, emptyWords, forgeName, forgeOf, going, groupPullRequests, landingState, landRefusal, live, mergeRefusal, movedWords, numbered, partGoing, partPullable, partState, pullable, pullRefusal, pullState, readPreview, type Refusal, requestNoun, shortCommit, wayChoice, waysOf } from "#/lib/landing.ts";
 import { failureOf, read } from "#/lib/queries.ts";
 import { since } from "#/lib/time.ts";
 import { failureWords, sentence } from "#/lib/words.ts";
@@ -35,7 +37,42 @@ const landingsQuery = (session: string, refresh: string) => queryOptions({ query
 
 const pullsQuery = (session: string, refresh: string) => queryOptions({ queryKey: ["pull-requests", session, refresh], queryFn: () => read(listPullRequests(session)), retry: false, placeholderData: keepPreviousData });
 
-export function LandingPanel({ session, projectId, mine, refresh, ownerName = "", onConversation }: { readonly session: string; readonly projectId: string; readonly mine: boolean; readonly refresh: string; readonly ownerName?: string; readonly onConversation?: ((landing: string) => void) | undefined }) {
+/** One repository's summary from `ChangeView`, used to show what a multi-repository landing will touch. */
+export interface LandingRepoSummary {
+  readonly repository: string;
+  readonly state: string;
+  readonly files: number;
+}
+
+/** Files outside every repository, which no landing takes. */
+export interface BesideInfo {
+  readonly files: ReadonlyArray<string>;
+  readonly more?: number | null | undefined;
+  readonly cut?: boolean | null | undefined;
+}
+
+/** Renders a list of files outside every repository with hidden-character marks. */
+function BesideLine({ prefix, beside }: { readonly prefix: string; readonly beside: BesideInfo }) {
+  if (beside.files.length === 0) return null;
+  const more = besideMoreWords(beside.more, beside.cut);
+  return (
+    <p className="text-meta text-foreground-2">
+      {prefix}{" "}
+      {beside.files.map((f, i) => (
+        // oxlint-disable-next-line react/no-array-index-key -- fixed list from one server response
+        <span key={i}>
+          {i === 0 ? null : ", "}
+          <span className="font-mono">
+            <ShownText text={f} ltr limit={MARKS_DRAWN_IN_LIST} />
+          </span>
+        </span>
+      ))}
+      {more}.
+    </p>
+  );
+}
+
+export function LandingPanel({ session, projectId, mine, refresh, ownerName = "", repositories = [], beside = null, onConversation }: { readonly session: string; readonly projectId: string; readonly mine: boolean; readonly refresh: string; readonly ownerName?: string; readonly repositories?: ReadonlyArray<LandingRepoSummary>; readonly beside?: BesideInfo | null; readonly onConversation?: ((landing: string) => void) | undefined }) {
   const landings = useQuery(landingsQuery(session, refresh));
   const pulls = useQuery(pullsQuery(session, refresh));
   const queryClient = useQueryClient();
@@ -49,22 +86,40 @@ export function LandingPanel({ session, projectId, mine, refresh, ownerName = ""
   if (landings.isError && noStore(failureOf(landings.error))) return null;
   // Someone else reads what came of the owner's landings, and nothing when there are none.
   if (!mine && all.length === 0 && prs.length === 0) return null;
+  const repoOrder = repositories.length > 0 ? repositories.map((r) => r.repository) : (all.find((l) => (l.parts ?? []).length > 0)?.parts ?? []).map((p) => p.repository);
+  const groupedPrs = groupPullRequests(prs, repoOrder);
+  const prHeading = prs.every((p) => forgeOf(p) === "gitlab") ? "Merge requests" : prs.some((p) => forgeOf(p) === "gitlab") ? "Pull and merge requests" : "Pull requests";
   return (
     <section aria-labelledby={`${session}-landing`} className="grid gap-3 rounded-xl border bg-card px-4 py-3">
       <h2 id={`${session}-landing`} className="text-row font-semibold text-foreground">
         {mine ? "Land this change" : "Landings"}
       </h2>
-      {mine ? <LandForm session={session} projectId={projectId} under={all.find(going) ?? null} unnamedTo={landings.data?.unnamed_to ?? ""} subject={landings.data?.subject ?? ""} onAsked={reread} onConversation={onConversation} /> : null}
+      {mine ? <LandForm session={session} projectId={projectId} under={all.find(going) ?? null} unnamedTo={landings.data?.unnamed_to ?? ""} subject={landings.data?.subject ?? ""} repositories={repositories} beside={beside} onAsked={reread} onConversation={onConversation} /> : null}
       {landings.isError ? <p className="text-meta text-warning">{failureWords(failureOf(landings.error), "Reading the landings").title} The landings show when it can be read.</p> : null}
       {pulls.isError ? <p className="text-meta text-warning">{failureWords(failureOf(pulls.error), "Reading the pull requests").title} The pull requests show when they can be read.</p> : null}
       {prs.length === 0 ? null : (
         <div className="grid gap-2">
-          <h3 className="text-meta font-medium text-foreground-2">{prs.every((p) => forgeOf(p) === "gitlab") ? "Merge requests" : prs.some((p) => forgeOf(p) === "gitlab") ? "Pull and merge requests" : "Pull requests"}</h3>
-          <ul className="grid gap-2">
-            {prs.map((p) => (
-              <PullItem key={p.id} pull={p} session={session} projectId={projectId} mine={mine} onAsked={reread} />
-            ))}
-          </ul>
+          <h3 className="text-meta font-medium text-foreground-2">{prHeading}</h3>
+          {groupedPrs === null ? (
+            <ul className="grid gap-2">
+              {prs.map((p) => (
+                <PullItem key={p.id} pull={p} session={session} projectId={projectId} mine={mine} onAsked={reread} />
+              ))}
+            </ul>
+          ) : (
+            <div className="grid gap-3">
+              {groupedPrs.map((g) => (
+                <div key={g.repository} className="grid gap-1.5">
+                  {g.repository === "" ? null : <h4 className="font-mono text-meta font-semibold text-foreground">{g.repository}</h4>}
+                  <ul className="grid gap-2">
+                    {g.pulls.map((p) => (
+                      <PullItem key={p.id} pull={p} session={session} projectId={projectId} mine={mine} onAsked={reread} />
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
       {all.length === 0 ? null : (
@@ -72,7 +127,7 @@ export function LandingPanel({ session, projectId, mine, refresh, ownerName = ""
           <h3 className="text-meta font-medium text-foreground-2">Landings</h3>
           <ul className="grid gap-2">
             {all.map((l) => (
-              <LandingItem key={l.id} landing={l} mine={mine} ownerName={ownerName} session={session} projectId={projectId} canAsk={mine && pullable(l, prs)} noun={prs.length === 0 ? "pull or merge request" : requestNoun(forgeOf(prs[0] ?? {}))} onAsked={reread} />
+              <LandingItem key={l.id} landing={l} pulls={prs} mine={mine} ownerName={ownerName} session={session} projectId={projectId} canAsk={mine && pullable(l, prs)} noun={prs.length === 0 ? "pull or merge request" : requestNoun(forgeOf(prs[0] ?? {}))} onAsked={reread} />
             ))}
           </ul>
         </div>
@@ -119,33 +174,47 @@ function RefusalAlert({ refusal, projectId, onAllowed }: { readonly refusal: Ref
  * What the branch's box says it does: where a landing with no name goes, as the server says it.
  * The branch stays on one line: at a phone's width, "mend/s-" and its id apart read as two things.
  */
-function UnnamedTo({ to }: { readonly to: string }) {
-  if (to === "") return <>Pushed as mend/ and this name to the project's repository.</>;
+function UnnamedTo({ to, target }: { readonly to: string; readonly target: string }) {
+  if (to === "") return <>Pushed as mend/ and this name to {target}.</>;
   return (
     <>
-      Pushed as mend/ and this name to the project's repository. Left empty, it goes to <span className="whitespace-nowrap">{to}</span>.
+      Pushed as mend/ and this name to {target}. Left empty, it goes to <span className="whitespace-nowrap">{to}</span>.
     </>
   );
 }
 
-function LandForm({ session, projectId, under, unnamedTo, subject, onAsked, onConversation }: { readonly session: string; readonly projectId: string; readonly under: Landing | null; readonly unnamedTo: string; readonly subject: string; readonly onAsked: () => void; readonly onConversation: ((landing: string) => void) | undefined }) {
+const repoBrief = (r: LandingRepoSummary): string => {
+  if (r.state === "gone") return "removed";
+  if (r.state === "refused") return "checkpoint refused";
+  if (r.state === "making") return "checkpoint being made";
+  if (r.files === 0) return "no changes";
+  return r.files === 1 ? "1 file" : `${r.files} files`;
+};
+
+function LandForm({ session, projectId, under, unnamedTo, subject, repositories, beside, onAsked, onConversation }: { readonly session: string; readonly projectId: string; readonly under: Landing | null; readonly unnamedTo: string; readonly subject: string; readonly repositories: ReadonlyArray<LandingRepoSummary>; readonly beside: BesideInfo | null; readonly onAsked: () => void; readonly onConversation: ((landing: string) => void) | undefined }) {
   const [name, setName] = useState("");
-  // One operation for one name: a landing asked again after no answer is the same landing.
-  const [op, setOp] = useState<{ readonly name: string; readonly id: string } | null>(null);
+  const [onlyRepo, setOnlyRepo] = useState("");
+  // One operation for one (name, repository): a landing asked again after no answer is the same landing.
+  const [op, setOp] = useState<{ readonly key: string; readonly id: string } | null>(null);
   const [pending, setPending] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [said, setSaid] = useState("");
   const nameId = useId();
+  const repoId = useId();
+  const several = repositories.length > 1;
+  const activeRepo = several && repositories.some((r) => r.repository === onlyRepo) ? onlyRepo : "";
+  const target = !several ? "the project's repository" : activeRepo === "" ? "each changed repository" : activeRepo;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const asked = name.trim();
-    const id = op !== null && op.name === asked ? op.id : newOperation();
-    setOp({ name: asked, id });
+    const key = `${asked}\0${activeRepo}`;
+    const id = op !== null && op.key === key ? op.id : newOperation();
+    setOp({ key, id });
     setPending(true);
     setRefusal(null);
     setSaid("");
-    const r = await land(session, { name: asked }, id);
+    const r = await land(session, { name: asked, ...(activeRepo === "" ? {} : { repository: activeRepo }) }, id);
     setPending(false);
     if (r.ok) {
       setOp(null);
@@ -169,15 +238,40 @@ function LandForm({ session, projectId, under, unnamedTo, subject, onAsked, onCo
               mend/
             </span>
             <Input id={nameId} className="max-w-64 font-mono max-lg:h-11" spellCheck={false} autoCapitalize="off" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} placeholder={unnamedTo.replace(/^mend\//, "")} aria-describedby={`${nameId}-hint`} />
+            {several ? (
+              <NativeSelect id={repoId} value={activeRepo} onChange={(e) => setOnlyRepo(e.target.value)} aria-label="Which repositories to land" className="max-lg:h-11">
+                <NativeSelectOption value="">All with changes</NativeSelectOption>
+                {repositories.map((r) => (
+                  <NativeSelectOption key={r.repository} value={r.repository}>
+                    {r.repository}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            ) : null}
             <Button type="submit" className="max-lg:h-11" disabled={pending || under !== null} aria-describedby={under === null ? undefined : `${nameId}-under`}>
               {pending ? "Landing…" : "Land"}
             </Button>
           </div>
           <FieldDescription id={`${nameId}-hint`}>
-            <UnnamedTo to={unnamedTo} />
+            <UnnamedTo to={unnamedTo} target={target} />
             {/* What a commit it writes is titled, as the server writes it: often the prompt's first words, pushed where others read. */}
             {subject === "" ? null : ` Work left uncommitted is committed as “${subject}”. To change that, rename the session first.`}
           </FieldDescription>
+          {several && activeRepo === "" ? (
+            <div className="grid gap-1">
+              <p className="text-meta text-foreground-2">
+                Repositories:{" "}
+                {repositories.map((r, i) => (
+                  <span key={r.repository}>
+                    {i === 0 ? null : ", "}
+                    <span className="font-mono text-foreground">{r.repository}</span> ({repoBrief(r)})
+                  </span>
+                ))}
+                .{repositories.some((r) => r.state === "made" && r.files === 0) ? " Unchanged repositories are skipped and need no Git login." : ""}
+              </p>
+              {beside !== null && beside.files.length > 0 ? <BesideLine prefix="Not landed (in no repository):" beside={beside} /> : null}
+            </div>
+          ) : null}
           {/* One landing of a session at a time: said before the click, not only refused after. */}
           {under === null ? null : (
             <p id={`${nameId}-under`} className="text-meta text-foreground-2">
@@ -209,13 +303,17 @@ function LandForm({ session, projectId, under, unnamedTo, subject, onAsked, onCo
   );
 }
 
-function LandingItem({ landing: l, mine, ownerName, session, projectId, canAsk, noun, onAsked }: { readonly landing: Landing; readonly mine: boolean; readonly ownerName: string; readonly session: string; readonly projectId: string; readonly canAsk: boolean; readonly noun: string; readonly onAsked: () => void }) {
+function LandingItem({ landing: l, pulls, mine, ownerName, session, projectId, canAsk, noun, onAsked }: { readonly landing: Landing; readonly pulls: ReadonlyArray<PullRequest>; readonly mine: boolean; readonly ownerName: string; readonly session: string; readonly projectId: string; readonly canAsk: boolean; readonly noun: string; readonly onAsked: () => void }) {
   const [asking, setAsking] = useState(false);
+  const [askingRepo, setAskingRepo] = useState<string | null>(null);
   const opener = useFocusBack<HTMLButtonElement>();
-  const warn = l.state === "refused" || l.state === "failed";
+  const parts = l.parts ?? [];
+  const several = parts.length > 0;
+  const warn = l.state === "refused" || l.state === "failed" || l.state === "partial";
   const why = l.why ?? "";
   const commit = l.commit ?? "";
   const done = l.done_at ?? "";
+  const beside = l.beside ?? [];
   return (
     <li className="grid gap-1 rounded-lg border px-3 py-2">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -227,18 +325,74 @@ function LandingItem({ landing: l, mine, ownerName, session, projectId, canAsk, 
         </span>
         <span className="ml-auto text-meta text-foreground-2">{since(done !== "" ? done : l.asked_at)}</span>
       </div>
-      {why !== "" && !going(l) && l.state !== "pushed" ? (
+      {l.state === "partial" ? <p className="text-meta text-foreground-2">Some repositories pushed and others didn't. Land again to push only the rest.</p> : null}
+      {why !== "" && !going(l) && l.state !== "pushed" && !several ? (
         <p className="text-meta text-foreground-2">
           {sentence(why)}
           {l.state === "failed" ? " Land again to try again." : ""}
         </p>
       ) : null}
-      {commit !== "" ? (
+      {why !== "" && several && l.state !== "pushed" && l.state !== "partial" && !going(l) ? <p className="text-meta text-foreground-2">{sentence(why)}</p> : null}
+      {!several && commit !== "" ? (
         <p className="text-meta text-foreground-2">
           Commit <span className="font-mono">{shortCommit(commit)}</span>
           {l.mend_commit === true ? ", which Mend wrote for the work left uncommitted" : ", the agent's own"}
           {l.repository === undefined || l.repository === "" ? "." : `, to ${l.repository}.`}
         </p>
+      ) : null}
+      {several ? (
+        <ul aria-label="Repositories in this landing" className="mt-1 grid divide-y border-t">
+          {parts.map((part) => {
+            const pWarn = part.state === "refused" || part.state === "failed";
+            const pWhy = part.why ?? "";
+            const pCommit = part.commit ?? "";
+            const pCanAsk = mine && partPullable(l, part, pulls);
+            const pOpen = askingRepo === part.repository;
+            return (
+              <li key={part.repository} className="grid gap-1 py-2 first:pt-2 last:pb-0">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <span className="font-mono text-meta font-medium text-foreground">{part.repository}</span>
+                  <span className={part.state === "failed" ? "text-meta text-destructive" : pWarn ? "text-meta text-warning" : "text-meta text-foreground-2"}>
+                    {partState(part)}
+                    {partGoing(part) ? " …" : ""}
+                  </span>
+                  {pCommit !== "" ? (
+                    <span className="text-meta text-foreground-2">
+                      Commit <span className="font-mono">{shortCommit(pCommit)}</span>
+                      {part.mend_commit === true ? " (Mend commit)" : " (agent's commit)"}
+                    </span>
+                  ) : null}
+                </div>
+                {pWhy !== "" && !partGoing(part) && part.state !== "pushed" && part.state !== "nothing" ? <p className="text-meta text-foreground-2">{sentence(pWhy)}</p> : null}
+                {pCanAsk && !pOpen ? (
+                  <div className="pt-0.5">
+                    <Button variant="outline" size="sm" className="max-lg:h-11" aria-label={`Open a ${noun} for ${part.repository}…`} onClick={() => setAskingRepo(part.repository)}>
+                      Open a {noun}…
+                    </Button>
+                  </div>
+                ) : null}
+                {pOpen ? (
+                  <PullForm
+                    session={session}
+                    projectId={projectId}
+                    landing={l}
+                    repository={part.repository}
+                    noun={noun}
+                    onClose={(asked) => {
+                      setAskingRepo(null);
+                      if (asked) onAsked();
+                    }}
+                  />
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {beside.length > 0 ? (
+        <div className={several ? "border-t pt-2" : undefined}>
+          <BesideLine prefix="Not landed (in no repository):" beside={{ files: beside, more: l.beside_more, cut: l.beside_cut }} />
+        </div>
       ) : null}
       {canAsk && !asking ? (
         <div>
@@ -265,7 +419,7 @@ function LandingItem({ landing: l, mine, ownerName, session, projectId, canAsk, 
   );
 }
 
-function PullForm({ session, projectId, landing, noun, onClose }: { readonly session: string; readonly projectId: string; readonly landing: Landing; readonly noun: string; readonly onClose: (asked: boolean) => void }) {
+function PullForm({ session, projectId, landing, repository = "", noun, onClose }: { readonly session: string; readonly projectId: string; readonly landing: Landing; readonly repository?: string; readonly noun: string; readonly onClose: (asked: boolean) => void }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [base, setBase] = useState("");
@@ -286,7 +440,7 @@ function PullForm({ session, projectId, landing, noun, onClose }: { readonly ses
   useEffect(() => {
     let open = true;
     // The preview takes one of the person's diff slots on the server: a busy one is read again.
-    void new ReadQueue(1).run(() => readPreview(session, landing.id, "")).then((r) => {
+    void new ReadQueue(1).run(() => readPreview(session, landing.id, "", repository)).then((r) => {
       if (!open) return;
       if (r.ok) {
         if (!edited.current.title) setTitle(r.data.title);
@@ -303,13 +457,13 @@ function PullForm({ session, projectId, landing, noun, onClose }: { readonly ses
     return () => {
       open = false;
     };
-  }, [session, landing.id]);
+  }, [session, landing.id, repository]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     // A description left out gets the server's words; one sent as "" goes with none.
     const sent = draftBody(body, preview === "read" || preview === "mend", edited.current.body);
-    const draft = { landing: landing.id, base: base.trim(), title: title.trim(), ...(sent === undefined ? {} : { body: sent }) };
+    const draft = { landing: landing.id, ...(repository === "" ? {} : { repository }), base: base.trim(), title: title.trim(), ...(sent === undefined ? {} : { body: sent }) };
     const key = JSON.stringify(draft);
     const opId = op !== null && op.draft === key ? op.id : newOperation();
     setOp({ draft: key, id: opId });
@@ -327,10 +481,10 @@ function PullForm({ session, projectId, landing, noun, onClose }: { readonly ses
   };
 
   return (
-    <form onSubmit={(e) => void submit(e)} noValidate aria-label={`A ${to === null ? noun : requestNoun(to)} from ${landing.branch}`} className="mt-2 grid gap-3 border-t pt-3">
+    <form onSubmit={(e) => void submit(e)} noValidate aria-label={repository === "" ? `A ${to === null ? noun : requestNoun(to)} from ${landing.branch}` : `A ${to === null ? noun : requestNoun(to)} for ${repository} from ${landing.branch}`} className="mt-2 grid gap-3 border-t pt-3">
       {to === null ? null : (
         <p className="text-row text-foreground">
-          It goes to {forgeName(to)}, as a {requestNoun(to)}.
+          {repository === "" ? `It goes to ${forgeName(to)}, as a ${requestNoun(to)}.` : `For ${repository}: it goes to ${forgeName(to)}, as a ${requestNoun(to)}.`}
         </p>
       )}
       <FieldGroup>
@@ -473,6 +627,7 @@ function MergeControl({ session, projectId, pull: p, onAsked }: { readonly sessi
   const method = methods.length === 1 ? (methods[0] ?? "") : methods.length === 0 ? "" : chosen !== null && methods.includes(chosen) ? chosen : null;
   const number = p.number ?? 0;
   const what = number > 0 ? numbered(forge, number) : `this ${requestNoun(forge)}`;
+  const repoName = p.repository_name ?? "";
 
   const merge = async (asked: { readonly pull: PullRequest; readonly head: string; readonly method: string }) => {
     // The copy the confirmation showed, never the live pull request.
@@ -558,7 +713,8 @@ function MergeControl({ session, projectId, pull: p, onAsked }: { readonly sessi
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
-                Merge {what} into {shown.base}?
+                Merge {what} into {shown.base}
+                {repoName === "" ? "" : ` in ${repoName}`}?
               </AlertDialogTitle>
               <AlertDialogDescription>
                 “{shown.pull.title}” goes into {shown.base} on {forgeName(forge)}{shown.method === "" ? "" : `, ${wordsOf(shown.method)}`}, as its head {shortCommit(shown.head)} was when you looked. Mend can't undo a merge.

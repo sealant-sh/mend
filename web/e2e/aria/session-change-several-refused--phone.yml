@@ -1,0 +1,71 @@
+- main:
+  - link "Back to Inbox":
+    - /url: /
+  - heading "Update checkout across repos" [level=1]
+  - button "Rename the session"
+  - paragraph: storefront · Codex
+  - status
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change · 2 files" [selected]
+    - tab "Saves"
+    - tab "Terminal"
+  - tabpanel "Change · 2 files":
+    - region "Land this change":
+      - heading "Land this change" [level=2]
+      - form "Land this change":
+        - group:
+          - text: Branch
+          - textbox "Branch":
+            - /placeholder: s-ID
+          - combobox "Which repositories to land":
+            - option "All with changes" [selected]
+            - option "api"
+            - option "web"
+            - option "docs"
+          - button "Land"
+          - paragraph: Pushed as mend/ and this name to each changed repository. Left empty, it goes to mend/s-ID. Work left uncommitted is committed as “Update checkout across repos”. To change that, rename the session first.
+          - paragraph: "Repositories: api (2 files), web (checkpoint refused), docs (no changes). Unchanged repositories are skipped and need no Git login."
+        - status
+    - paragraph: 2 files across 3 repositories, +3 −1
+    - text: Repository
+    - combobox "Which repository":
+      - option "All repositories" [selected]
+      - option "api"
+      - option "web"
+      - option "docs"
+    - text: Show
+    - combobox "Which change":
+      - option "The whole session" [selected]
+    - region "api":
+      - heading "api" [level=3]
+      - text: 2 files, +3 −1
+      - region "src/total.test.ts":
+        - button "src/total.test.ts , added"
+        - text: +2 −0
+      - region "src/total.ts":
+        - button "src/total.ts , changed" [expanded]
+        - text: +1 −1
+        - group "Diff of src/total.ts":
+          - table:
+            - rowgroup:
+              - row "@@ -1 +1 @@":
+                - cell
+                - cell
+                - cell "@@ -1 +1 @@"
+              - 'row "1 Removed: export const total = (sum: number, discount: number) => sum - discount;"':
+                - cell "1"
+                - cell
+                - 'cell "Removed: export const total = (sum: number, discount: number) => sum - discount;"'
+              - 'row "1 Added: export const total = (sum: number, discount: number) => Math.max(0, sum - discount);"':
+                - cell
+                - cell "1"
+                - 'cell "Added: export const total = (sum: number, discount: number) => Math.max(0, sum - discount);"'
+    - region "web":
+      - heading "web" [level=3]
+      - text: Checkpoint refused
+      - alert: Mend can't show web's change. Web has a symlink pointing outside the repository.
+    - region "docs":
+      - heading "docs" [level=3]
+      - text: No files changed

@@ -1,0 +1,30 @@
+- main:
+  - heading "Projects" [level=1]
+  - button "Add project…"
+  - paragraph: "2 projects you can see: your own, and those shared with everyone."
+  - table:
+    - rowgroup:
+      - row "Name Who sees it":
+        - columnheader "Name"
+        - columnheader "Who sees it"
+    - rowgroup:
+      - row "checkout Private":
+        - cell "checkout":
+          - link "checkout":
+            - /url: /p/UUID
+        - cell "Private"
+      - row "storefront api and 2 more Shared":
+        - cell "storefront api and 2 more":
+          - link "storefront":
+            - /url: /p/UUID
+          - text: api and 2 more
+        - cell "Shared"
+  - navigation "Tabs":
+    - link "Inbox":
+      - /url: /
+    - link "Projects":
+      - /url: /p
+    - link "Machines":
+      - /url: /m
+    - link "Settings":
+      - /url: /settings

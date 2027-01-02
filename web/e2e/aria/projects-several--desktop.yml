@@ -1,0 +1,52 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- status
+- paragraph: No sessions yet. Start one with New session.
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Projects" [level=1]
+  - button "Add project…"
+  - paragraph: "2 projects you can see: your own, and those shared with everyone."
+  - table:
+    - rowgroup:
+      - row "Name Repository Who sees it Added":
+        - columnheader "Name"
+        - columnheader "Repository"
+        - columnheader "Who sees it"
+        - columnheader "Added"
+    - rowgroup:
+      - row "checkout https://github.com/acme/checkout.git Private DAY":
+        - cell "checkout":
+          - link "checkout":
+            - /url: /p/UUID
+        - cell "https://github.com/acme/checkout.git"
+        - cell "Private"
+        - cell "DAY"
+      - row "storefront api and 2 more Shared DAY":
+        - cell "storefront":
+          - link "storefront":
+            - /url: /p/UUID
+        - cell "api and 2 more"
+        - cell "Shared"
+        - cell "DAY"

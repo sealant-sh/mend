@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { asksFirst, meantUrl, rememberAdded, schemeProblem, takeAdded } from "./address.ts";
+import { asksFirst, meantUrl, rememberAdded, repoLabels, repoShortName, repositoriesSummary, repositoriesText, schemeProblem, takeAdded } from "./address.ts";
 
 // The same cases as pkg/api's test of `meant_url` and `scheme_problem`.
 describe("an address copied without its scheme", () => {
@@ -42,5 +42,29 @@ describe("what a look before adding means", () => {
     expect(takeAdded("p1")?.host).toBe("forge.test");
     expect(takeAdded("p1")).toBeUndefined();
     expect(takeAdded("p2")).toBeUndefined();
+  });
+});
+
+describe("repository names and summaries for projects of several repositories", () => {
+  it("takes the short name from URLs, SSH addresses, and local paths", () => {
+    expect(repoShortName("https://github.com/acme/api.git")).toBe("api");
+    expect(repoShortName("https://gitlab.example.org/group/sub/web/")).toBe("web");
+    expect(repoShortName("git@github.com:acme/docs.git")).toBe("docs");
+    expect(repoShortName("/srv/repos/tools.git")).toBe("tools");
+    expect(repoShortName("/srv/repos/plain")).toBe("plain");
+  });
+
+  it("disambiguates duplicate basenames with owner/repo, and falls back to the full address", () => {
+    expect(repoLabels(["https://github.com/acme/api.git", "https://github.com/acme/web.git"])).toEqual(["api", "web"]);
+    expect(repoLabels(["https://github.com/acme/app.git", "https://github.com/other/app.git", "https://github.com/acme/web.git"])).toEqual(["acme/app", "other/app", "web"]);
+    expect(repoLabels(["https://github.com/acme/app.git", "https://gitlab.com/acme/app.git"])).toEqual(["https://github.com/acme/app.git", "https://gitlab.com/acme/app.git"]);
+  });
+
+  it("summarizes one repository as its address, and several as first and N more", () => {
+    expect(repositoriesSummary([])).toEqual({ first: "No repository", more: 0 });
+    expect(repositoriesText([])).toBe("No repository");
+    expect(repositoriesText(["https://github.com/acme/api.git"])).toBe("https://github.com/acme/api.git");
+    expect(repositoriesSummary(["https://github.com/acme/api.git", "https://github.com/acme/web.git", "https://github.com/acme/docs.git"])).toEqual({ first: "api", more: 2 });
+    expect(repositoriesText(["https://github.com/acme/api.git", "https://github.com/acme/web.git", "https://github.com/acme/docs.git"])).toBe("api and 2 more");
   });
 });

@@ -12,6 +12,7 @@ import type { AddressAnswer, Project, ProjectDeletion } from "#/api/generated.ts
 import { changeAddress, deleteProject, getDeletion, renameProject } from "#/api/routes.ts";
 import { useFocusBack } from "#/components/focus-back.ts";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
+import { repoLabels } from "#/lib/address.ts";
 import { hostLimits } from "#/lib/network.ts";
 import { who } from "#/lib/people.ts";
 import { addressRefusal, busyWords, deletedWords, deleteWords, deletionRefusal, goesWith, listed, lostWords, moreWords, NOT_TOUCHED, othersWords, renameRefusal } from "#/lib/project-actions.ts";
@@ -122,7 +123,7 @@ export function NameRow({ p }: { readonly p: Project }) {
 }
 
 /** One repository of the project, given a new address in place. */
-function RepositoryRow({ p, url, n, owner, onNetwork }: { readonly p: Project; readonly url: string; readonly n: number; readonly owner: boolean; readonly onNetwork: () => void }) {
+function RepositoryRow({ p, url, label, n, owner, onNetwork }: { readonly p: Project; readonly url: string; readonly label: string; readonly n: number; readonly owner: boolean; readonly onNetwork: () => void }) {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [next, setNext] = useState("");
@@ -194,7 +195,7 @@ function RepositoryRow({ p, url, n, owner, onNetwork }: { readonly p: Project; r
         </form>
       ) : (
         <SettingRow
-          label="Repository"
+          label={label}
           description={<span className="font-mono break-all text-foreground">{url}</span>}
           control={
             p.may_change_address === true ? (
@@ -248,12 +249,13 @@ function RepositoryRow({ p, url, n, owner, onNetwork }: { readonly p: Project; r
 
 /** The project's repositories, each with its address; `onNetwork` opens the network policy's change, for `owner`. */
 export function RepositoryRows({ p, owner, onNetwork }: { readonly p: Project; readonly owner: boolean; readonly onNetwork: () => void }) {
+  const labels = p.repositories.length > 1 ? repoLabels(p.repositories) : null;
   return (
     <>
       {/* By its place, never its address: a new address is the same row, and its answer stays with it. */}
       {p.repositories.map((r, i) => (
         // oxlint-disable-next-line react/no-array-index-key
-        <RepositoryRow key={i} p={p} url={r} n={i + 1} owner={owner} onNetwork={onNetwork} />
+        <RepositoryRow key={i} p={p} url={r} label={labels === null ? "Repository" : (labels[i] ?? "Repository")} n={i + 1} owner={owner} onNetwork={onNetwork} />
       ))}
     </>
   );

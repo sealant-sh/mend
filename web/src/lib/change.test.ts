@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import type { Result } from "#/api/client.ts";
+import { changeWords } from "#/components/change-view.tsx";
 
-import { columnsOf, noStore, parseDiff, ReadQueue, retryable } from "./change.ts";
+import { besideMoreWords, besideSummary, columnsOf, groupChangeFiles, noStore, parseDiff, readDiff, ReadQueue, retryable, stripRepoPrefix } from "./change.ts";
 
 describe("a file's diff, as lines", () => {
   it("numbers each side's lines from the hunk's header, and leaves the file's own header out", () => {
@@ -130,5 +131,54 @@ describe("which failures the person may try again", () => {
     expect(retryable(none)).toBe(false);
     expect(noStore(none)).toBe(true);
     expect(retryable({ kind: "refused", status: 413, code: "too_large", message: "", retryAfter: null })).toBe(false);
+  });
+});
+
+describe("multi-repository changes", () => {
+  it("groups files under their repositories in server order and returns null for single-repository sessions", () => {
+    expect(groupChangeFiles({ checkpoint: 1, files: [{ path: "src/a.ts", status: "modified", added: 2, removed: 1, binary: false }] })).toBeNull();
+    const groups = groupChangeFiles({
+      checkpoint: 2,
+      repositories: [
+        { repository: "api", state: "made" },
+        { repository: "web", state: "refused", why: "checkpoint failed" },
+        { repository: "docs", state: "gone", why: "removed from workspace" },
+      ],
+      files: [
+        { path: "api/src/a.ts", repository: "api", status: "modified", added: 4, removed: 1, binary: false },
+        { path: "api/src/b.ts", repository: "api", status: "added", added: 10, removed: 0, binary: false },
+      ],
+    });
+    expect(groups).toHaveLength(3);
+    expect(groups?.[0]).toMatchObject({ repository: "api", state: "made", added: 14, removed: 1 });
+    expect(groups?.[0]?.files).toHaveLength(2);
+    expect(groups?.[1]).toMatchObject({ repository: "web", state: "refused", why: "checkpoint failed", files: [] });
+    expect(groups?.[2]).toMatchObject({ repository: "docs", state: "gone", why: "removed from workspace", files: [] });
+  });
+
+  it("strips the leading repository prefix for display and formats files beside every repository", () => {
+    expect(stripRepoPrefix("api/src/cart.ts", "api")).toBe("src/cart.ts");
+    expect(stripRepoPrefix("src/cart.ts", "api")).toBe("src/cart.ts");
+    expect(stripRepoPrefix("api/src/cart.ts", "")).toBe("api/src/cart.ts");
+    expect(besideSummary([])).toBe("");
+    expect(besideSummary(["scratch.txt", "notes.md"])).toBe("scratch.txt, notes.md");
+    expect(besideSummary(["scratch.txt"], 3, false)).toBe("scratch.txt, and 3 more");
+    expect(besideSummary(["scratch.txt"], 3, true)).toBe("scratch.txt, and at least 3 more");
+    expect(besideMoreWords(0, true)).toBe(", and more");
+  });
+
+  it("passes ?repository= on single-file diffs when requested and explains 404 no_repository", async () => {
+    const urls: string[] = [];
+    const fake = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response("@@ -1 +1 @@\n-a\n+b\n", { status: 200 });
+    }) as typeof fetch;
+    await readDiff("s1", "api/src/a.ts", "", "", fake);
+    await readDiff("s1", "src/a.ts", "t2", "api", fake);
+    expect(urls).toEqual(["/sessions/s1/diff?path=api%2Fsrc%2Fa.ts", "/sessions/s1/diff?path=src%2Fa.ts&turn=2&repository=api"]);
+    expect(changeWords({ kind: "refused", status: 404, code: "no_repository", message: "the session has no repository of that name", retryAfter: null })).toEqual({
+      title: "That repository isn't in this session.",
+      detail: "The session has no repository of that name.",
+    });
   });
 });

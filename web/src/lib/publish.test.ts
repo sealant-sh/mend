@@ -4,7 +4,7 @@ import { answerWords } from "#/components/request-card.tsx";
 
 import { whichQuery } from "./change.ts";
 import { EMPTY, fold, type PublishAsk, type Request, type SessionEvent } from "./conversation.ts";
-import { baseDefaultUnread, baseNotDefault, moreWords, commitsWords, descriptionWords, filesCount, firstMarks, forgeRunsCount, forgeRunsWords, hostOf, linksUnknownWords, noAnswerWords, notifiesWords, publishOutcome, savedAt, yesWords } from "./publish.ts";
+import { baseDefaultUnread, baseNotDefault, commitsWords, descriptionWords, filesCount, firstMarks, forgeRunsCount, forgeRunsWords, hostOf, linksUnknownWords, moreWords, noAnswerWords, notifiesWords, publishOutcome, savedAt, sharedLogin, yesWords } from "./publish.ts";
 
 /** An ask to push, as 8a's `turn.request` says it (docs/blood-git-logins.md, 8). */
 const land: PublishAsk = {
@@ -204,5 +204,66 @@ describe("a landing's note in the server's words", () => {
     const c = [ev("landing.ended", { landing: "l1", branch: "mend/fix-login", state: "refused", reason: "github.com refused the push: mend/fix-login is protected" })].reduce(fold, EMPTY);
     const e = c.entries.at(-1);
     expect(e?.kind === "note" ? e.note.words : "").toBe("github.com refused the push: mend/fix-login is protected.");
+  });
+});
+
+describe("multi-repository publish asks and outcomes", () => {
+  const severalLand: PublishAsk = {
+    ...land,
+    repository: "",
+    login: "",
+    commit: "",
+    files: [],
+    parts: [
+      {
+        name: "api",
+        repository: "github.com/acme/api",
+        login: "ada-gh",
+        commit: "1111111000000000000000000000000000000000",
+        files: [{ path: "src/a.ts", status: "modified", added: 2, removed: 0, binary: false }],
+        forge_runs: [{ path: ".github/workflows/\u200bci.yml", status: "added", added: 1, removed: 0, binary: false }],
+      },
+      {
+        name: "web",
+        repository: "github.com/acme/web",
+        login: "ada-gh",
+        commit: "2222222000000000000000000000000000000000",
+        files: [{ path: "src/b.ts", status: "added", added: 5, removed: 0, binary: false }],
+      },
+    ],
+    skipped: ["docs (no changes)"],
+    beside: ["scratch.txt"],
+    beside_more: 1,
+  };
+
+  it("names multi-repo push actions, finds shared logins, scans marks in parts/skipped/beside, and reports partial outcomes", () => {
+    expect(yesWords(severalLand)).toBe("Push to 2 repositories");
+    const [p0, p1] = severalLand.parts ?? [];
+    expect(sharedLogin(severalLand.parts ?? [])).toBe("ada-gh");
+    expect(p0 !== undefined && p1 !== undefined ? sharedLogin([{ ...p0, login: "ada-gh" }, { ...p1, login: "ada-gl" }]) : "missing").toBeNull();
+    expect(firstMarks(severalLand)).toEqual({ char: "⟨U+200B⟩", byte: null });
+    expect(firstMarks({ ...severalLand, parts: [], beside: ["\u202enotes.txt"] })).toEqual({ char: "⟨U+202E⟩", byte: null });
+
+    const r = asked(severalLand);
+    const accepted = { ...r, answer: { turn_id: "t1", request_id: "r1", decision: "accept", by: "owner" } };
+    expect(publishOutcome(accepted, severalLand, { state: "pushed", reason: "" })).toEqual({
+      words: "Pushed mend/fix-login to 2 repositories.",
+      tone: "plain",
+    });
+    expect(publishOutcome(accepted, severalLand, { state: "partial", reason: "pushed api; web refused: branch diverged" })).toEqual({
+      words: "Partially landed: pushed api; web refused: branch diverged. Check the Change tab for what pushed and what didn't.",
+      tone: "warning",
+    });
+  });
+
+  it("folds partial landing notes and repository-named pull request notes in the conversation", () => {
+    seq = 0;
+    const c = [
+      ev("landing.ended", { landing: "l1", branch: "mend/fix", state: "partial", reason: "pushed api; web failed" }),
+      ev("pull_request.changed", { pull_request: "p1", forge: "github", repository_name: "api", state: "open", number: 7, head: "mend/fix", base: "main" }),
+    ].reduce(fold, EMPTY);
+    const notes = c.entries.flatMap((e) => (e.kind === "note" ? [e.note] : []));
+    expect(notes[0]).toMatchObject({ words: "Partially landed on mend/fix: Pushed api; web failed.", tone: "warning" });
+    expect(notes[1]).toMatchObject({ words: "Pull request #7 in api is open: mend/fix into main.", tone: "plain" });
   });
 });

@@ -20,7 +20,7 @@ import { EnvSection } from "#/components/env-section.tsx";
 import { NetworkSection } from "#/components/network-policy.tsx";
 import { PhoneBack, PhoneBackBar } from "#/components/phone-tabs.tsx";
 import { SettingRow, SettingSection } from "#/components/settings/settings-page.tsx";
-import { asksFirst, rememberAdded, schemeProblem, takeAdded } from "#/lib/address.ts";
+import { asksFirst, rememberAdded, repositoriesSummary, repositoriesText, schemeProblem, takeAdded } from "#/lib/address.ts";
 import { failureOf, projectsQuery } from "#/lib/queries.ts";
 import { day } from "#/lib/time.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
@@ -35,12 +35,8 @@ import { failureWords, sentence, type Words } from "#/lib/words.ts";
 /** "Shared" or "Private", as the table says it. */
 export const visibilityWord = (p: Project): string => (p.shared === true ? "Shared" : "Private");
 
-/** The project's repository, as one line: the first, and how many more. */
-export const repositoryLine = (p: Project): string => {
-  const [first, ...rest] = p.repositories;
-  if (first === undefined) return "No repository";
-  return rest.length === 0 ? first : `${first} and ${rest.length} more`;
-};
+/** The project's repository, as one line: the address for one, or `<first> and N more` for several. */
+export const repositoryLine = (p: Project): string => repositoriesText(p.repositories);
 
 function PageHeader({ title, action, back = false }: { readonly title: string; readonly action?: ReactNode; readonly back?: boolean }) {
   return (
@@ -85,7 +81,7 @@ export function ProjectsPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader title="Projects" action={list.length === 0 ? undefined : add} />
-      <div className="mx-auto w-full max-w-settings flex-1 pb-16 lg:px-8 lg:pt-6">
+      <div className="mx-auto w-full max-w-settings flex-1 overflow-x-clip pb-16 lg:px-8 lg:pt-6">
         {deleted === "" ? null : (
           <p ref={said} role="status" tabIndex={-1} className="px-4 pt-3 text-row text-foreground outline-none lg:px-0">
             {deleted}
@@ -124,18 +120,35 @@ export function ProjectsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {list.map((p) => (
-                  <TableRow key={p.id}>
-                    <TableCell className="font-medium">
-                      <Link to="/p/$id" params={{ id: p.id }} className="outline-none hover:underline focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50">
-                        {p.name}
-                      </Link>
-                    </TableCell>
-                    <TableCell className="max-w-80 truncate font-mono text-meta max-md:hidden">{repositoryLine(p)}</TableCell>
-                    <TableCell className="text-muted-foreground">{visibilityWord(p)}</TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground max-md:hidden">{day(p.created_at)}</TableCell>
-                  </TableRow>
-                ))}
+                {list.map((p) => {
+                  const summary = repositoriesSummary(p.repositories);
+                  return (
+                    <TableRow key={p.id}>
+                      <TableCell className="font-medium">
+                        <Link to="/p/$id" params={{ id: p.id }} className="outline-none hover:underline focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50">
+                          {p.name}
+                        </Link>
+                        {summary.more > 0 ? (
+                          <span className="block text-meta font-normal text-muted-foreground md:hidden">
+                            <span className="font-mono text-foreground">{summary.first}</span> <span className="whitespace-nowrap">and {summary.more} more</span>
+                          </span>
+                        ) : null}
+                      </TableCell>
+                      <TableCell className="max-w-80 text-meta max-md:hidden">
+                        {summary.more > 0 ? (
+                          <span className="flex min-w-0 items-baseline gap-1">
+                            <span className="truncate font-mono text-foreground">{summary.first}</span>{" "}
+                            <span className="shrink-0 whitespace-nowrap text-muted-foreground">and {summary.more} more</span>
+                          </span>
+                        ) : (
+                          <span className="block truncate font-mono">{summary.first}</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">{visibilityWord(p)}</TableCell>
+                      <TableCell className="whitespace-nowrap text-muted-foreground max-md:hidden">{day(p.created_at)}</TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </>
@@ -336,7 +349,7 @@ export function ProjectPage({ id, me }: { readonly id: string; readonly me: Me }
             )}
           </InlineAlert>
         )}
-        <SettingSection title="Repository">
+        <SettingSection title={p.repositories.length > 1 ? "Repositories" : "Repository"}>
           <NameRow p={p} />
           <RepositoryRows p={p} owner={me.role === "owner"} onNetwork={() => setNetworkAsk((n) => n + 1)} />
           <SettingRow label="Added" description={day(p.created_at)} />

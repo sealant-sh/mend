@@ -8,11 +8,26 @@ import { sentence } from "./words.ts";
  * on its own, so the answers are `accept` and `decline` only.
  */
 
+/** One repository's part of a multi-repository publish ask (`land` on a session of several). */
+export type PublishPart = NonNullable<PublishAsk["parts"]>[number];
+
 /** Whether a publish opens a pull request, not only pushes a branch. */
 export const opensPull = (p: PublishAsk): boolean => p.tool === "pull_request";
 
 /** The yes, in the words of what it does. */
-export const yesWords = (p: PublishAsk): string => (opensPull(p) ? "Open it" : "Push it");
+export const yesWords = (p: PublishAsk): string => {
+  if (opensPull(p)) return "Open it";
+  const parts = p.parts ?? [];
+  return parts.length > 1 ? `Push to ${parts.length} repositories` : "Push it";
+};
+
+/** The single Git login shared by every part of a multi-repository ask, or null if logins differ or any part uses none. */
+export const sharedLogin = (parts: ReadonlyArray<PublishPart>): string | null => {
+  if (parts.length === 0) return null;
+  const first = parts[0]?.login ?? "";
+  if (first === "") return null;
+  return parts.every((part) => (part.login ?? "") === first) ? first : null;
+};
 
 /** A pull request into a branch that is not the repository's default, which the card marks. */
 /** The repository's default branch could not be read when the person was asked: a base left unmarked is no good sign then. */
@@ -70,10 +85,10 @@ export const forgeRunsWords = (repository: string, n: number): string => {
 };
 
 /** How many files the change has in all: `files` may hold fewer (`cut`). A server older than the count gives none. */
-export const filesCount = (p: PublishAsk): number => Math.max(p.files_count ?? 0, p.files.length);
+export const filesCount = (p: PublishAsk | PublishPart): number => Math.max(p.files_count ?? 0, (p.files ?? []).length);
 
 /** How many of its files the host may run in all: the ask may name fewer (`forge_runs_cut`). */
-export const forgeRunsCount = (p: PublishAsk): number => Math.max(p.forge_runs_count ?? 0, (p.forge_runs ?? []).length);
+export const forgeRunsCount = (p: PublishAsk | PublishPart): number => Math.max(p.forge_runs_count ?? 0, (p.forge_runs ?? []).length);
 
 /** When the server couldn't read where the commit's links lead: every file is taken as one the host may run. */
 export const linksUnknownWords = (repository: string): string => `The server couldn't read where the commit's links lead, so every file it changes is taken as one ${hostOf(repository) ?? "the repository's host"} may run.`;
@@ -82,7 +97,7 @@ export const linksUnknownWords = (repository: string): string => `The server cou
  * How many commits the push sends, said only when more than one: and the files earlier ones hold
  * that the change as a whole doesn't, which go too (a file added and removed again).
  */
-export const commitsWords = (p: PublishAsk): string | null => {
+export const commitsWords = (p: PublishAsk | PublishPart): string | null => {
   const n = p.commits ?? 0;
   if (n <= 1) return null;
   return (p.earlier ?? []).length === 0 ? `It pushes ${n.toLocaleString("en")} commits.` : `It pushes ${n.toLocaleString("en")} commits. Earlier ones hold files that aren't in the change below, and they're pushed too:`;
@@ -117,6 +132,19 @@ export const firstMarks = (p: PublishAsk): { readonly char: string | null; reado
     look(pathParts(f.path, f.path_hex));
     if (f.old_path !== undefined && f.old_path !== "") look(pathParts(f.old_path, f.old_path_hex));
   }
+  for (const part of p.parts ?? []) {
+    look(textParts(part.name));
+    look(textParts(part.repository));
+    if ((part.login ?? "") !== "") look(textParts(part.login ?? ""));
+    for (const n of part.notifies ?? []) look(textParts(n));
+    for (const e of part.earlier ?? []) look(textParts(e));
+    for (const f of [...(part.files ?? []), ...(part.forge_runs ?? [])]) {
+      look(pathParts(f.path, f.path_hex));
+      if (f.old_path !== undefined && f.old_path !== "") look(pathParts(f.old_path, f.old_path_hex));
+    }
+  }
+  for (const s of p.skipped ?? []) look(textParts(s));
+  for (const b of p.beside ?? []) look(textParts(b));
   return { char, byte };
 };
 
@@ -150,11 +178,18 @@ export const publishOutcome = (r: Request, p: PublishAsk, landed: Landed | undef
     if (r.answer.decision === "decline") return { words: `Declined: ${nothing}.`, tone: "plain" };
     if (r.answer.decision !== "accept") return { words: r.answer.decision === undefined || r.answer.decision === "" ? "Answered." : `Answered: ${r.answer.decision}.`, tone: "plain" };
     // Accepted: the landing pushes, and says how it ended.
+    const parts = p.parts ?? [];
     switch (landed?.state) {
       case undefined:
         return { words: `Accepted: pushing ${p.branch}…`, tone: "going" };
       case "pushed":
-        return { words: `Pushed ${p.branch} to ${p.repository}.`, tone: "plain" };
+        if (parts.length > 1) return { words: `Pushed ${p.branch} to ${parts.length} repositories.`, tone: "plain" };
+        return { words: `Pushed ${p.branch} to ${parts.length === 1 ? (parts[0]?.repository ?? p.repository) : p.repository}.`, tone: "plain" };
+      case "partial":
+        return {
+          words: reason === "" ? "Partially landed. Check the Change tab for what pushed and what didn't." : `Partially landed: ${ended(clause(reason))} Check the Change tab for what pushed and what didn't.`,
+          tone: "warning",
+        };
       case "nothing":
         return { words: `Nothing new to push: ${p.branch} already holds this change.`, tone: "plain" };
       case "refused":

@@ -1,6 +1,7 @@
 import type { Failure } from "#/api/client.ts";
 import type { Saves } from "#/api/generated.ts";
 
+import { repositoriesText } from "./address.ts";
 import { failureWords, sentence, type Words } from "./words.ts";
 
 /**
@@ -123,8 +124,8 @@ export const headline = (s: Saves, known: Known = { sinceRead: 0, answered: true
 };
 
 /** What each part of a session's saves holds, in its own words. */
-export const chainName = (chain: string): string => {
-  if (chain === "repo") return "The code";
+export const chainName = (chain: string, repositories: ReadonlyArray<string> = []): string => {
+  if (chain === "repo") return repositories.length > 1 ? `The code (${repositoriesText(repositories)})` : "The code";
   if (chain === "home") return "The agent's home";
   if (chain.startsWith("bulk-")) return "Dependencies and build files";
   return chain;
@@ -218,6 +219,8 @@ export const exportRefusal = (f: Failure): ExportRefusal => {
         return { title: "You chose no Git login for this project.", detail: "Nothing is pushed without one. Allow your login to export here.", fix: "allow", reread: false };
       case "busy":
         return { title: "An export is already on its way.", detail: sentence(f.message), fix: null, reread: true };
+      case "several":
+        return { title: "Exporting work from a session of several repositories isn't available yet.", detail: sentence(f.message), fix: null, reread: false };
       case "invalid":
         return { title: "That work can't be exported.", detail: sentence(f.message), fix: null, reread: true };
     }
