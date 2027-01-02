@@ -30,7 +30,7 @@ pub const CHECK_MS: u64 = 4_000
 /// through the address guard with the asker's own Git login for its host when they have one, in
 /// a forge slot of theirs, within `CHECK_MS`. It changes nothing, and refuses only an address no
 /// project may have (`api.url_problem`): what it found is said, and adding is the person's call.
-pub fn answer_check_address(req: http.Request, logins: Option<LoginKey>) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process } fails { sql.Error } {
+pub fn answer_check_address(req: http.Request, logins: Option<LoginKey>) -> http.Outcome needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
     let actor = match move person_of(req, "POST")? { .Ok(a) => a, .Err(r) => return r }
     let g = match move gate(actor, access.Action.CreateProject, "")? {
         .Ok(g) => g,
