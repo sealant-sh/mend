@@ -31,6 +31,7 @@ mend.a record reads as text, a span's end with how long it took, and other lines
 mend.a record's text reaches the terminal with no control sequence, and a newline in it starts no line of its own
 mend.a refusal is said in the server's words, with its command alone on the next line
 mend.a refusal of the followed turn, or of none, is said with its command; another turn's is not
+mend.a refused sign-in says what the account lacks: no login, or a login with no password yet, and how to set it here or elsewhere
 mend.a refused terminal is said in words, and an ended frame's status is read
 mend.a registry's answer to the start's ask is read plainly, and what it cannot tell never refuses the start
 mend.a response head gives its status, length and framing
@@ -39,6 +40,7 @@ mend.a secret never moves to the variables: one the guess would send there stays
 mend.a sequence split between two pieces is still removed
 mend.a session is named by its id or the start of exactly one
 mend.a start and the status say what the server does with its console, and how to add one
+mend.a start on a server already running says so, and gives the first sign-in's words after it when there are some
 mend.a switch is this WebSocket's only when its Sec-WebSocket-Accept is the one RFC 6455 gives for the key sent
 mend.a wait of the whole session, for a login, is the followed turn's wait
 mend.an ESC alone waits a moment, and after the window everything goes
