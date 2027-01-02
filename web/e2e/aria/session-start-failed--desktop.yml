@@ -43,4 +43,5 @@
   - textbox "Message to the agent":
     - /placeholder: Reply to the agent
   - text: Codex
+  - 'button "Model: Default model"': Default model
   - button "Send" [disabled]

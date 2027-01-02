@@ -29,4 +29,5 @@
     - /placeholder: Queue the next prompt
     - text: And add a test for it.
   - text: Codex
+  - 'button "Model: Default model"': Default model
   - button "Send"

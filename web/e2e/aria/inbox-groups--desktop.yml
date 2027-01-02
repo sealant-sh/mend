@@ -44,6 +44,7 @@
     - group "Agent":
       - button "Codex" [pressed]
       - button "Claude Code"
+    - 'button "Model: Default model"': Default model
     - text: The first prompt
     - textbox "The first prompt":
       - /placeholder: What should the agent do?
