@@ -2,8 +2,8 @@ namespace nodeproto
 
 // What the node tells the server in place of an entry the server would refuse (`told`).
 
-/// One entry of each kind the server can refuse, as it would come: every kind but `.Taken` and
-/// `.Usage`, which have nothing that can fail.
+/// One entry of each kind the server can refuse, as it would come: every kind but `.Taken`,
+/// `.Usage` and `.Saving`, which have nothing that can fail.
 priv fn refused_of_each() -> Vec<Body> {
     let long = "x".repeat(MAX_REASON + 1)
     [
@@ -30,8 +30,8 @@ test "each entry the server would refuse goes in its place as one it takes, at t
         // The same at every send.
         assert told(b, 7) == t
     }
-    // What the server takes goes as it is, the two kinds that cannot fail among them.
-    let fine: Vec<Body> = [.Taken, .Usage { input: 1, output: 2, cached: 3, reasoning: 4 }, .Text { text: "hello" }, .Base { commit: "" }]
+    // What the server takes goes as it is, the three kinds that cannot fail among them.
+    let fine: Vec<Body> = [.Taken, .Usage { input: 1, output: 2, cached: 3, reasoning: 4 }, .Saving, .Text { text: "hello" }, .Base { commit: "" }]
     for b in fine { assert told(b, 1) == .As && told_body(b, 1) == b }
 }
 
@@ -102,6 +102,7 @@ test "a turn with any one of its entries replaced still settles on the server, b
         .Thread { id: "" },
         .Item { id: "", kind: "command", status: "started", agent_type: "", title: "", text: "", failed: false, data: "", cut: false },
         .Usage { input: 1, output: 1, cached: 0, reasoning: 0 },
+        .Saving,
         .Answered { id: "q1", delivered: false, why: long.clone() },
         .LoginRefused { version: 1, why: long.clone() },
         .Base { commit: "HEAD" },

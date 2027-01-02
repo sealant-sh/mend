@@ -32,10 +32,16 @@ pub enum Waiting {
     ImagePreparing
     /// The machines that could take it could not prepare the workspace image; they try again.
     ImageFailed
+    /// Its agent has finished the turn, and the turn's checkpoint is still being saved.
+    Checkpointing
 }
 
+/// What a session says while its turn's checkpoint is being saved (`Waiting.Checkpointing`).
+pub const CHECKPOINTING_WORDS: str = "the agent has finished; its checkpoint is being saved"
+
+
 pub fn Waiting.all() -> Vec<Waiting> {
-    [.NoLogin, .LoginRefused, .NoLoginsKept, .GitConsent, .NoMachine, .NodeSilent, .NodeDrained, .GitProbe, .RemovalHolds, .StoreSlow, .NetworkPolicy, .ImagePreparing, .ImageFailed]
+    [.NoLogin, .LoginRefused, .NoLoginsKept, .GitConsent, .NoMachine, .NodeSilent, .NodeDrained, .GitProbe, .RemovalHolds, .StoreSlow, .NetworkPolicy, .ImagePreparing, .ImageFailed, .Checkpointing]
 }
 
 /// The code a session's summary says in `waiting_reason`. `session.waiting` carries only the words
@@ -55,6 +61,7 @@ pub fn Waiting.code(w: Waiting) -> str {
         .NetworkPolicy => "network_policy",
         .ImagePreparing => "image_preparing",
         .ImageFailed => "image_failed",
+        .Checkpointing => "checkpointing",
     }
 }
 
@@ -64,7 +71,7 @@ pub fn Waiting.on(w: Waiting) -> str {
         .NoLogin | .LoginRefused => "login",
         .NoLoginsKept => "operator",
         .GitConsent => "git_consent",
-        .NoMachine | .NodeSilent | .NodeDrained | .ImagePreparing | .ImageFailed => "machine",
+        .NoMachine | .NodeSilent | .NodeDrained | .ImagePreparing | .ImageFailed | .Checkpointing => "machine",
         .GitProbe | .RemovalHolds | .StoreSlow | .NetworkPolicy => "server",
     }
 }

@@ -33,7 +33,12 @@ test "a session whose repository is on a branch with no commit comes back on ano
             let orphan = in_workspace(s.r, s.sid, "agent", "set -e; cd /workspace/repo; git checkout -q --orphan fresh; printf 'new\\n' > new.txt; git rev-parse -q --verify HEAD || echo unborn")?
             check(mut failures, orphan.status == (std.sys.Exit.Code { code: 0 }) && orphan.stdout.trim() == "unborn", "the repository is on a branch with no commit: ${orphan.stdout} ${orphan.stderr}")
             check(mut failures, turn(s, "second", mut failures)? == "completed", "a second turn completed on node A")
-            check(mut failures, wait_shipped(s.r, s.sid, since, 300_000), "node A saved it and shipped everything")
+            // The second turn changes the repository and the agent's home, and no build directory:
+            // its checkpoint saves the repository alone, so the bulk chain stays where it was, with
+            // nothing pending or queued.
+            check(mut failures, wait_shipped_past(s.r, s.sid, since, ["repo", "home"], 300_000), "node A saved it and shipped everything")
+            let bulk_now = places_of(chain_lines(s.r, s.sid))
+            bulk_now.for_each({ c, n => if c.starts_with("bulk-") && n != (since.lookup(c) ?? 0) { std.sys.Stdio.eprintln("the bulk chain $c moved, from ${since.lookup(c) ?? 0} to $n: the turn changed a build directory after all") } })
             // Node A's machine dies; node B comes up, and a session of its own runs there.
             kill_machine_a(s.r, node, s.sid)
             nb = .Some(bg_node_b(s.r, b, s.port)?)

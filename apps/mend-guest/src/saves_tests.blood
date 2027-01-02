@@ -785,11 +785,12 @@ test "a million small files are saved and come back" {
 }
 
 /// Waits until chain `chain` has saved past `n`, within `ms`.
-priv fn saved_past(r: Rig, chain: str, n: u64, ms: u64) -> bool needs { Sys } fails { Broke } {
+/// Whether `chain` saves something new after `after` (its `saved_at`, from `saved_at_of`) within `ms`.
+priv fn saved_past(r: Rig, chain: str, after: u64, ms: u64) -> bool needs { Sys } fails { Broke } {
     let deadline = now() + ms
     while now() < deadline {
         let (chains, _, _) = saves(r)?
-        let hit = chains.find { c => c.chain == chain && c.saved_at > n && !c.pending }
+        let hit = chains.find { c => c.chain == chain && c.saved_at > after && !c.pending }
         if hit.is_some() { return true }
         let _ = Sys.sleep_ms(100)
     }
@@ -798,10 +799,19 @@ priv fn saved_past(r: Rig, chain: str, n: u64, ms: u64) -> bool needs { Sys } fa
 
 /// When the chain last saved something new: what `saved_past` waits to move. Its place does not
 /// tell, since a save folds into the newest queued capture while nothing ships.
-priv fn chain_n(r: Rig, chain: str) -> u64 needs { Sys } fails { Broke } {
+/// When `chain` last saved something new, on the guest's clock, 0 before: what `saved_past` is
+/// given to wait past.
+priv fn saved_at_of(r: Rig, chain: str) -> u64 needs { Sys } fails { Broke } {
     let (chains, _, _) = saves(r)?
     let .Some(i) = chains.find_index { c => c.chain == chain } else { return 0 }
     chains[i].saved_at
+}
+
+/// The place of `chain`'s head on its chain, 0 before any save: what a save's answer says as `n`.
+priv fn head_n(r: Rig, chain: str) -> u64 needs { Sys } fails { Broke } {
+    let (chains, _, _) = saves(r)?
+    let .Some(i) = chains.find_index { c => c.chain == chain } else { return 0 }
+    chains[i].n
 }
 
 @tag("guest-bin")
@@ -848,6 +858,100 @@ test "a save worker that does nothing is ended and the save asked again, one tha
 }
 
 @tag("guest-bin")
+@timeout(ms: 600_000)
+test "a checkpoint waits for the repository's own save alone: with a build directory's save held still, it is saved in seconds" {
+    provide { linux.Sys, std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "markrepo")?
+        let stall = "${a.dir}/stall"
+        // The build directories' worker held still, and never ended for it in this test.
+        a.env = "MEND_GUEST_TEST_STALL_MS=3600000 MEND_GUEST_TEST_STALL_FILE='$stall' MEND_GUEST_TEST_STALL_CHAIN=bulk"
+        make_workspace(a)?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 60_000)?
+        // A change in node_modules: the build directories' next save takes the hold.
+        let _ = bash("printf '1\\n' > '$stall' && printf 'more\\n' >> '${a.repo}/node_modules/pkg/i.js'")?
+        let t_held = now()
+        let held = false
+        while !held && now() - t_held < 240_000 {
+            held = (bash("cat '$stall'")?).trim() == "0"
+            if !held { let _ = Sys.sleep_ms(200) }
+        }
+        assert held
+        // The repository changed meanwhile: its checkpoint, with the build directories' save still held.
+        let before = head_n(a, "repo")?
+        let _ = bash("printf 'checkpoint\\n' >> '${a.repo}/a.txt'")?
+        let t0 = now()
+        let got = call(a, .Save { final_save: false, stop: 0, mark: true }, 120_000)?
+        let took = now() - t0
+        let repo_n = match got {
+            .Saved { heads } => (heads.find { h => h.chain == "repo" } ?? guestproto.Head { chain: "", id: [], n: 0 }).n,
+            _ => 0,
+        }
+        let _ = dbg("the checkpoint with a build directory's save held still took $took ms: ${std.text.show(got)}")
+        assert repo_n > before
+        assert took < 10_000
+        a.done()
+    }
+}
+
+@tag("guest-bin")
+@timeout(ms: 900_000)
+test "a checkpoint made while a build directory's save is writing leaves that save whole" {
+    provide { linux.Sys, std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "markbeside")?
+        // Only the build directories' saves are slowed, at each step: theirs writes for seconds.
+        a.env = "MEND_GUEST_TEST_SLOW_CHAIN=bulk"
+        make_workspace(a)?
+        let _ = bash("cd '${a.repo}/node_modules/pkg' && for i in $$(seq 1 80); do head -c 20000 /dev/urandom > f$$i.bin; done")?
+        a.up(150)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 600_000)?
+        let bulk_at = saved_at_of(a, "bulk-${platform_key()}")?
+        // Every file of the build directory changed: its next save writes them all, slowly.
+        let _ = bash("cd '${a.repo}/node_modules/pkg' && for i in $$(seq 1 80); do head -c 20000 /dev/urandom > f$$i.bin; done")?
+        let t_w = now()
+        let writing = false
+        while !writing && now() - t_w < 240_000 {
+            writing = (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
+            if !writing { let _ = Sys.sleep_ms(200) }
+        }
+        assert writing
+        // The repository's checkpoint, while that save is writing.
+        let before = head_n(a, "repo")?
+        let _ = bash("printf 'beside\\n' >> '${a.repo}/a.txt'")?
+        let got = call(a, .Save { final_save: false, stop: 0, mark: true }, 120_000)?
+        let repo_n = match got {
+            .Saved { heads } => (heads.find { h => h.chain == "repo" } ?? guestproto.Head { chain: "", id: [], n: 0 }).n,
+            _ => 0,
+        }
+        assert repo_n > before
+        assert (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
+        // The build directory's save goes on to its end, whole: saved, with no error, and the
+        // workspace restores from a final save exactly.
+        assert saved_past(a, "bulk-${platform_key()}", bulk_at, 600_000)?
+        let (chains, _, _) = saves(a)?
+        let bulk_error = match (chains.find { c => c.chain.starts_with("bulk") }) {
+            .Some(c) => c.error.clone(),
+            .None => "no build directories' chain",
+        }
+        if !bulk_error.is_empty() { let _ = dbg("the build directory's save: $bulk_error") }
+        assert bulk_error.is_empty()
+        let fin = save(a, true)?
+        assert restores_to(a, saved_heads(fin), "markbeside-b")?
+        a.done()
+    }
+}
+
+@tag("guest-bin")
 @timeout(ms: 300_000)
 test "a chain whose watches run out is walked, and its changes are saved within its longest wait" {
     provide { linux.Sys, std.sys.Host, Sys } {
@@ -863,7 +967,7 @@ test "a chain whose watches run out is walked, and its changes are saved within 
         assert settled(a, 1, 60_000)?
         let (chains, _, _) = saves(a)?
         let walked = chains.find { c => c.chain == "repo" && !c.watched } is .Some(_)
-        let n = chain_n(a, "repo")?
+        let n = saved_at_of(a, "repo")?
         let _ = bash("printf 'walked\\n' >> '${a.repo}/a.txt'")?
         let t0 = now()
         let saved = saved_past(a, "repo", n, 30_000)?
@@ -894,7 +998,7 @@ test "a write through a name outside the chain, which no watch sees, is saved by
         a.up(0)?
         assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
         assert settled(a, 1, 60_000)?
-        let n = chain_n(a, "repo")?
+        let n = saved_at_of(a, "repo")?
         let _ = Sys.sleep_ms(2_100)
         let _ = bash("printf 'v2\\n' >> '${a.dir}/store/linked.txt'")?
         let saved = saved_past(a, "repo", n, 20_000)?
@@ -925,14 +1029,14 @@ test "a repository moved away and made again is watched again" {
         a.up(0)?
         assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
         assert settled(a, 1, 60_000)?
-        let n = chain_n(a, "repo")?
+        let n = saved_at_of(a, "repo")?
         let _ = bash("mv '${a.repo}' '${a.dir}/old-repo' && mkdir '${a.repo}' && printf 'again\\n' > '${a.repo}/a.txt'")?
         let remade = saved_past(a, "repo", n, 30_000)?
         // Past the watches' start again and the save it makes, and quiet for a while: whatever
         // saves the edit below can only have seen it.
         let _ = Sys.sleep_ms(11_000)
         assert quiet_for(a, "repo", 4_000, 30_000)?
-        let n2 = chain_n(a, "repo")?
+        let n2 = saved_at_of(a, "repo")?
         // Watched again: an edit is saved within the quiet time, not at the next walk.
         let _ = bash("mkdir -p '${a.repo}/sub' && printf 'edit\\n' > '${a.repo}/sub/b.txt'")?
         let t0 = now()

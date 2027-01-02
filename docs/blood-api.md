@@ -181,7 +181,9 @@ What a list of sessions shows, and how a page keeps it right without reading any
   code). A page works out "waiting on you" from those and who reads it. A restore that waits for
   the store to give back its files (`store_slow`, `server`) reads `waiting` though its turn was
   sent: said once, after its node's second miss or 5 s, in words with no time in them, and gone
-  when the restore goes on or ends. Every code `waiting_reason` says, and every `waiting_on`, are in
+  when the restore goes on or ends. So does a turn whose agent has finished while its checkpoint
+  is still being saved 10 s after (`checkpointing`, `machine`): "the agent has finished; its
+  checkpoint is being saved", said once, and gone with the turn's end. Every code `waiting_reason` says, and every `waiting_on`, are in
   the document's `x-mend-waiting`, written from `api.Waiting` (`pkg/api/src/waiting.blood`), the one
   place the codes live: the engine says a wait only with one of them, and the summary maps each by
   it. Not an `enum`: a newer server's code reads as text, never as an answer that does not decode.

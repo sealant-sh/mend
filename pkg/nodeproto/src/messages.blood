@@ -21,7 +21,7 @@ namespace nodeproto
 /// a second shell of the terminal's id, and refuse it. 27: every repository of the session's
 /// project (`Run.repos`), which a node before it would bring in only the first of
 /// (docs/blood-repositories.md).
-pub const VERSION: u8 = 27
+pub const VERSION: u8 = 28
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -132,6 +132,9 @@ pub enum Body {
     /// ended, and `n` is that capture's place on the `repo` chain (the chain's head, when nothing
     /// changed since it). 0 when no save could be made, and `why` says why. Comes before `Ended`.
     Checkpoint { n: u64, why: str }
+    /// The turn's agent has finished, and its checkpoint is still being saved, a while after: for
+    /// showing only. The turn's `Checkpoint` and `Ended` follow.
+    Saving
     /// The commit the session's code started from, once, when the code first went in.
     Base { commit: str }
     /// The agent's own id for the conversation (Codex's thread, Claude's session), so a

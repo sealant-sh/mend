@@ -3,7 +3,7 @@
 /* oxlint-disable */
 
 /** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */
-export const API_REVISION = "48665ede4b138af0fb985351ef90d428212a2f5c8a31284c023052135f9e0f17";
+export const API_REVISION = "7ac5484850be0d1bf19b36a70d80ce5aaddd0016a8f525306f2ab7d384b701d3";
 
 /** `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
  * whose channel is open, or empty when none is. `console` is what the server does with its web
@@ -8431,7 +8431,7 @@ export interface FeedData {
 }
 
 /** Every code this version's `SessionSummary.waiting_reason` says (`api.Waiting`). A newer server may say another: read it as text. */
-export const WAITING_REASONS = ["no_login","login_refused","no_logins_kept","git_consent","no_machine","node_silent","node_drained","git_probe","removal_holds","store_slow","network_policy","image_preparing","image_failed"] as const;
+export const WAITING_REASONS = ["no_login","login_refused","no_logins_kept","git_consent","no_machine","node_silent","node_drained","git_probe","removal_holds","store_slow","network_policy","image_preparing","image_failed","checkpointing"] as const;
 
 export type WaitingReason = (typeof WAITING_REASONS)[number];
 

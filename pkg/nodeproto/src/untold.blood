@@ -46,6 +46,7 @@ pub fn told(b: Body, pos: u64) -> Told {
     match b {
         // Nothing of these can fail; each kind keeps its own arm all the same.
         .Taken => .Instead { body: .Taken, says: false },
+        .Saving => .Instead { body: .Saving, says: false },
         .Usage { .. } => .Instead { body: .Usage { input: 0, output: 0, cached: 0, reasoning: 0 }, says: false },
         // The agent's words and what it did: a notice where they were, and the turn goes on.
         .Text { .. } | .Item { .. } | .Thread { .. } => .Instead { body: untold_notice(pos, UNTOLD_WORDS), says: true },
@@ -89,6 +90,6 @@ pub fn turn_event(b: Body) -> Option<session.Event> {
     match b {
         .Taken => .Some(.Acknowledge),
         .Ended { outcome, .. } => .Some(.Settle { outcome: session_outcome(outcome) }),
-        .Text { .. } | .Checkpoint { .. } | .Base { .. } | .Thread { .. } | .Item { .. } | .Usage { .. } | .Request { .. } | .Answered { .. } | .LoginRefused { .. } => .None,
+        .Text { .. } | .Checkpoint { .. } | .Base { .. } | .Thread { .. } | .Item { .. } | .Usage { .. } | .Request { .. } | .Answered { .. } | .LoginRefused { .. } | .Saving => .None,
     }
 }

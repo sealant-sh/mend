@@ -50,6 +50,7 @@ const WAIT_WORDS: Readonly<Record<WaitingReason, string>> = {
   network_policy: "Waiting for its network policy",
   image_preparing: "Waiting for a machine's workspace image",
   image_failed: "A machine's workspace image failed",
+  checkpointing: "Finished, saving its checkpoint",
 };
 
 /** A newer server's code, or any other string, reads as "Waiting", as before. */

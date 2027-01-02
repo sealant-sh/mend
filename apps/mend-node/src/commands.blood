@@ -15,6 +15,15 @@ pub struct Ctx {
     pub path: str = ""
 }
 
+/// For tests only: `MEND_NODE_TEST_GUEST_ENV`, settings of the guest's own test hooks
+/// (`MEND_GUEST_…=value`, separated by spaces) each new workspace's guest starts with. Said at the
+/// node's start.
+pub fn test_guest_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in (std.sys.Env.var("MEND_NODE_TEST_GUEST_ENV") ?? "").split(" ") { if e.starts_with("MEND_GUEST_") && e.contains("=") { out.push(e.clone()) } }
+    out
+}
+
 pub struct Want {
     pub id: str
     pub image: str
@@ -59,6 +68,8 @@ pub struct Want {
     pub keep_tokens: str = ""
     /// `MEND_NODE_TEST_CLONE_TRACE` (`KeepAt.clone_trace`).
     pub clone_trace: str = ""
+    /// `MEND_NODE_TEST_GUEST_ENV` (`runtime.Spec.guest_env`).
+    pub guest_env: Vec<str> = []
     /// The `traceparent` of the turn the workspace is made for, '' for none: its runner and its
     /// proxy start under it, and each step of its start (`start.image` and the rest).
     pub trace: str = ""
@@ -256,7 +267,7 @@ priv fn start_runtime(ctx: Ctx, w: Want, parent: Option<std.log.SpanContext>) ->
     let sp = std.Log.span_at(.Info, "node.start", parent, "start.runtime", [.Str(telemetry.RUNTIME, ctx.runtime), .Str(telemetry.SESSION_ID, w.session)])
     defer sp.end()
     errdefer sp.mark_error()
-    runtime.Runtime.launch(runtime.Spec { id: w.id.clone(), image: w.image.clone(), guest: ctx.guest.clone(), access: w.access.clone(), trace: w.trace.clone() }) catch { e => fail broke("launch ${w.id}: ${show_runtime(e)}") }
+    runtime.Runtime.launch(runtime.Spec { id: w.id.clone(), image: w.image.clone(), guest: ctx.guest.clone(), access: w.access.clone(), trace: w.trace.clone(), guest_env: w.guest_env.clone() }) catch { e => fail broke("launch ${w.id}: ${show_runtime(e)}") }
 }
 
 /// The guest answering its node.

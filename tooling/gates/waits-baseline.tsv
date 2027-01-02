@@ -21,7 +21,6 @@ apps/mend-server/src/resume_tests.blood	a node cut off while its agent writes lo
 apps/mend-server/src/resume_tests.blood	a node cut off while its agent writes loses the session, ships nothing when it is back, and its work becomes a branch	sleep_ms(1_000)
 apps/mend-server/src/resume_tests.blood	a node cut off while its agent writes loses the session, ships nothing when it is back, and its work becomes a branch	sleep_ms(8_000)
 apps/mend-server/src/resume_tests.blood	a takeover killed on the new node and on the server, and the old node back after it: one take, no agent on half a tree, and the session goes on	sleep_ms(10_000)
-apps/mend-server/src/resume_tests.blood	wait_shipped	sleep_ms(3_000)
 apps/mend-server/src/retention_e2e_tests.blood	idle_stops	sleep_ms(15_000)
 apps/mend-server/src/retention_e2e_tests.blood	idle_unsaved	sleep_ms(10_000)
 apps/mend-server/src/retention_e2e_tests.blood	killed_retention	sleep_ms(3_000)
