@@ -166,7 +166,7 @@ pub fn answer_landing(route: api.Route, req: http.Request, g: access.Grant, c: s
         let out: Vec<api.Landing> = []
         let ls = store.landings_of(c.id)?
         for l in ls { out.push(landing_view(l, c.repo)) }
-        return json_reply(200, api.LandingList { landings: out, unnamed_to: unnamed_branch(ls, c.id) })
+        return json_reply(200, api.LandingList { landings: out, unnamed_to: unnamed_branch(ls, c.id), subject: landing_subject(store.session_title(c.id)?, c.id) })
     }
     let draft = match move read_body<api.LandDraft>(req) {
         .Ok(d) => d,

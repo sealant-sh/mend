@@ -762,10 +762,18 @@ priv fn checkpoints(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 nee
 /// How long `mend land` follows a landing before it says it goes on without it.
 priv const LAND_WAIT_MS: u64 = 600_000
 
+/// What `mend land` says before it lands: what a commit it writes for work left uncommitted is titled.
+pub fn landing_subject_words(subject: str, short: str) -> str {
+    "work left uncommitted is committed as “${clean_text(subject)}”; to call it otherwise, rename the session first (mend rename $short <name>)"
+}
+
 /// `mend land`.
 priv fn land(mut io: Io, at: Endpoint, wanted: str, name: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     let body = std.json.encode(api.LandDraft { name: name.clone() })
+    // What a commit it writes is titled, before anything is pushed: often the prompt's first words.
+    let listed = try call_json<api.LandingList>(mut io, at, .Get, api.Route.Landings.path_for(session.id), "", 200)
+    if !json && listed is .Ok(l) && !l.subject.is_empty() { say(landing_subject_words(l.subject, short)) }
     io.hold = true
     let started = call_json<api.Landing>(mut io, at.with_operation()?, .Post, api.Route.Land.path_for(session.id), body, 202)?
     io.hold = false
@@ -804,6 +812,14 @@ pub const PR_WAIT_MS: u64 = 180_000
 priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, body: Option<str>, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     let draft = std.json.encode(api.PullRequestDraft { base: base.clone(), title: title.clone(), body: body.clone() })
+    // The title, before the request goes: the one given, or the one the forge would get.
+    if !json {
+        let shown = if !title.trim().is_empty() { title.clone() } else {
+            let p = try call_json<api.PullRequestPreview>(mut io, at, .Get, api.Route.PullRequestPreview.path_for(session.id), "", 200)
+            if p is .Ok(x) { x.title.clone() } else { "" }
+        }
+        if !shown.is_empty() { say("asking with the title: ${clean_text(shown)}") }
+    }
     io.hold = true
     let asked = call_json<api.PullRequest>(mut io, at.with_operation()?, .Post, api.Route.AskPullRequest.path_for(session.id), draft, 202)?
     io.hold = false

@@ -54,7 +54,7 @@ export function LandingPanel({ session, projectId, mine, refresh, ownerName = ""
       <h2 id={`${session}-landing`} className="text-row font-semibold text-foreground">
         {mine ? "Land this change" : "Landings"}
       </h2>
-      {mine ? <LandForm session={session} projectId={projectId} under={all.find(going) ?? null} unnamedTo={landings.data?.unnamed_to ?? ""} onAsked={reread} onConversation={onConversation} /> : null}
+      {mine ? <LandForm session={session} projectId={projectId} under={all.find(going) ?? null} unnamedTo={landings.data?.unnamed_to ?? ""} subject={landings.data?.subject ?? ""} onAsked={reread} onConversation={onConversation} /> : null}
       {landings.isError ? <p className="text-meta text-warning">{failureWords(failureOf(landings.error), "Reading the landings").title} The landings show when it can be read.</p> : null}
       {pulls.isError ? <p className="text-meta text-warning">{failureWords(failureOf(pulls.error), "Reading the pull requests").title} The pull requests show when they can be read.</p> : null}
       {prs.length === 0 ? null : (
@@ -119,7 +119,7 @@ function RefusalAlert({ refusal, projectId, onAllowed }: { readonly refusal: Ref
 export const unnamedToWords = (to: string): string =>
   to === "" ? "Pushed as mend/ and this name to the project's repository." : `Pushed as mend/ and this name to the project's repository. Left empty, it goes to ${to}.`;
 
-function LandForm({ session, projectId, under, unnamedTo, onAsked, onConversation }: { readonly session: string; readonly projectId: string; readonly under: Landing | null; readonly unnamedTo: string; readonly onAsked: () => void; readonly onConversation: ((landing: string) => void) | undefined }) {
+function LandForm({ session, projectId, under, unnamedTo, subject, onAsked, onConversation }: { readonly session: string; readonly projectId: string; readonly under: Landing | null; readonly unnamedTo: string; readonly subject: string; readonly onAsked: () => void; readonly onConversation: ((landing: string) => void) | undefined }) {
   const [name, setName] = useState("");
   // One operation for one name: a landing asked again after no answer is the same landing.
   const [op, setOp] = useState<{ readonly name: string; readonly id: string } | null>(null);
@@ -164,7 +164,11 @@ function LandForm({ session, projectId, under, unnamedTo, onAsked, onConversatio
               {pending ? "Landing…" : "Land"}
             </Button>
           </div>
-          <FieldDescription id={`${nameId}-hint`}>{unnamedToWords(unnamedTo)}</FieldDescription>
+          <FieldDescription id={`${nameId}-hint`}>
+            {unnamedToWords(unnamedTo)}
+            {/* What a commit it writes is titled, as the server writes it: often the prompt's first words, pushed where others read. */}
+            {subject === "" ? null : ` Work left uncommitted is committed as “${subject}”: rename the session first to call it otherwise.`}
+          </FieldDescription>
           {/* One landing of a session at a time: said before the click, not only refused after. */}
           {under === null ? null : (
             <p id={`${nameId}-under`} className="text-meta text-foreground-2">

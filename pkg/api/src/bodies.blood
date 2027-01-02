@@ -517,6 +517,9 @@ pub struct LandingList {
     /// The branch a landing with no name goes to now: the last one's that was not named, or the
     /// session's own `mend/s-<id>` before any.
     @std.Json(omit_empty) pub unnamed_to: str = ""
+    /// The subject of the commit a landing writes for work left uncommitted, and so the title of a
+    /// pull request asked from it: the session's name as it is now (`landing_subject`).
+    @std.Json(omit_empty) pub subject: str = ""
 }
 
 /// One question an agent asks, and the answers it offers. `id` is what an answer names.
