@@ -62,7 +62,7 @@ pub fn terminal_argv() -> Vec<str> {
 /// Why the terminal the server asks for cannot be started here, or "": the session's workspace
 /// is here, in the incarnation the server means.
 pub fn terminal_problem(root: str, session: str, inc: u64) -> str needs { std.sys.Fs } {
-    let ws = workspace_of(session)
+    let ws = session_workspace(root, session)
     let rec: Option<WorkspaceRecord> = load_workspace(workspace_dir(root, ws)) ?? .None
     if rec is .None { return "the session's workspace is not on this machine" }
     let here = match load_ledger(root, ws) { .Some(l) => l.inc, .None => 0 }

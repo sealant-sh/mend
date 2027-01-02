@@ -1,0 +1,38 @@
+namespace store
+
+/// Hot standby workspaces (Phase 4.3a): unassigned empty workspaces warmed per machine and per
+/// prepared image, bound once at claim in the same transaction that inserts the session's
+/// `workspaces` row. Number 38 leaves 35 for #2494 and 37 for 4.2b's 5a.
+pub const M0038_STANDBYS: str = r#"
+ALTER TABLE nodes
+    ADD COLUMN standby_target integer NOT NULL DEFAULT 0 CHECK (standby_target BETWEEN 0 AND 16);
+
+-- No two live workspaces on a node may share a workspace name (both cold `s-...` and claimed
+-- standby `b-...` names).
+CREATE UNIQUE INDEX workspaces_node_name_live ON workspaces (node_id, name) WHERE removal <> 'removed';
+
+CREATE TABLE standbys (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    node_id text NOT NULL CHECK (length(node_id) BETWEEN 1 AND 64),
+    name text NOT NULL UNIQUE CHECK (name LIKE 'b-%' AND length(name) BETWEEN 3 AND 40),
+    image text NOT NULL CHECK (length(image) BETWEEN 1 AND 512),
+    image_id text NOT NULL DEFAULT '' CHECK (length(image_id) <= 256),
+    state text NOT NULL DEFAULT 'warming' CHECK (state IN ('warming', 'ready', 'claimed', 'retiring', 'retired')),
+    retire_token bigint NOT NULL DEFAULT 0 CHECK (retire_token BETWEEN 0 AND 4294967295),
+    retire_reason text NOT NULL DEFAULT '' CHECK (retire_reason IN ('', 'target_lowered', 'image_changed', 'drained', 'lost', 'timeout', 'unknown', 'forgotten')),
+    next_token bigint NOT NULL DEFAULT 1 CHECK (next_token BETWEEN 1 AND 4294967295),
+    session_id uuid REFERENCES sessions (id),
+    workspace_id uuid REFERENCES workspaces (id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    ready_at timestamptz,
+    claimed_at timestamptz,
+    retiring_at timestamptz,
+    retired_at timestamptz,
+    CHECK ((state = 'claimed') = (session_id IS NOT NULL AND workspace_id IS NOT NULL)),
+    CHECK ((state = 'retiring') = (retire_token > 0)),
+    CHECK ((state IN ('retiring', 'retired')) = (retire_reason <> ''))
+);
+
+CREATE INDEX standbys_claimable ON standbys (node_id, image_id, created_at, id) WHERE state = 'ready';
+CREATE INDEX standbys_live ON standbys (node_id, state) WHERE state IN ('warming', 'ready', 'retiring');
+"#

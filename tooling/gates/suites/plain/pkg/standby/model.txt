@@ -1,0 +1,7 @@
+# The tests of pkg/standby/model that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+standby.model.the node bind-check defends a bound workspace against a spurious StandbyRetire, and the mutant breaks it
+standby.model.the standby model catches SLNT-823: overwriting Claimed with Retiring on StandbyLost
+standby.model.the standby model catches a late StandbyReady reviving a Retiring standby
+standby.model.the standby model catches claiming an already-Claimed standby a second time
+standby.model.the standby model proves no discard of claimed work, no double claim, and safe StandbyLost crossing Run

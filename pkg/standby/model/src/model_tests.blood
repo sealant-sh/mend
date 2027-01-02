@@ -1,0 +1,45 @@
+namespace standby.model
+
+priv fn explored(m: StandbyModel) -> verify.Explored<World, Act, verify.Exact<StandbyModel, World>> {
+    verify.spec<StandbyModel, World, Act>(m).try_explore(.{ name: "standby" })
+}
+
+priv fn caught(m: StandbyModel, mutant: str, what: str) needs { std.test.Asserts } {
+    let p = explored(m).verdict
+    verify.breaks(mutant, p, .{ op: .Some("state"), kind: .Some(.Custom(what.clone())) }).assert_caught()
+}
+
+@timeout(ms: 300_000)
+test "the standby model proves no discard of claimed work, no double claim, and safe StandbyLost crossing Run" {
+    let r = explored(StandbyModel {})
+    r.verdict.assert_proved()
+    // Prove the model actually reaches both clean standby hits and StandbyLost-crosses-Run rebuilds
+    // (as well as full retirement after image upgrade / crash mid-warm).
+    let saw_hit = false
+    let saw_miss_rebuilt = false
+    let saw_retired = false
+    for i in 0u64..r.space.states_len() {
+        let .Some(s) = r.space.get_cloned(i) else { continue }
+        if s.hit { saw_hit = true }
+        if s.miss_rebuilt { saw_miss_rebuilt = true }
+        if s.row.state is .Retired { .. } { saw_retired = true }
+    }
+    assert saw_hit && saw_miss_rebuilt && saw_retired
+}
+
+test "the standby model catches SLNT-823: overwriting Claimed with Retiring on StandbyLost" {
+    caught(StandbyModel { mutant_overwrite_claimed: true }, "mutant_overwrite_claimed", "discarded a claimed or working workspace")
+}
+
+test "the standby model catches a late StandbyReady reviving a Retiring standby" {
+    caught(StandbyModel { mutant_revive_retiring: true }, "mutant_revive_retiring", "claimed a retiring or retired standby")
+}
+
+test "the standby model catches claiming an already-Claimed standby a second time" {
+    caught(StandbyModel { mutant_double_claim: true }, "mutant_double_claim", "claimed twice")
+}
+
+test "the node bind-check defends a bound workspace against a spurious StandbyRetire, and the mutant breaks it" {
+    explored(StandbyModel { spurious_retire: true }).verdict.assert_proved()
+    caught(StandbyModel { spurious_retire: true, mutant_node_retire_without_bind_check: true }, "mutant_node_retire_without_bind_check", "discarded a claimed or working workspace")
+}

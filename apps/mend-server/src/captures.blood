@@ -337,8 +337,8 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
         },
         STATUS_ROUTE => {
             let .Some(word) = body_of<nodeproto.StatusWord>(req) else { return refuse(400, "invalid", "a status body") }
-            if !api.is_uuid(word.session) || word.workspace != store.workspace_name(word.session) || word.inc == 0 { return refuse(400, "invalid", "a session, its workspace and an incarnation") }
-            let st = store.StatusIn { session: word.session.clone(), node: node.clone(), inc: word.inc.to_i64(), saved: word.saved, taken: word.taken, seq: word.seq }
+            if !api.is_uuid(word.session) || !store.valid_workspace_name(word.workspace) || word.inc == 0 { return refuse(400, "invalid", "a session, its workspace and an incarnation") }
+            let st = store.StatusIn { session: word.session.clone(), node: node.clone(), workspace: word.workspace.clone(), inc: word.inc.to_i64(), saved: word.saved, taken: word.taken, seq: word.seq }
             // A node answers for its own workspaces alone.
             let .Some(l) = store.record_status(st)? else { return refuse(404, "not_found", "this node has no such workspace") }
             Hub.changed(word.session)
@@ -347,7 +347,7 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
         REMOVALS_ROUTE => node_reply(200, store.removals_for(node)?),
         REMOVED_ROUTE => {
             let .Some(word) = body_of<nodeproto.RemovedWord>(req) else { return refuse(400, "invalid", "a removed body") }
-            if !api.is_uuid(word.session) || word.workspace != store.workspace_name(word.session) || word.inc == 0 { return refuse(400, "invalid", "a session, its workspace and an incarnation") }
+            if !api.is_uuid(word.session) || !store.valid_workspace_name(word.workspace) || word.inc == 0 { return refuse(400, "invalid", "a session, its workspace and an incarnation") }
             let outcome: store.Outcome = match word.outcome {
                 "acted" => .Acted,
                 "refused" => .Refused { why: word.why.clone(), kept: word.kept },
@@ -357,15 +357,15 @@ pub fn answer_capture(meta: http.RequestMeta, req: http.Request, keep: Option<Ke
             if word.disagree {
                 std.Log.log(.Error, "server.remover", "workspace ${word.workspace} (incarnation ${word.inc}) on node $node: the ledger says it never held its session's worktree, and its node says it did (${word.why}); it is kept until its owner discards it", [.Str(telemetry.SESSION_ID, word.session), .Str(telemetry.NODE_ID, node), .Str(telemetry.ERROR_KIND, "ledger.disagree"), .Str(telemetry.ERROR_PLACE, "server.removed.never_held")])
             }
-            let changed = store.report_removed(word.session, node, word.inc.to_i64(), word.token, outcome)?
+            let changed = store.report_removed(word.session, node, word.inc.to_i64(), word.token, outcome, word.workspace)?
             if changed { Hub.changed(word.session) }
             Hub.kick()
             node_reply(200, nodeproto.SaveState { state: if changed { "noted" } else { "known" } })
         },
         FENCED_ROUTE => {
             let .Some(word) = body_of<nodeproto.FencedWord>(req) else { return refuse(400, "invalid", "a fenced body") }
-            if !api.is_uuid(word.session) || word.inc == 0 { return refuse(400, "invalid", "a session and an incarnation") }
-            let changed = store.report_fenced(word.session, node, word.inc.to_i64(), word.upto)?
+            if !api.is_uuid(word.session) || (!word.workspace.is_empty() && !store.valid_workspace_name(word.workspace)) || word.inc == 0 { return refuse(400, "invalid", "a session and an incarnation") }
+            let changed = store.report_fenced(word.session, node, word.inc.to_i64(), word.upto, word.workspace)?
             if changed { Hub.changed(word.session) }
             node_reply(200, nodeproto.SaveState { state: if changed { "noted" } else { "known" } })
         },
