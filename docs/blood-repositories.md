@@ -401,6 +401,15 @@ the machine, 2b, or two at a time, is worth building then.
 - **`GET /sessions/{id}/checkpoints`**: a row for each (N, repository), each with `repository`,
   and `bases`, where each repository started; `base` is "". `mend checkpoints` shows each row's
   repository and each start; `mend diff --repository NAME` reads one repository's change.
+- **Made together.** The rows of one capture are derived under one slot of their project, with one
+  read of its manifest, one cache of its packs and one walk of the top; the slot is held at most
+  30 s (`CHECKPOINT_HOLD_MS`) before the rest wait for the next look, and each outcome is written
+  before the slot is let go, so no row is derived twice. Measured on GitHub's runner
+  (`several_measure_e2e_tests`, a draft never merged, #2495), a session of 8 repositories of 30 MiB:
+  a turn's checkpoint of all 8 took 1.1 s under one hold (about 140 ms a row); the first, each
+  repository's first import into its repository of the server's, 4.5 s (about 570 ms a row).
+  The test's wait, from the second turn's end to its checkpoint made, was 8.7 s: it holds the first
+  turn's checkpoint too, whose save was registered only as the second's was.
 - **What an older client reads.** Sessions of several are not offered yet, so little: every new
   field has a default and is left out for a session of one, and a plain test reads the new JSON
   with the structs of before (`api_tests`).
