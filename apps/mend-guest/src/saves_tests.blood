@@ -890,6 +890,58 @@ test "a checkpoint waits for the repository's own save alone: with a build direc
 }
 
 @tag("guest-bin")
+@timeout(ms: 900_000)
+test "a checkpoint made while a build directory's save is writing leaves that save whole" {
+    provide { linux.Sys, std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "markbeside")?
+        // Only the build directories' saves are slowed, at each step: theirs writes for seconds.
+        a.env = "MEND_GUEST_TEST_SLOW_CHAIN=bulk"
+        make_workspace(a)?
+        let _ = bash("cd '${a.repo}/node_modules/pkg' && for i in $$(seq 1 80); do head -c 20000 /dev/urandom > f$$i.bin; done")?
+        a.up(150)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 600_000)?
+        let bulk_n = chain_n(a, "bulk-${platform_key()}")?
+        // Every file of the build directory changed: its next save writes them all, slowly.
+        let _ = bash("cd '${a.repo}/node_modules/pkg' && for i in $$(seq 1 80); do head -c 20000 /dev/urandom > f$$i.bin; done")?
+        let t_w = now()
+        let writing = false
+        while !writing && now() - t_w < 240_000 {
+            writing = (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
+            if !writing { let _ = Sys.sleep_ms(200) }
+        }
+        assert writing
+        // The repository's checkpoint, while that save is writing.
+        let before = chain_n(a, "repo")?
+        let _ = bash("printf 'beside\\n' >> '${a.repo}/a.txt'")?
+        let got = call(a, .Save { final_save: false, stop: 0, mark: true }, 120_000)?
+        let repo_n = match got {
+            .Saved { heads } => (heads.find { h => h.chain == "repo" } ?? guestproto.Head { chain: "", id: [], n: 0 }).n,
+            _ => 0,
+        }
+        assert repo_n > before
+        assert (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
+        // The build directory's save goes on to its end, whole: saved, with no error, and the
+        // workspace restores from a final save exactly.
+        assert saved_past(a, "bulk-${platform_key()}", bulk_n, 600_000)?
+        let (chains, _, _) = saves(a)?
+        let bulk_error = match (chains.find { c => c.chain.starts_with("bulk") }) {
+            .Some(c) => c.error.clone(),
+            .None => "no build directories' chain",
+        }
+        if !bulk_error.is_empty() { let _ = dbg("the build directory's save: $bulk_error") }
+        assert bulk_error.is_empty()
+        let fin = save(a, true)?
+        assert restores_to(a, saved_heads(fin), "markbeside-b")?
+        a.done()
+    }
+}
+
+@tag("guest-bin")
 @timeout(ms: 300_000)
 test "a chain whose watches run out is walked, and its changes are saved within its longest wait" {
     provide { linux.Sys, std.sys.Host, Sys } {

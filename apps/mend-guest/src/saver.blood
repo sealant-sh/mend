@@ -148,6 +148,19 @@ pub const STALL_TRIES: u64 = 2
 /// disk) never lets the call come back, and no signal ends it. The worker itself is left.
 pub const HUNG_MS: u64 = 300_000
 
+/// One look at whether a worker is hung: the time it has waited on the disk with nothing moving
+/// (in `D`, and its work counter `prev` where it was, `seen` now), or been ended and not reaped,
+/// grows by the look's `gap`; anything that moved, or a worker neither in `D` nor ended, starts it
+/// again. A first save reading a cold, slow disk is in `D` at nearly every look, but its counter
+/// grows, so it is never taken for hung.
+pub fn hung_step(hung: u64, prev: u64, seen: Option<u64>, in_disk: bool, stalled: bool, gap: u64) -> u64 {
+    if stalled { return hung + gap }
+    match seen {
+        .Some(w) if in_disk && w == prev => hung + gap,
+        _ => 0,
+    }
+}
+
 /// What a checkpoint that waits for a hung worker is answered with.
 pub const HUNG_WORDS: str = "the disk is not answering: its save has waited on it for 5 min"
 
@@ -266,6 +279,7 @@ priv fn helper_env() -> Vec<str> needs { std.sys.Env } {
     if std.sys.Env.var("MEND_GUEST_SLOW_MS") is .Some(v) { env.push("MEND_GUEST_SLOW_MS=$v") }
     if std.sys.Env.var("MEND_GUEST_TEST_STALL_FILE") is .Some(v) { env.push("MEND_GUEST_TEST_STALL_FILE=$v") }
     if std.sys.Env.var("MEND_GUEST_TEST_STALL_CHAIN") is .Some(v) { env.push("MEND_GUEST_TEST_STALL_CHAIN=$v") }
+    if std.sys.Env.var("MEND_GUEST_TEST_SLOW_CHAIN") is .Some(v) { env.push("MEND_GUEST_TEST_SLOW_CHAIN=$v") }
     env
 }
 
@@ -359,8 +373,10 @@ priv fn Saver.end_stuck(mut sv: Saver, mut clients: Vec<Client>, now: u64) needs
         if now >= j.looked && now < j.looked + look { continue }
         let gap = if now > j.looked { std.num.min(now - j.looked, 2 * look) } else { 0 }
         let in_disk = worker_in_disk(j.pid)
-        // Waiting for the disk, or ended and not gone: the time its checkpoints have waited on it.
-        if in_disk || j.stalled { j.hung += gap } else { j.hung = 0 }
+        let work_now = worker_work(j.pid)
+        // Waiting on the disk with nothing moving, or ended and not gone: the time its checkpoints
+        // have waited on it (`hung_step`).
+        j.hung = hung_step(j.hung, j.work, work_now, in_disk, j.stalled, gap)
         if j.hung >= HUNG_MS && !j.hung_said {
             j.hung_said = true
             hung.push(j.chain.clone())
@@ -375,7 +391,7 @@ priv fn Saver.end_stuck(mut sv: Saver, mut clients: Vec<Client>, now: u64) needs
             j.looked = now
             continue
         }
-        let (work, still, stuck) = stall_step(j.work, worker_work(j.pid), in_disk, j.still, j.looked, now, sv.stall_ms, look)
+        let (work, still, stuck) = stall_step(j.work, work_now, in_disk, j.still, j.looked, now, sv.stall_ms, look)
         j.work = work
         j.still = still
         j.looked = now

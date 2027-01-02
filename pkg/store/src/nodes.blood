@@ -178,9 +178,6 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
                     let o = node_outcome(outcome)
                     let .Some(next) = t.apply(t.epoch, .Settle { outcome: o }) else { continue }
                     write_turn(tx, turn_id, next)?
-                    // Its checkpoint is saved now, or given up: the session no longer waits for it.
-                    let saving = api.Waiting.Checkpointing.code()
-                    let _ = tx.exec(sql"UPDATE sessions SET waiting = false, waiting_why = '', waiting_code = '' WHERE id = $session_id::uuid AND waiting_code = $saving")?
                     // A turn that settled starts the session's idle time again: one that waited a
                     // day on its person is not stopped as it ends.
                     touch(tx, session_id)?

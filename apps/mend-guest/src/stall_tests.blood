@@ -68,3 +68,25 @@ test "a checkpoint waits only for the repository's own worker, and every other s
         assert asked_waits_for(false, true, chain)
     }
 }
+
+test "a worker waiting on a disk that moves is never hung; one waiting with nothing moving, or ended and not gone, is" {
+    // Hours in D with the counter growing: never hung.
+    let (hung, w) = (0u64, 0u64)
+    let ever = false
+    for _ in 0u64..1_000 {
+        hung = hung_step(hung, w, .Some(w + 1), true, false, 15_000)
+        w += 1
+        ever = ever || hung >= HUNG_MS
+    }
+    assert !ever
+    // In D with the counter still: 5 min of looks and it is hung.
+    let still: u64 = 0
+    for _ in 0u64..20 { still = hung_step(still, 7, .Some(7), true, false, 15_000) }
+    assert still >= HUNG_MS
+    // Not in D (S, R), still: not this; the stall's own limit is for it.
+    assert hung_step(120_000, 7, .Some(7), false, false, 15_000) == 0
+    // Ended and not reaped: hung grows whatever the counter says.
+    assert hung_step(285_000, 7, .None, false, true, 15_000) == 300_000
+    // What cannot be read, not ended: never hung.
+    assert hung_step(285_000, 7, .None, true, false, 15_000) == 0
+}

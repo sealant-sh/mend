@@ -490,7 +490,10 @@ pub fn run_save(state: str, chain: str, final_save: bool, stop: u64, run: str, m
     for def in chain_defs(k) {
         if chain != "all" && def.name != chain { continue }
         // A checkpoint marks the repository's save alone: the others are saved as they would be.
-        worst = std.num.max(worst, save_chain(state, def, kind, stop, slow_ms, run, mark && def.name == "repo"))
+        // A test slows one chain's saves alone (`MEND_GUEST_TEST_SLOW_CHAIN`), or every chain's.
+        let only = std.sys.Env.var("MEND_GUEST_TEST_SLOW_CHAIN") ?? ""
+        let slow = if only.is_empty() || def.name.starts_with(only) { slow_ms } else { 0 }
+        worst = std.num.max(worst, save_chain(state, def, kind, stop, slow, run, mark && def.name == "repo"))
     }
     worst
 }

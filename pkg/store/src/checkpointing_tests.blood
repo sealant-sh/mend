@@ -56,3 +56,31 @@ test "a turn saving its checkpoint reads waiting, said once, and its end takes t
         checked?
     }
 }
+
+@tag("db")
+test "a wait for a checkpoint goes when the server settles the turn itself, as when its machine is lost" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("checkpointing-lost") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                let t = sending_turn(ada, sid, "one")?
+                let _ = apply_entries(sid, "n1", [nodeproto.Entry { pos: 1, turn: t.clone(), body: .Taken }, nodeproto.Entry { pos: 2, turn: t.clone(), body: .Saving }])? ?? fail sql.Error.NotFound
+                assert shown(ada, sid)? == ("waiting", api.Waiting.Checkpointing.code())
+                // n1 never comes back: the server settles the turn on its way to n2.
+                assert move_session(sid, "n1", "n2", "the machine was lost")? == .Some([t.clone()])
+                let left = sql"SELECT waiting_code FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                assert left != api.Waiting.Checkpointing.code()
+                assert shown(ada, sid)?.1 != api.Waiting.Checkpointing.code()
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
