@@ -127,6 +127,13 @@ pub const WAY_OUT: str = "Choose another with your next prompt, or go back to th
 /// Whether turn `t` ran on a choice of its own, not the agent's defaults.
 pub fn chose(t: TurnRec) -> bool { !t.model.is_empty() || !t.effort.is_empty() }
 
+/// Whether turn `t`, on a choice of its own, failed over its model: the reason names it, or says
+/// "model". Not every failure: only these are the choice's to change.
+pub fn of_model(t: TurnRec, reason: str) -> bool {
+    if !chose(t) || reason.contains("mend send") { return false }
+    std.text.ascii_lower_str(reason).contains("model") || (!t.model.is_empty() && reason.contains(t.model))
+}
+
 /// A request the adapter refused, and why, in a person's words. `turn`: a turn the agent will not
 /// run, said in `why` (its default model unknown after another was set), never a lost agent.
 @derive(Eq, Show)
@@ -141,12 +148,13 @@ pub fn Adapter.new(which: str, key: std.crypto.SipKey) -> Adapter {
 
 /// Opens the conversation: a new one, or `thread` again. Claude's conversation always has its id,
 /// chosen before its process starts.
-pub fn Adapter.open(mut a: Adapter, thread: str, cwd: str) -> Vec<u8> fails { Refused } {
+/// `named`: the session chose a model or effort before: a resumed Codex thread may still run on it.
+pub fn Adapter.open(mut a: Adapter, thread: str, cwd: str, named: bool = false) -> Vec<u8> fails { Refused } {
     if a.claude_on {
         let r = try a.claude.open(thread)
         return match move r { .Ok(req) => req.bytes, .Err(e) => fail claude_refused(e) }
     }
-    let r = if thread.is_empty() { try a.codex.start_thread(cwd) } else { try a.codex.resume_thread(thread, cwd) }
+    let r = if thread.is_empty() { try a.codex.start_thread(cwd) } else { try a.codex.resume_thread(thread, cwd, named) }
     match move r { .Ok(req) => req.bytes, .Err(e) => fail codex_refused(e) }
 }
 

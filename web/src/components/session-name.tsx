@@ -115,7 +115,7 @@ export function SessionTitle({ s, mine, meta, onEditing }: { readonly s: Session
               size="icon-sm"
               aria-label="Rename the session"
               title="Rename"
-              className="shrink-0 text-foreground-2 max-lg:size-11"
+              className="-my-1 shrink-0 text-foreground-2 max-lg:-my-3 max-lg:size-11"
               onClick={() => {
                 setTyped(s.title);
                 setSaid("");

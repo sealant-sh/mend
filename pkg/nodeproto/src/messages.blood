@@ -247,8 +247,10 @@ pub enum ToNode {
     /// it (`Kept`); '' from a server that says none. `repos`: every repository of the project, in
     /// its order, when it has more than one; `repo` and `repo_was` are still the first's, so a turn
     /// of one reads as it always did. `model` and `effort`: what the turn runs on, "" each for the
-    /// agent's default, as its prompt chose them; never on a command line.
-    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<RunRepo> = [], model: str = "", effort: str = "" }
+    /// agent's default, as its prompt chose them; never on a command line. `named`: it, or a turn
+    /// of the session before it, chose one: an agent resumed for it may still run on that, so its
+    /// default is named.
+    Run { session: str, turn: str, prompt: str, repo: str, thread: str, inc: u64, ask: u64, agent: str, approvals: bool, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<RunRepo> = [], model: str = "", effort: str = "", named: bool = false }
     /// Stop this turn. A node that never had it records it as stopped, so it never runs it.
     Interrupt { session: str, turn: str }
     /// The server has every entry of the session's log up to `upto`.

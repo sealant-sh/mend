@@ -109,3 +109,37 @@ test "what ran is the main agent's model: not a subagent's, nor Claude Code's ow
     // On being taken, then the main agent's one change; a subagent and Claude Code's own say nothing.
     assert ran(events) == [("claude-sonnet-5-6", "medium"), ("claude-opus-5-6", "medium")]
 }
+
+test "after a choice half taken, the next turn names both again and checks: default never runs on the half-set model" {
+    let s = ready()?
+    let c = stand()
+    // The model is taken, the effort isn't: Claude is now on sonnet, and the turn is not sent.
+    let (w1, e1) = started(mut s, mut c, "one", "u1", "sonnet", "bogus")?
+    assert w1.contains("\"model\":\"sonnet\"") && !w1.contains("\"uuid\":\"u1\"") && refusals(e1).len() == 1
+    // The way out: default. Both named again, no second baseline, and checked before the prompt.
+    let (w2, e2) = started(mut s, mut c, "two", "u2")?
+    assert w2.contains("\"model\":\"claude-opus-5-6\"") && w2.contains("\"effortLevel\":null") && w2.contains("\"uuid\":\"u2\"") && refusals(e2).is_empty()
+    assert w2.split("get_settings").len() == 2
+    let t2 = feed_line(mut s, echo("u2"))
+    assert ran(t2.events) == [("claude-opus-5-6", "medium")]
+    let _ = feed_line(mut s, result_of("u2"))
+    // Agreed: the same default again is the prompt alone.
+    let (w3, _) = started(mut s, mut c, "three", "u3")?
+    assert !w3.contains("control_request") && w3.contains("\"uuid\":\"u3\"")
+}
+
+test "a turn stopped between the steps leaves the next turn naming both again" {
+    let s = ready()?
+    let c = stand()
+    let req = s.start_turn("one", "u1", "sonnet", "")?
+    let base = answer_of(mut c, std.bytes.to_str(req.bytes)?.trim())
+    let set = feed_line(mut s, base)
+    assert (set.bytes.to_str() ?? "").contains("set_model")
+    let _ = s.interrupt("u1")?
+    let took = answer_of(mut c, (set.bytes.to_str() ?? "").trim())
+    let out = feed_line(mut s, took)
+    assert ended(out.events) == [("u1", agent.Outcome.Interrupted)]
+    // Claude took sonnet before the stop: default names the process's own model again.
+    let (w2, _) = started(mut s, mut c, "two", "u2")?
+    assert w2.contains("\"model\":\"claude-opus-5-6\"") && w2.contains("\"uuid\":\"u2\"") && w2.split("get_settings").len() == 2
+}

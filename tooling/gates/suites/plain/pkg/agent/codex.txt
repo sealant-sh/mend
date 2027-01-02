@@ -5,13 +5,15 @@ agent.codex.EOF rejects truncated JSON and pending requests without acknowledgin
 agent.codex.ID exhaustion and ignored notification saturation never overflow
 agent.codex.a line exactly at the limit is accepted
 agent.codex.a malformed start reply reports its own request and does not invent an acknowledgement
-agent.codex.a model Codex refuses in turn/start is its own no, in its own words, and nothing runs
+agent.codex.a model Codex refuses in turn/start is its own no, in its own words, and the next turn names again
 agent.codex.a question is opened with its questions and answered by their ids
 agent.codex.a recorded Codex exchange yields the prompt, the streamed reply and a completion
 agent.codex.a refused login is told by Codex's error kind, not its words
-agent.codex.a resumed thread is ready only once the list has answered, and then names the list's default, never the thread's last model
+agent.codex.a resumed thread of a session that chose before is ready only once the list has answered, and then names the list's default, never the thread's last model
+agent.codex.a resumed thread of a session that never chose is ready at once, and sends nothing: the workspace's own config stands
 agent.codex.a resumed thread whose list failed is ready, and Codex's own default stands
 agent.codex.an early completion waits for the matching request reply
+agent.codex.an effort alone on a process that named no model leaves Codex's model, and goes back to the default effort
 agent.codex.an item no version knows is kept as Other with its type, never dropped
 agent.codex.another turn's notifications cannot acknowledge or settle an outgoing start
 agent.codex.approval and early completion maps refuse additional untrusted keys at the bound
