@@ -102,7 +102,9 @@ pub enum Cmd {
     Pr { session: str, repository: str = "", base: str = "", title: str = "", body: Option<str> = .None, list: bool = false, json: bool, wait: bool = true, show: bool = false, merge: bool = false, method: str = "", pull: str = "", head: str = "" }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
     /// `boot`: as a service of the user's own, that starts again after a reboot.
-    ServerStart { runtime: str, image: str, port: u16, replay_agents: bool = false, boot: bool = false, wait: bool = false }
+    /// `unit`: optional systemd user unit name (with `--boot`).
+    /// `foreground`: internal mode used as the systemd unit's `ExecStart` (`MainPID`).
+    ServerStart { runtime: str, image: str, port: u16, replay_agents: bool = false, boot: bool = false, wait: bool = false, unit: str = "", foreground: bool = false }
     /// `mend node ...`: mend-node's own commands, on this machine.
     Node { args: Vec<str> }
     /// `mend nodes [--json]`.
@@ -112,8 +114,9 @@ pub enum Cmd {
     NodesChange { machine: str, change: api.MachineChange, json: bool }
     /// `mend session machines <session>`.
     SessionMachines { session: str, json: bool }
-    ServerStop
-    ServerStatus
+    ServerStop { unit: str = "" }
+    ServerStatus { unit: str = "" }
+    ServerUninstall { unit: str = "" }
     /// `part` is `server`, `node` or `postgres`.
     ServerLogs { part: str, follow: bool, json: bool = false }
     /// The keeper of the install in `state`, which `mend server start` runs in the background.
@@ -184,7 +187,7 @@ priv fn words(args: Vec<str>, from: u64, topic: str, allowed: Vec<str>) -> Words
             w.json = true
             continue
         }
-        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" || flag == "--brokered" || flag == "--keep" || flag == "--direct" || flag == "--attach" || (flag == "--move" && topic == "env set") {
+        if flag == "--save" || flag == "--no-wait" || flag == "--pr" || flag == "--list" || flag == "--show" || flag == "--merge" || flag == "--without" || flag == "--key-stdin" || flag == "--browser" || flag == "--replay-agents" || flag == "--boot" || flag == "--foreground" || flag == "--wait" || flag == "--yes" || flag == "--ask" || flag == "--accept" || flag == "--accept-session" || flag == "--decline" || flag == "--cancel" || flag == "--api-key" || flag == "--secret" || flag == "--variable" || flag == "--all-secret" || flag == "--shared" || flag == "--skip-unread" || flag == "--brokered" || flag == "--keep" || flag == "--direct" || flag == "--attach" || (flag == "--move" && topic == "env set") {
             if inline is .Some(_) { fail usage("$flag takes no value.", topic) }
             w.switches.push(flag)
             continue
@@ -235,7 +238,7 @@ priv fn parse_server_cmd(args: Vec<str>) -> Cmd fails { Usage } {
     let topic = "server $sub"
     match sub {
         "start" => {
-            let w = words(args, 2, topic, ["--runtime", "--image", "--port", "--replay-agents", "--boot", "--wait"])?
+            let w = words(args, 2, topic, ["--runtime", "--image", "--port", "--replay-agents", "--boot", "--unit", "--foreground", "--wait"])?
             if w.help { return .Help { topic } }
             none(w, topic)?
             let runtime = w.values.lookup("--runtime") ?? ""
@@ -247,13 +250,21 @@ priv fn parse_server_cmd(args: Vec<str>) -> Cmd fails { Usage } {
             if !port_text.is_empty() && (port == 0 || port > 65_535) {
                 fail usage("--port is a port number from 1 to 65535, not $port_text.", topic)
             }
-            .ServerStart { runtime, image: w.values.lookup("--image") ?? "", port: port.to_u16(), replay_agents: w.switches.contains("--replay-agents"), boot: w.switches.contains("--boot"), wait: w.switches.contains("--wait") }
+            let boot = w.switches.contains("--boot")
+            let foreground = w.switches.contains("--foreground")
+            let unit = w.values.lookup("--unit") ?? ""
+            if boot && foreground { fail usage("--boot and --foreground cannot be used together.", topic) }
+            if !unit.is_empty() && !boot { fail usage("--unit goes with --boot.", topic) }
+            if !unit.is_empty() && !server_unit_name_ok(unit) { fail usage("--unit takes a-z, 0-9 and -, starting with a letter or digit, not $unit.", topic) }
+            .ServerStart { runtime, image: w.values.lookup("--image") ?? "", port: port.to_u16(), replay_agents: w.switches.contains("--replay-agents"), boot, wait: w.switches.contains("--wait"), unit, foreground }
         },
-        "stop" | "status" => {
-            let w = words(args, 2, topic, [])?
+        "stop" | "status" | "uninstall" => {
+            let w = words(args, 2, topic, ["--unit"])?
             if w.help { return .Help { topic } }
             none(w, topic)?
-            if sub == "stop" { .ServerStop } else { .ServerStatus }
+            let unit = w.values.lookup("--unit") ?? ""
+            if !unit.is_empty() && !server_unit_name_ok(unit) { fail usage("--unit takes a-z, 0-9 and -, starting with a letter or digit, not $unit.", topic) }
+            if sub == "stop" { .ServerStop { unit } } else if sub == "status" { .ServerStatus { unit } } else { .ServerUninstall { unit } }
         },
         "logs" => {
             let w = words(args, 2, topic, ["--follow", "-f", "--json"])?
@@ -737,7 +748,7 @@ pub const MAIN_HELP: str = """
       mend checkpoints <session> [--json]
       mend land <session> [--as <name>] [--json] [--no-wait] [--pr [--base <branch>]]
       mend pr <session> [--base <branch>] [--title <title>] [--body <text>] [--list | --show | --merge]
-      mend server start [--boot] | stop | status | logs | password
+      mend server start [--boot] | stop | status | logs | password | uninstall
       mend node pair <server url> | install | uninstall | rotate-token
       mend nodes [approve <code> | rename | drain | undrain | limit | remove | forget]
       mend session machines <session> [--json]
@@ -1240,7 +1251,7 @@ pub fn help_for(topic: str) -> Option<str> {
             is let finish first: land once it ends.
 
             """,
-        "server" | "server start" | "server stop" | "server status" | "server logs" | "server password" => return .Some(SERVER_HELP),
+        "server" | "server start" | "server stop" | "server status" | "server logs" | "server password" | "server uninstall" => return .Some(SERVER_HELP),
         _ => return .None,
     }
     .Some("$body${json_note(topic, body)}$EXIT_TEXT")
@@ -1257,9 +1268,10 @@ pub fn json_note(topic: str, body: str) -> str {
 
 pub const SERVER_HELP: str = """
     Usage:
-      mend server start [--runtime docker|vm] [--image <image>] [--port <port>] [--replay-agents] [--boot]
-      mend server status
-      mend server stop
+      mend server start [--runtime docker|vm] [--image <image>] [--port <port>] [--replay-agents] [--boot] [--unit NAME]
+      mend server status [--unit NAME]
+      mend server stop [--unit NAME]
+      mend server uninstall [--unit NAME]
       mend server logs [server|node|postgres] [-f]
       mend server password [--login NAME] [--password-file FILE]
 
@@ -1280,9 +1292,14 @@ pub const SERVER_HELP: str = """
               --boot        as a systemd service of your own (mend-server.service), without root,
                             that starts again after a reboot: at boot if your user lingers
                             (loginctl enable-linger), else at your first login
+              --unit NAME   the systemd user unit name (default mend-server), with --boot,
+                            status, stop or uninstall
     status  shows each part, whether it answers, its version, and where logs and data are.
-    stop    stops the node, the server and Postgres. Workspaces and data stay, and agents that
-            are working keep working: the next start picks them up.
+    stop    stops the node, the server and Postgres (and the systemd service when installed).
+            Workspaces and data stay, and agents that are working keep working: the next start
+            picks them up.
+    uninstall  stops and disables the user systemd service and removes its unit file. Data,
+            secrets, the database volume and running workspaces are kept.
     logs    prints a part's log, the server's when none is named; -f follows it.
     password  sets the password of this machine's Mend person, and with --login what they sign in
             as: what a key may not do asks for them (mend keys add, mend invite, approving a

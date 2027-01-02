@@ -131,18 +131,18 @@ pub fn exit_text(e: std.sys.Exit) -> str {
     }
 }
 
-/// Variables a part needs from the keeper's environment. Nothing secret is passed this way: the
-/// parts read their secrets from files.
+/// Variables a part needs from the keeper's environment. Nothing secret is passed on the command
+/// line: the parts read their secrets from files, and operator telemetry/S3 variables from
+/// `secrets/server.env` (0600, loaded by systemd's `EnvironmentFile=-...`) pass through here.
 priv fn passed_env(extra: Vec<str>, node: bool) -> Vec<str> needs { std.sys.Env } {
     let env: Vec<str> = []
-    for name in ["PATH", "HOME", "USER", "TMPDIR", "LANG", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR"] {
+    for name in ["PATH", "HOME", "USER", "TMPDIR", "LANG", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR", "BLOOD_LOG", "MEND_LOG_FORMAT", "MEND_TRACE_SAMPLE", "SENTRY_DSN"] {
         if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
     }
-    if node {
-        // The node's own settings, such as MEND_NODE_CODEX in tests or the microVM's kernel.
-        for (k, v) in std.sys.Env.vars() {
-            if k.starts_with("MEND_NODE_") && k != "MEND_NODE_STATE" && k != "MEND_NODE_RUNTIME" { env.push("$k=$v") }
-        }
+    for (k, v) in std.sys.Env.vars() {
+        if k.starts_with("OTEL_") { env.push("$k=$v") }
+        if !node && (k.starts_with("MEND_S3_") || k == "MEND_ORIGIN" || k == "MEND_SERVER_REPOS") { env.push("$k=$v") }
+        if node && k.starts_with("MEND_NODE_") && k != "MEND_NODE_STATE" && k != "MEND_NODE_RUNTIME" { env.push("$k=$v") }
     }
     for e in extra { env.push(e.clone()) }
     env
@@ -292,6 +292,13 @@ pub fn log_limit() -> u64 needs { std.sys.Env } {
 
 /// `mend server keep <state>`. Returns at once when another keeper runs for this install.
 pub fn keep(root: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    keep_with_stop(root, "")
+}
+
+/// Runs the keeper loop in the current process. When `stop_pg_id` is non-empty (used by
+/// `mend server start --foreground` under systemd), stops the install's Postgres container too
+/// after stopping the node and the server on SIGTERM/SIGINT.
+pub fn keep_with_stop(root: str, stop_pg_id: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
     // A moment's wait: a command that looks to see whether a keeper runs holds the lock briefly.
     let locked = try try_lock(run_path(root, "keeper.lock"), 3_000)
     let held = match move locked {
@@ -370,6 +377,10 @@ pub fn keep(root: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, s
     st.node = node.state.clone()
     save_state(root, st)
     server_log.note("keeper stopped")
+    if !stop_pg_id.is_empty() {
+        let stopped = try stop_postgres(stop_pg_id)
+        if stopped is .Err(s) { server_log.note("could not stop Postgres on shutdown: ${s.message}") }
+    }
     node_log.close()
     server_log.close()
     signals.close() ?? ()

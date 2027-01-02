@@ -108,6 +108,7 @@ mend.the escapes work at a line's start only, as ssh's do
 mend.the keeper says how the server or the node ended: a trap, out of memory, a signal or a failure
 mend.the property catches a filter that starts afresh at each event
 mend.the reset saves the cursor first, so leaving an alternate screen never on leaves it where it is
+mend.the server boot unit runs foreground as Type=simple, quotes values, passes optional EnvironmentFile, and verifies with systemd-analyze
 mend.the server is given the console, and none when there is none
 mend.the text property also catches a filter that starts afresh at each event
 mend.while answers are dropped, Enter, Ctrl+C, an arrow and a key typed inside an answer all reach the shell, however the reads split, and after live

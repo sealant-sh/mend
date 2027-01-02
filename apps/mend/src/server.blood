@@ -468,7 +468,7 @@ pub fn stop_parts(root: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sy
 
 /// Stops the install's Postgres unless it is plainly stopped: `exited`, `created` or `dead`. A
 /// container `restarting` or `paused` may run again, so it is stopped too.
-priv fn stop_postgres(id: str) -> bool needs { std.sys.Env, std.sys.Process } fails { Stuck } {
+pub fn stop_postgres(id: str) -> bool needs { std.sys.Env, std.sys.Process } fails { Stuck } {
     let name = container_name(id)
     let c = find_container(name)?
     if !c.exists || c.install != id || c.status == "exited" || c.status == "created" || c.status == "dead" { return false }
@@ -582,6 +582,8 @@ pub struct StartOptions {
     pub replay_agents: bool = false
     /// Waits until the node says the workspace image is ready or could not be prepared.
     pub wait: bool = false
+    /// Optional systemd user unit name (with `--boot`).
+    pub unit: str = ""
 }
 
 /// What the node's `image.json` says of the image (`node.ImageState`), as far as `--wait` reads it.
@@ -663,6 +665,103 @@ priv fn pause_for_test(file: str) needs { std.sys.Fs, std.sys.Clock } {
 /// What a start that found its keeper gone at the end says, and goes round again on.
 priv const KEEPER_GONE: str = "the keeper ended as the start finished"
 
+/// Prepares Postgres, secrets, the database schema, and the initial person/node for `start`.
+/// Returns whether the workspace image was already present and whether this call started Postgres.
+priv fn prepare_postgres_and_db(root: str, mut inst: Install, progs: Programs) -> (bool, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Stuck } {
+    // What must be here before anything starts.
+    let _ = docker_version()?
+    if !image_present(POSTGRES_IMAGE) {
+        note("fetching the Postgres image $POSTGRES_IMAGE; this takes a minute the first time.")
+        let pulled = docker(["pull", "--quiet", POSTGRES_IMAGE])?
+        if !succeeded(pulled) { fail stuck("could not fetch $POSTGRES_IMAGE: ${first_words(pulled)}. Check the network, or docker pull it yourself, then run mend server start again.") }
+    }
+    // The workspace image is the node's to prepare, in the background, once it starts: the base is
+    // built from the Dockerfile it carries, any other image pulled. Nothing waits for it here. An
+    // image a person named that is not here is asked of its registry first, before anything starts:
+    // a name with no image behind it is a typo, and every session on it would fail.
+    let image_here = image_present(image_of(inst))
+    if !image_here && !inst.image.is_empty() { named_image_exists(inst.image)? }
+    // The install's id is saved before anything is made with it.
+    save_install(root, inst)?
+    let pw_path = secret_path(root, "postgres-password")
+    let volume = find_volume(volume_name(inst.id))?
+    check_ours(volume, "volume", volume_name(inst.id), inst.id)?
+    check_ours(find_container(container_name(inst.id))?, "container", container_name(inst.id), inst.id)?
+    if volume.exists && !(std.sys.Fs.exists(pw_path) ?? false) {
+        fail stuck("the database volume ${volume_name(inst.id)} is here, but the password it was made with, kept in $pw_path, is gone. Put that file back. Or, to start again with an empty database, run docker volume rm ${volume_name(inst.id)}.")
+    }
+    let pw = ensure_secret(pw_path, random_hex(24)?)?
+    let _ = ensure_secret(secret_path(root, "node-token"), "mendnode_${random_hex(32)?}")?
+    let _ = ensure_secret(secret_path(root, "access-key"), "${api.KEY_PREFIX}${random_hex(32)?}")?
+    let (pg_port, pg_started) = ensure_postgres(root, mut inst)?
+    // Saved before anything is stored in it.
+    if pg_port != inst.postgres_port || !inst.postgres_made {
+        inst.postgres_port = pg_port
+        inst.postgres_made = true
+        save_install(root, inst)?
+    }
+    let url_path = secret_path(root, "database-url")
+    let db_url = "postgres://mend:$pw@127.0.0.1:$pg_port/mend"
+    if (read_private(url_path)? ?? "").trim() != db_url { write_private_text(url_path, "$db_url\n")? }
+    // Migrations run here, so a database a newer Mend made is refused before anything runs.
+    let prepared = try {
+        server_tool(progs.server, ["create-person", "--name", person_name(), "--key-file", secret_path(root, "access-key"), "--database-url-file", url_path.clone()], "prepare the database")?
+        server_tool(progs.server, ["create-node", "--name", host_name(), "--token-file", secret_path(root, "node-token"), "--database-url-file", url_path.clone()], "record this machine's node")?
+    }
+    if prepared is .Err(s) { fail stuck("${s.message}${undo(root, inst.id, false, pg_started)}") }
+    (image_here, pg_started)
+}
+
+/// `mend server start --foreground`: internal entry point run as `ExecStart` of the user's systemd
+/// unit (`Type=simple`). Prepares Postgres and the database under `state/lock`, writes `plan.json`,
+/// releases `state/lock`, and runs the keeper in the foreground as systemd's `MainPID`. On
+/// SIGTERM/SIGINT, stops the node, the server and Postgres cleanly.
+pub fn server_start_foreground(o: StartOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let prepared = try {
+        let root = state_dir()?
+        private_dirs(root)?
+        let lock = try_lock(state_path(root, "lock"), LOCK_WAIT_MS)? ?? fail stuck("another mend server command kept $root busy for ${LOCK_WAIT_MS / 60_000} minutes. Check what it is doing, then try again.")
+        let res = try {
+            let progs = find_programs()?
+            let base = load_install(root)? ?? Install { id: random_hex(6)?, made_by: VERSION }
+            let inst = merged(base, o)
+            let port = o.port
+            if port != 0 { inst.server_port = port }
+            let (_, pg_started) = prepare_postgres_and_db(root, mut inst, progs.clone())?
+            // Stop any detached keeper left running from a manual start before taking keeper.lock.
+            if running_keeper(root) is .Some(_) {
+                let _ = stop_parts(root)?
+            }
+            let chosen_res = try {
+                let wanted = if inst.server_port == 0 { DEFAULT_SERVER_PORT.to_u64() } else { inst.server_port }
+                let chosen = if port_free(wanted) { wanted } else {
+                    if port != 0 { fail stuck("port $port on 127.0.0.1 is in use by another program. Stop it, or pass another --port.") }
+                    let p = pick_port(wanted + 1, 0)?
+                    note("port $wanted is in use by another program, so the server takes port $p.")
+                    p
+                }
+                if chosen != inst.server_port {
+                    inst.server_port = chosen
+                    save_install(root, inst)?
+                }
+                let plan = Plan { server_bin: progs.server.clone(), node_bin: progs.node.clone(), guest: progs.guest.clone(), server_port: inst.server_port, runtime: inst.runtime.clone(), image: image_of(inst), replay_agents: o.replay_agents, web: progs.web.clone() }
+                write_private_text(run_path(root, "plan.json"), "${std.json.encode(plan)}\n")?
+            }
+            if chosen_res is .Err(s) { fail stuck("${s.message}${undo(root, inst.id, false, pg_started)}") }
+            (root.clone(), inst.id.clone())
+        }
+        lock.release()
+        res?
+    }
+    match prepared {
+        .Ok((root, id)) => keep_with_stop(root, id),
+        .Err(s) => {
+            note(s.message)
+            s.code
+        },
+    }
+}
+
 priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Stuck } {
     let progs = find_programs()?
     let had = load_install(root)?
@@ -697,47 +796,8 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
             fail stuck("Mend is running with other settings (port ${old.server_port}, ${runtime_words(old.runtime)}, image ${old.image}). Run mend server stop first, then mend server start with the new ones.")
         }
     }
-    // What must be here before anything starts.
-    let _ = docker_version()?
-    if !image_present(POSTGRES_IMAGE) {
-        note("fetching the Postgres image $POSTGRES_IMAGE; this takes a minute the first time.")
-        let pulled = docker(["pull", "--quiet", POSTGRES_IMAGE])?
-        if !succeeded(pulled) { fail stuck("could not fetch $POSTGRES_IMAGE: ${first_words(pulled)}. Check the network, or docker pull it yourself, then run mend server start again.") }
-    }
-    // The workspace image is the node's to prepare, in the background, once it starts: the base is
-    // built from the Dockerfile it carries, any other image pulled. Nothing waits for it here. An
-    // image a person named that is not here is asked of its registry first, before anything starts:
-    // a name with no image behind it is a typo, and every session on it would fail.
-    let image_here = image_present(image_of(inst))
-    if !image_here && !inst.image.is_empty() { named_image_exists(inst.image)? }
-    // The install's id is saved before anything is made with it.
-    save_install(root, inst)?
-    let pw_path = secret_path(root, "postgres-password")
-    let volume = find_volume(volume_name(inst.id))?
-    check_ours(volume, "volume", volume_name(inst.id), inst.id)?
-    check_ours(find_container(container_name(inst.id))?, "container", container_name(inst.id), inst.id)?
-    if volume.exists && !(std.sys.Fs.exists(pw_path) ?? false) {
-        fail stuck("the database volume ${volume_name(inst.id)} is here, but the password it was made with, kept in $pw_path, is gone. Put that file back. Or, to start again with an empty database, run docker volume rm ${volume_name(inst.id)}.")
-    }
-    let pw = ensure_secret(pw_path, random_hex(24)?)?
-    let _ = ensure_secret(secret_path(root, "node-token"), "mendnode_${random_hex(32)?}")?
-    let key = ensure_secret(secret_path(root, "access-key"), "${api.KEY_PREFIX}${random_hex(32)?}")?
-    let (pg_port, pg_started) = ensure_postgres(root, mut inst)?
-    // Saved before anything is stored in it.
-    if pg_port != inst.postgres_port || !inst.postgres_made {
-        inst.postgres_port = pg_port
-        inst.postgres_made = true
-        save_install(root, inst)?
-    }
-    let url_path = secret_path(root, "database-url")
-    let db_url = "postgres://mend:$pw@127.0.0.1:$pg_port/mend"
-    if (read_private(url_path)? ?? "").trim() != db_url { write_private_text(url_path, "$db_url\n")? }
-    // Migrations run here, so a database a newer Mend made is refused before anything runs.
-    let prepared = try {
-        server_tool(progs.server, ["create-person", "--name", person_name(), "--key-file", secret_path(root, "access-key"), "--database-url-file", url_path.clone()], "prepare the database")?
-        server_tool(progs.server, ["create-node", "--name", host_name(), "--token-file", secret_path(root, "node-token"), "--database-url-file", url_path.clone()], "record this machine's node")?
-    }
-    if prepared is .Err(s) { fail stuck("${s.message}${undo(root, inst.id, false, pg_started)}") }
+    let (image_here, pg_started) = prepare_postgres_and_db(root, mut inst, progs.clone())?
+    let key = (read_private(secret_path(root, "access-key"))? ?? "").trim()
     // Another program can take a free port between the look and the server's bind; then the
     // server is started again on the next free one.
     let tries: u64 = 0
@@ -835,12 +895,29 @@ priv fn start_locked(root: str, o: StartOptions) needs { std.sys.Env, std.sys.Fs
     std.sys.Stdio.eprintln("can be read again. Back it up with the database, and keep it apart from ${std.path.join(root, "saves")}.")
 }
 
-/// `mend server stop`.
-pub fn server_stop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+/// `mend server stop [--unit NAME]`.
+pub fn server_stop(unit_arg: str = "") -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let ran = try {
         let root = state_dir()?
+        let unit = resolve_boot_unit(unit_arg, root)
+        let stopped_unit = false
+        // When invoked interactively (not from inside systemd itself), stop the active user
+        // service first so systemd's unit state stays in sync with the running processes.
+        if (std.sys.Env.var("INVOCATION_ID") ?? "").is_empty() && unit_file_exists(unit) {
+            let (act_ok, act_said) = systemctl_run(["--user", "is-active", "$unit.service"], 15_000)
+            let act = act_said.trim()
+            if act_ok || act == "active" || act == "activating" {
+                let (ok, why) = systemctl_run(["--user", "stop", "$unit.service"], 120_000)
+                if !ok { fail stuck("could not stop $unit.service: ${clean_text(why)}") }
+                stopped_unit = true
+            }
+        }
         let .Some(inst) = load_install(root)? else {
-            note("Mend is not set up in $root, so there is nothing to stop.")
+            if stopped_unit {
+                note("stopped $unit.service.")
+            } else {
+                note("Mend is not set up in $root, so there is nothing to stop.")
+            }
             return 0
         }
         let lock = try_lock(state_path(root, "lock"), LOCK_WAIT_MS)? ?? fail stuck("another mend server command kept $root busy. Check what it is doing, then try again.")
@@ -851,7 +928,7 @@ pub fn server_stop() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std
         }
         lock.release()
         let (parts, pg) = r?
-        if parts || pg {
+        if stopped_unit || parts || pg {
             note("stopped Mend. Workspaces keep running, and the data stays in the Docker volume ${volume_name(inst.id)}; mend server start brings it all back.")
         } else {
             note("Mend was not running, so nothing changed.")
@@ -876,12 +953,17 @@ priv fn part_detail(p: PartState) -> str {
     "; it ended $times since the keeper started, last with ${p.last_exit}"
 }
 
-/// `mend server status`.
-pub fn server_status() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
+/// `mend server status [--unit NAME]`.
+pub fn server_status(unit_arg: str = "") -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
     let ran = try {
         let root = state_dir()?
+        let unit = resolve_boot_unit(unit_arg, root)
         let .Some(inst) = load_install(root)? else {
             note("Mend is not set up in $root yet. Start it with mend server start.")
+            if unit_file_exists(unit) {
+                let (bstate, bdetail) = boot_status_row(unit)
+                row("boot", bstate, bdetail)
+            }
             return 1
         }
         let all = true
@@ -960,6 +1042,8 @@ pub fn server_status() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, s
             }
             row("image", x.state, detail)
         }
+        let (bstate, bdetail) = boot_status_row(unit)
+        row("boot", bstate, bdetail)
         row("logs", "", "${std.path.join(root, "logs")}; mend server logs server|node|postgres")
         if !all { std.sys.Stdio.eprintln("Not everything runs. mend server start starts what is stopped; mend server logs shows what a part said.") }
         if h is .Some(_) && plan is .Ok(p) {
@@ -1116,19 +1200,79 @@ pub fn server_password(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
     }
 }
 
-/// The user's own systemd unit that runs `mend server start` at boot and `mend server stop` at
-/// shutdown. The keeper it starts belongs to the unit, so systemd stops it with the unit.
-pub fn boot_unit(program: str, args: Vec<str>, env: Vec<str>) -> str {
-    let q: Vec<str> = []
-    for a in args { q.push(unit_quote(a)) }
-    let lines: Vec<str> = ["[Unit]", "Description=Mend server, its node and its Postgres, for this user", "Wants=network-online.target", "After=network-online.target", "", "[Service]", "Type=oneshot", "RemainAfterExit=yes"]
+/// Whether `s` is a valid systemd user unit name for `mend server`: 1 to 64 characters of
+/// `a-z`, `0-9` and `-`, starting with a letter or digit.
+pub fn server_unit_name_ok(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    let first = s.byte(0)
+    if !((first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')) { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { return false }
+    }
+    true
+}
+
+/// Where this user's systemd unit files live (`~/.config/systemd/user` or `$XDG_CONFIG_HOME/systemd/user`).
+pub fn systemd_user_dir() -> str needs { std.sys.Env } fails { Stuck } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if home.is_empty() && config.is_empty() { fail stuck("HOME is not set") }
+    std.path.join(if config.is_empty() { std.path.join(home, ".config") } else { config }, "systemd/user")
+}
+
+/// Path to the file remembering which systemd unit name was installed for this state dir.
+pub fn boot_unit_record(root: str) -> str { state_path(root, "boot-unit") }
+
+/// Resolves the systemd unit name: explicit `--unit`, else the unit recorded in `<root>/boot-unit`,
+/// else `MEND_SERVER_UNIT`, else `"mend-server"`.
+pub fn resolve_boot_unit(given: str, root: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if !given.is_empty() && server_unit_name_ok(given) { return given.clone() }
+    if !root.is_empty() {
+        let saved = (std.sys.Fs.read_text(boot_unit_record(root)) ?? "").trim()
+        if server_unit_name_ok(saved) { return saved }
+    }
+    let from_env = (std.sys.Env.var("MEND_SERVER_UNIT") ?? "").trim()
+    if server_unit_name_ok(from_env) { return from_env }
+    "mend-server"
+}
+
+priv fn unit_file_exists(unit: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Ok(dir) = try systemd_user_dir() else { return false }
+    std.sys.Fs.exists(std.path.join(dir, "$unit.service")) ?? false
+}
+
+priv fn systemctl_run(args: Vec<str>, timeout_ms: u64) -> (bool, str) needs { std.sys.Env, std.sys.Process } {
+    let ctl = std.sys.Env.var("MEND_SYSTEMCTL") ?? "systemctl"
+    let c = std.sys.command(ctl)
+    c.args = args.clone()
+    c.timeout_ns = timeout_ms * 1_000_000
+    match try std.sys.Process.run_status(c) {
+        .Ok(o) => (o.status == (std.sys.Exit.Code { code: 0 }), "${o.stdout}${o.stderr}".trim()),
+        .Err(e) => (false, std.text.show(e.kind)),
+    }
+}
+
+/// The user's own systemd unit (`Type=simple`) that runs `mend server start --foreground` as
+/// `MainPID`. Secrets never appear in the unit file or command line: Postgres, mend-server and
+/// mend-node read their secrets from 0600 files in `secrets/`, and optional operator variables
+/// (telemetry, S3) may be placed in the optional 0600 `EnvironmentFile`.
+pub fn boot_unit(program: str, args: Vec<str>, env: Vec<str>, env_file: str = "") -> str {
+    let exec_words: Vec<str> = [unit_quote(program), unit_quote("server"), unit_quote("start"), unit_quote("--foreground")]
+    for a in args { exec_words.push(unit_quote(a)) }
+    let lines: Vec<str> = ["[Unit]", "Description=Mend server, its node and its Postgres, for this user", "Wants=network-online.target", "After=network-online.target", "", "[Service]", "Type=simple"]
     for e in env { lines.push("Environment=${unit_quote(e)}") }
-    lines.push("ExecStart=${unit_quote(program)} server start ${std.text.join(q, " ")}")
-    lines.push("ExecStop=${unit_quote(program)} server stop")
-    // Docker may still be starting at boot: Postgres runs in it.
+    if !env_file.is_empty() && !env_file.contains("\n") && !env_file.contains("\r") {
+        lines.push("EnvironmentFile=-${env_file.replace("%", "%%")}")
+    }
+    lines.push("ExecStart=${std.text.join(exec_words, " ")}")
+    // Stopped or restarted, running workspaces keep going; the next start takes them up.
+    lines.push("KillMode=process")
+    lines.push("SuccessExitStatus=143 130")
+    // Docker may still be starting at boot, and a crashed keeper is restarted automatically.
     lines.push("Restart=on-failure")
     lines.push("RestartSec=15")
-    lines.push("TimeoutStartSec=600")
+    lines.push("TimeoutStopSec=90")
     lines.push("")
     lines.push("[Install]")
     lines.push("WantedBy=default.target")
@@ -1144,70 +1288,190 @@ pub fn unit_quote(s: str) -> str {
         if c == '\\' || c == '"' { b.push_byte('\\') }
         if c == '$' { b.push_byte('$') }
         if c == '%' { b.push_byte('%') }
-        b.push_byte(c)
+        if c == '\n' { b.push_str("\\n") } else { b.push_byte(c) }
     }
     b.push_byte('"')
     b.to_str() ?? "\"\""
 }
 
-/// Whether this user's services start at boot without a login, in words.
-pub fn boot_linger_words() -> str needs { std.sys.Env, std.sys.Process } {
+/// Whether this user lingers: `"yes"`, `"no"`, or `"unknown"`.
+pub fn boot_linger_state() -> str needs { std.sys.Env, std.sys.Process } {
     let c = std.sys.command(std.sys.Env.var("MEND_LOGINCTL") ?? "loginctl")
     c.args = ["show-user", std.sys.Env.var("USER") ?? "", "--property=Linger", "--value"]
     c.timeout_ns = 30_000_000_000
-    let said = match try std.sys.Process.run_status(c) {
-        .Ok(o) => if o.status == (std.sys.Exit.Code { code: 0 }) { o.stdout.trim() } else if o.stderr.contains("not logged in or lingering") { "no" } else { "" },
-        .Err(_) => "",
+    match try std.sys.Process.run_status(c) {
+        .Ok(o) => {
+            let s = o.stdout.trim()
+            if o.status == (std.sys.Exit.Code { code: 0 }) && (s == "yes" || s == "no") { s }
+            else if o.stderr.contains("not logged in or lingering") { "no" }
+            else { "unknown" }
+        },
+        .Err(_) => "unknown",
     }
-    if said == "yes" { return "this user lingers, so the server starts at boot, before anyone logs in" }
-    if said == "no" { return "this user does not linger: the server starts when you log in and stops at your last logout, so after a reboot it waits for a login. To start it at boot, run `loginctl enable-linger` (it may ask for your password)" }
+}
+
+/// Human-readable description of lingering state `state`.
+pub fn boot_linger_words_for(state: str) -> str {
+    if state == "yes" { return "this user lingers, so the server starts at boot, before anyone logs in" }
+    if state == "no" { return "this user does not linger: the server starts when you log in and stops at your last logout, so after a reboot it waits for a login. To start it at boot, run `loginctl enable-linger` (it may ask for your password)" }
     "cannot tell whether this user lingers (loginctl did not say): without it, the server starts only when you log in"
 }
 
-/// `mend server start --boot`: starts the server now, as a systemd service of this user's own
-/// (`mend-server.service`, or `MEND_SERVER_UNIT`), so it comes back after a reboot.
-pub fn server_boot(o: StartOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let unit = std.sys.Env.var("MEND_SERVER_UNIT") ?? "mend-server"
-    let home = std.sys.Env.var("HOME") ?? ""
-    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-    if home.is_empty() && config.is_empty() {
-        note("HOME is not set")
-        return 1
+/// Whether this user's services start at boot without a login, in words.
+pub fn boot_linger_words() -> str needs { std.sys.Env, std.sys.Process } {
+    boot_linger_words_for(boot_linger_state())
+}
+
+/// Status row `(state, detail)` for the boot service in `mend server status`.
+priv fn boot_status_row(unit: str) -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !unit_file_exists(unit) {
+        return ("not installed", "mend server start --boot starts it automatically after a reboot")
     }
-    let dir = std.path.join(if config.is_empty() { std.path.join(home, ".config") } else { config }, "systemd/user")
-    let program = std.sys.Process.self_path() ?? ""
-    let args: Vec<str> = []
-    if !o.runtime.is_empty() { args.push("--runtime"); args.push(o.runtime.clone()) }
-    if !o.image.is_empty() { args.push("--image"); args.push(o.image.clone()) }
-    if o.replay_agents { args.push("--replay-agents") }
-    if o.port > 0 { args.push("--port"); args.push("${o.port}") }
-    let env: Vec<str> = []
-    for name in ["PATH", "MEND_STATE_DIR", "MEND_SERVER_PROGRAM", "MEND_NODE_PROGRAM", "MEND_GUEST", "MEND_NODE_EGRESS", "MEND_NODE_CODEX", "MEND_NODE_CLAUDE", "DOCKER_HOST", "XDG_STATE_HOME", "XDG_CONFIG_HOME"] {
-        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    let (_, en_out) = systemctl_run(["--user", "is-enabled", "$unit.service"], 15_000)
+    let (_, act_out) = systemctl_run(["--user", "is-active", "$unit.service"], 15_000)
+    let en = clean_text(en_out.lines().get_cloned(0) ?? "unknown")
+    let act = clean_text(act_out.lines().get_cloned(0) ?? "unknown")
+    let linger = match boot_linger_state() {
+        "yes" => "lingers: starts at boot",
+        "no" => "does not linger: run loginctl enable-linger for boot",
+        _ => "linger unknown",
     }
-    let made = try {
-        std.sys.Fs.make_dir_all(dir)?
-        write_private_text(std.path.join(dir, "$unit.service"), boot_unit(program, args, env)) catch { s => fail std.sys.IoError { kind: .Other { code: 0 }, path: s.message } }
+    ("$en, $act", "$unit.service ($linger)")
+}
+
+/// Journal tail for `unit`, for failure diagnostics.
+priv fn journal_tail(unit: str) -> str needs { std.sys.Process } {
+    let c = std.sys.command("journalctl")
+    c.args = ["--user", "-u", "$unit.service", "-n", "10", "--no-pager", "-o", "cat"]
+    c.timeout_ns = 15_000_000_000
+    let o = (try std.sys.Process.run_status(c)).ok() ?? return ""
+    let out: Vec<str> = []
+    for l in o.stdout.trim().lines() {
+        let t = l.trim()
+        if !t.is_empty() { out.push("    ${clean_text(t)}") }
     }
-    if made is .Err(e) {
-        note("cannot write the unit in $dir: ${std.text.show(e)}")
-        return 1
+    std.text.join(out, "\n")
+}
+
+/// Waits until the started systemd unit has brought Postgres, mend-server and mend-node up and
+/// answering, failing fast if the unit exits or enters auto-restart during startup.
+priv fn wait_boot_up(unit: str, root: str, want_port: u64) -> Install needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Stuck } {
+    let deadline = now_ms() + POSTGRES_WAIT_MS + UP_WAIT_MS
+    loop {
+        let (ok, shown) = systemctl_run(["--user", "show", "-p", "ActiveState", "-p", "SubState", "-p", "NRestarts", "--value", "$unit.service"], 15_000)
+        if ok {
+            let lines = shown.lines()
+            let active = (lines.get_cloned(0) ?? "").trim()
+            let sub = (lines.get_cloned(1) ?? "").trim()
+            let restarts = std.num.parse_u64((lines.get_cloned(2) ?? "").trim()) ?? 0
+            if active == "failed" || active == "inactive" || sub == "auto-restart" || restarts > 0 {
+                let tail = journal_tail(unit)
+                let extra = if tail.is_empty() { "See journalctl --user -u $unit." } else { "It said:\n$tail\nSee journalctl --user -u $unit." }
+                fail stuck("$unit.service stopped as it started ($active/$sub). $extra")
+            }
+        }
+        if load_install(root)? is .Some(inst) && inst.server_port > 0 && (want_port == 0 || inst.server_port == want_port) && running_keeper(root) is .Some(_) {
+            if health_of(inst.server_port) is .Some(h) {
+                let node = node_id_of(root)
+                if h.ok && !node.is_empty() && h.node == node { return inst }
+            }
+        }
+        if now_ms() > deadline {
+            fail stuck("$unit.service did not become ready within ${(POSTGRES_WAIT_MS + UP_WAIT_MS) / 1_000} s. See journalctl --user -u $unit and mend server logs.")
+        }
+        pause(250)
     }
-    let ctl = std.sys.Env.var("MEND_SYSTEMCTL") ?? "systemctl"
-    let steps: Vec<Vec<str>> = [["--user", "daemon-reload"].to_vec(), ["--user", "enable", "--now", "$unit.service"].to_vec()]
-    for step in steps {
-        let c = std.sys.command(ctl)
-        c.args = step.clone()
-        c.stdout = .Inherit
-        c.stderr = .Inherit
-        c.timeout_ns = 900_000_000_000
-        let ok = match try std.sys.Process.run_status(c) { .Ok(r) => r.status == (std.sys.Exit.Code { code: 0 }), .Err(_) => false }
-        if !ok {
-            note("systemctl ${std.text.join(step, " ")} failed: is there a user systemd here (a login session, or lingering)? mend server logs says what the server said")
-            return 1
+}
+
+/// `mend server start --boot [--unit NAME]`: installs and starts the server as a systemd service
+/// of this user's own (`mend-server.service`, or `--unit NAME`), so it comes back after a reboot.
+pub fn server_boot(o: StartOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
+    let ran = try {
+        let root = state_dir()?
+        private_dirs(root)?
+        let unit = resolve_boot_unit(o.unit, root)
+        if !server_unit_name_ok(unit) { fail stuck("--unit takes a-z, 0-9 and -, starting with a letter or digit, not $unit.") }
+        let dir = systemd_user_dir()?
+        let program = std.sys.Process.self_path() ?? ""
+        if program.is_empty() { fail stuck("cannot tell where the mend program is.") }
+        let args: Vec<str> = []
+        if !o.runtime.is_empty() { args.push("--runtime"); args.push(o.runtime.clone()) }
+        if !o.image.is_empty() { args.push("--image"); args.push(o.image.clone()) }
+        if o.replay_agents { args.push("--replay-agents") }
+        if o.port > 0 { args.push("--port"); args.push("${o.port}") }
+        let env: Vec<str> = []
+        for name in ["PATH", "MEND_STATE_DIR", "MEND_SERVER_PROGRAM", "MEND_NODE_PROGRAM", "MEND_GUEST", "MEND_NODE_EGRESS", "MEND_WEB_DIR", "MEND_DOCKER", "MEND_SERVER_LOG_MAX_BYTES", "MEND_NODE_CODEX", "MEND_NODE_CLAUDE", "DOCKER_HOST", "XDG_STATE_HOME", "XDG_CONFIG_HOME"] {
+            if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+        }
+        let unit_path = std.path.join(dir, "$unit.service")
+        std.sys.Fs.make_dir_all(dir) catch { _ => fail stuck("cannot make $dir.") }
+        write_private_text(unit_path, boot_unit(program, args, env, secret_path(root, "server.env")))?
+        write_private_text(boot_unit_record(root), "$unit\n")?
+        // If a detached keeper from a manual `mend server start` is running outside systemd, stop
+        // it cleanly so the systemd unit's foreground keeper can take over without lock contention.
+        let (was_active, _) = systemctl_run(["--user", "is-active", "$unit.service"], 15_000)
+        if !was_active && running_keeper(root) is .Some(_) {
+            let _ = stop_parts(root)?
+        }
+        let (reloaded, why1) = systemctl_run(["--user", "daemon-reload"], 60_000)
+        if !reloaded { fail stuck("systemctl --user daemon-reload failed: ${clean_text(why1)}. Is there a user systemd here (a login session, or lingering)?") }
+        let (enabled, why2) = systemctl_run(["--user", "enable", "$unit.service"], 60_000)
+        if !enabled { fail stuck("systemctl --user enable $unit.service failed: ${clean_text(why2)}") }
+        let (started, why3) = systemctl_run(["--user", "restart", "$unit.service"], 60_000)
+        if !started { fail stuck("systemctl --user restart $unit.service failed: ${clean_text(why3)}") }
+        note("installed $unit_path as $unit.service: systemctl --user status $unit")
+        note(boot_linger_words())
+        let inst = wait_boot_up(unit, root, o.port)?
+        let url = "http://127.0.0.1:${inst.server_port}"
+        let key = (read_private(secret_path(root, "access-key"))? ?? "").trim()
+        if api.is_access_key(key) {
+            let login = login_here(root, inst.server_port, key)?
+            note("Mend is running at $url, and its node runs workspaces in ${runtime_words(inst.runtime)}. This machine's $login")
+        } else {
+            note("Mend is running at $url, and its node runs workspaces in ${runtime_words(inst.runtime)}.")
+        }
+        if o.wait { wait_for_image(root, image_of(inst))? }
+        if (try load_plan(root)) is .Ok(plan) {
+            let word = match health_of(inst.server_port) { .Some(h) => h.console.clone(), .None => "" }
+            note(console_note(plan.web, word, url))
+            let first = first_link_note(plan.server_bin, root, url)
+            if !first.is_empty() { note(first) }
         }
     }
-    note("the server runs as $unit.service, a service of this user's own: systemctl --user status $unit")
-    note(boot_linger_words())
-    0
+    match ran {
+        .Ok(()) => 0,
+        .Err(s) => {
+            note(s.message)
+            s.code
+        },
+    }
+}
+
+/// `mend server uninstall [--unit NAME]`: stops and disables the user's systemd service and
+/// removes its unit file. Data, secrets, the Postgres volume and running workspaces are kept.
+pub fn server_uninstall(unit_arg: str = "") -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let ran = try {
+        let root = (try state_dir()).ok() ?? ""
+        let unit = resolve_boot_unit(unit_arg, root)
+        if !server_unit_name_ok(unit) { fail stuck("--unit takes a-z, 0-9 and -, starting with a letter or digit, not $unit.") }
+        let dir = systemd_user_dir()?
+        let path = std.path.join(dir, "$unit.service")
+        let _ = systemctl_run(["--user", "disable", "--now", "$unit.service"], 120_000)
+        if std.sys.Fs.exists(path) ?? false {
+            std.sys.Fs.remove(path) catch { _ => fail stuck("could not remove $path.") }
+        }
+        if !root.is_empty() {
+            let rec = boot_unit_record(root)
+            if std.sys.Fs.exists(rec) ?? false { std.sys.Fs.remove(rec) ?? () }
+        }
+        let _ = systemctl_run(["--user", "daemon-reload"], 60_000)
+        note("removed $path; data, secrets, the database volume and running workspaces are kept.")
+    }
+    match ran {
+        .Ok(()) => 0,
+        .Err(s) => {
+            note(s.message)
+            s.code
+        },
+    }
 }
