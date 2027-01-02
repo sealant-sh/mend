@@ -1,0 +1,661 @@
+namespace mend
+
+// `mend server backup` and `mend server restore` (docs/blood-operations.md):
+// bundles a PostgreSQL plain-SQL dump, the server's 32-byte master key (`store-key`), and a
+// signed-by-checksum `manifest.json` into a `0600` `.tar.gz` archive kept apart from the object
+// store (`saves/` or S3). Supports both the local `mend server` Docker install and standalone
+// `mend-server` installs (`--database-url-file` + `--store-key-file`).
+//
+// Zero secrets appear on any command line, in logs, on stdout/stderr, or in `manifest.json`:
+// local mode connects inside the Postgres container over its Unix socket, and standalone mode
+// passes credentials through a `0600` `PGPASSFILE` inside a `0700` temporary directory.
+
+/// Current archive manifest format version.
+pub const BACKUP_FORMAT: u64 = 1
+
+/// Metadata written into `manifest.json` inside the backup archive. Holds only the SHA-256
+/// fingerprint of the raw 32-byte master key (`key_sha256`), never the key itself.
+@derive(std.Json, Eq, Show)
+pub struct BackupManifest {
+    pub format: u64 = BACKUP_FORMAT
+    pub mend_version: str
+    pub schema_version: i64
+    pub postgres_version: str
+    pub created_at: str
+    /// Lowercase hex SHA-256 of the raw 32-byte master key.
+    pub key_sha256: str
+    /// Lowercase hex SHA-256 of `database.sql`.
+    pub dump_sha256: str
+    pub dump_bytes: u64
+    pub dump_format: str = "plain-sql"
+}
+
+/// Output of `mend-server verify-key`.
+@derive(std.Json, Eq, Show)
+pub struct VerifyKeyOut {
+    pub schema_version: i64 = 0
+    pub known_version: i64 = 0
+    pub project_keys: u64 = 0
+    pub agent_logins: u64 = 0
+    pub git_logins: u64 = 0
+    pub env_secrets: u64 = 0
+}
+
+/// Parsed Postgres connection parameters. `password` is redacted so it never prints.
+@derive(Show)
+pub struct PgConn {
+    pub host: str
+    pub port: u64
+    pub user: str
+    pub database: str
+    pub password: std.Redacted<str>
+}
+
+/// Decodes `%XX` escapes in a URL component.
+pub fn pct_decode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() {
+            let a = hex_nibble(s.byte(i + 1))
+            let b = hex_nibble(s.byte(i + 2))
+            if a is .Some(hi) && b is .Some(lo) {
+                out.push_byte(((hi << 4) | lo).to_u8())
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn hex_nibble(b: u8) -> Option<u64> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u64()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a' + 10).to_u64()) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A' + 10).to_u64()) }
+    .None
+}
+
+/// Parses a `postgres://` or `postgresql://` URL into host, port, user, database and password.
+pub fn parse_pg_url(raw: str) -> PgConn fails { Stuck } {
+    let s = raw.trim()
+    let rest: str = if s.starts_with("postgres://") {
+        s[11..].clone()
+    } else if s.starts_with("postgresql://") {
+        s[13..].clone()
+    } else {
+        fail stuck("database URL must start with postgres:// or postgresql://.")
+    }
+    // Strip query string and fragment before splitting authority and path.
+    let no_q: str = match (try rest.find("?")).ok() { .Some(at) => rest[0..at].clone(), .None => rest.clone() }
+    let no_f: str = match (try no_q.find("#")).ok() { .Some(at) => no_q[0..at].clone(), .None => no_q.clone() }
+    let (auth, path): (str, str) = match (try no_f.find("/")).ok() {
+        .Some(at) => {
+            let a = no_f[0..at].clone()
+            let b = no_f[at + 1..].clone()
+            (a, b)
+        },
+        .None => (no_f.clone(), ""),
+    }
+    let database = pct_decode(path)
+    if database.is_empty() { fail stuck("database URL names no database.") }
+    // Last `@` separates userinfo from host:port (a password may contain `@`).
+    let at_pos: Option<u64> = .None
+    for i in 0u64..auth.len() { if auth.byte(i) == '@' { at_pos = .Some(i) } }
+    let (userinfo, hostport): (str, str) = match at_pos {
+        .Some(at) => {
+            let u = auth[0..at].clone()
+            let h = auth[at + 1..].clone()
+            (u, h)
+        },
+        .None => ("", auth.clone()),
+    }
+    let (user, pass): (str, str) = match (try userinfo.find(":")).ok() {
+        .Some(c) => {
+            let u = userinfo[0..c].clone()
+            let p = userinfo[c + 1..].clone()
+            (pct_decode(u), pct_decode(p))
+        },
+        .None => (pct_decode(userinfo), ""),
+    }
+    let (host, port_text): (str, str) = if hostport.starts_with("[") {
+        let .Some(close) = (try hostport.find("]")).ok() else { fail stuck("database URL has an unclosed IPv6 host.") }
+        let h: str = hostport[1..close].clone()
+        let tail: str = hostport[close + 1..].clone()
+        let pt: str = if tail.starts_with(":") { tail[1..].clone() } else if tail.is_empty() { "" } else { fail stuck("database URL has an invalid host.") }
+        (h, pt)
+    } else {
+        match (try hostport.find(":")).ok() {
+            .Some(c) => {
+                let h = hostport[0..c].clone()
+                let pt = hostport[c + 1..].clone()
+                (h, pt)
+            },
+            .None => (hostport.clone(), ""),
+        }
+    }
+    if host.is_empty() { fail stuck("database URL names no host.") }
+    let port: u64 = if port_text.is_empty() { 5_432 } else {
+        let p = (try std.num.parse_u64(port_text)).ok() ?? 0
+        if p == 0 || p > 65_535 { fail stuck("database URL has an invalid port: $port_text.") }
+        p
+    }
+    PgConn { host, port, user: if user.is_empty() { "postgres" } else { user }, database, password: std.Redacted.new(pass) }
+}
+
+priv fn escape_pgpass(s: str) -> str { s.replace("\\", "\\\\").replace(":", "\\:") }
+
+/// One libpq `.pgpass` line (`host:port:database:user:password`), with `\` and `:` escaped.
+pub fn pgpass_line(c: PgConn) -> str {
+    let pw = c.password.expose().to_owned()
+    "${escape_pgpass(c.host)}:${c.port}:${escape_pgpass(c.database)}:${escape_pgpass(c.user)}:${escape_pgpass(pw)}\n"
+}
+
+/// Decodes 64 hex digits to 32 raw bytes, returning `None` for any other shape.
+pub fn unhex_key(text: str) -> Option<Vec<u8>> {
+    let s = text.trim()
+    if s.len() != 64 { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < 64 {
+        let .Some(hi) = hex_nibble(s.byte(i)) else { return .None }
+        let .Some(lo) = hex_nibble(s.byte(i + 1)) else { return .None }
+        out.push(((hi << 4) | lo).to_u8())
+        i += 2
+    }
+    .Some(out)
+}
+
+pub fn sha256_hex(bytes: [u8]) -> str {
+    std.enc.hex_str(std.crypto.sha256(bytes).to_vec().view_of())
+}
+
+/// Non-reversible SHA-256 fingerprint of the raw 32-byte master key.
+pub fn key_fingerprint(key_hex: str) -> Option<str> {
+    let .Some(raw) = unhex_key(key_hex) else { return .None }
+    .Some(sha256_hex(raw.view_of()))
+}
+
+/// Whether `path` equals `dir` or lies inside `dir` (after normalization).
+pub fn path_inside(path: str, dir: str) -> bool {
+    let p = std.path.normalize(path)
+    let d = std.path.normalize(dir)
+    if p == d { return true }
+    let prefix = if d.ends_with("/") { d } else { "$d/" }
+    p.starts_with(prefix)
+}
+
+/// Checks `tar -tzf` entry names and `tar -tvzf` modes BEFORE extracting an archive.
+/// Accepts ONLY the three flat regular files `manifest.json`, `database.sql`, and `store-key`,
+/// rejecting path traversal, absolute paths, directories, symlinks, hardlinks, and extra entries.
+pub fn tar_entries_problem(names_out: str, verbose_out: str) -> str {
+    let seen_manifest: u64 = 0
+    let seen_dump: u64 = 0
+    let seen_key: u64 = 0
+    for raw_line in names_out.lines() {
+        let name = raw_line.trim()
+        if name.is_empty() { continue }
+        if name.starts_with("/") || name.contains("..") || name.contains("/") || name.contains("\\") {
+            return "backup archive contains an unsafe path: ${clean_text(name)}"
+        }
+        match name {
+            "manifest.json" => seen_manifest += 1,
+            "database.sql" => seen_dump += 1,
+            "store-key" => seen_key += 1,
+            _ => return "backup archive contains an unexpected entry: ${clean_text(name)}",
+        }
+    }
+    if seen_manifest != 1 || seen_dump != 1 || seen_key != 1 {
+        return "backup archive must contain exactly manifest.json, database.sql and store-key"
+    }
+    let vlines: u64 = 0
+    for raw_line in verbose_out.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() { continue }
+        vlines += 1
+        if !line.starts_with("-") || line.contains(" -> ") || line.contains(" link to ") {
+            return "backup archive contains a non-regular entry (symlink, hardlink or directory): ${clean_text(line)}"
+        }
+    }
+    if vlines != 3 { return "backup archive entry count does not match its listing" }
+    ""
+}
+
+/// Verifies `manifest.json` against the extracted `database.sql` bytes and `store-key` text.
+pub fn manifest_problem(m: BackupManifest, dump_bytes: [u8], key_hex: str) -> str {
+    if m.format != BACKUP_FORMAT { return "unsupported backup format version ${m.format} (expected $BACKUP_FORMAT)" }
+    if m.dump_format != "plain-sql" { return "unsupported dump format '${clean_text(m.dump_format)}' (expected plain-sql)" }
+    if m.schema_version < 0 { return "backup manifest has an invalid schema_version (${m.schema_version})" }
+    if dump_bytes.len() != m.dump_bytes { return "database.sql size (${dump_bytes.len()} bytes) does not match manifest (${m.dump_bytes} bytes)" }
+    let got_dump = sha256_hex(dump_bytes)
+    if got_dump != m.dump_sha256 { return "database.sql SHA-256 mismatch: the backup archive may be damaged or tampered with" }
+    let .Some(got_key) = key_fingerprint(key_hex) else { return "store-key in the backup archive is not 64 hex digits" }
+    if got_key != m.key_sha256 { return "store-key SHA-256 fingerprint does not match manifest: the backup archive may be damaged or tampered with" }
+    ""
+}
+
+/// How Postgres tools (`pg_dump` / `psql`) reach the target database.
+priv enum PgTarget {
+    /// Local `mend server` install's Docker Postgres container (connects over container socket).
+    Local { container: str }
+    /// Standalone Postgres named by `--database-url-file`, using a `0600` `PGPASSFILE`.
+    Standalone { conn: PgConn, pgpass: str }
+}
+
+priv fn pg_image() -> str needs { std.sys.Env } {
+    let own = std.sys.Env.var("MEND_PG_IMAGE") ?? ""
+    if own.is_empty() { POSTGRES_IMAGE } else { own }
+}
+
+priv fn pg_tool_env(c: PgConn, pgpass: str) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for name in ["PATH", "HOME", "TMPDIR", "LANG"] {
+        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    }
+    env.push("PGHOST=${c.host}")
+    env.push("PGPORT=${c.port}")
+    env.push("PGUSER=${c.user}")
+    env.push("PGDATABASE=${c.database}")
+    env.push("PGPASSFILE=$pgpass")
+    env
+}
+
+/// Runs `tool` (`"pg_dump"` or `"psql"`) with `args` and optional `stdin_bytes` against `target`.
+/// In standalone mode, tries native `tool` (or `MEND_PG_DUMP` / `MEND_PSQL`) first and falls back
+/// to `docker run --rm -i --network=host ... postgres:18-alpine` if native is missing or fails
+/// with a Postgres server-version mismatch.
+priv fn run_pg_tool(target: PgTarget, tool: str, args: Vec<str>, stdin_bytes: Option<Vec<u8>>) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { Stuck } {
+    match target {
+        .Local { container } => {
+            let full: Vec<str> = ["exec"]
+            if stdin_bytes is .Some(_) { full.push("-i") }
+            full.push(container.clone())
+            full.push(tool.clone())
+            full.push("--username=mend")
+            full.push("--dbname=mend")
+            for a in args { full.push(a.clone()) }
+            run_with_stdin(docker_program(), full, .None, stdin_bytes)?
+        },
+        .Standalone { conn, pgpass } => {
+            let env_name = if tool == "pg_dump" { "MEND_PG_DUMP" } else { "MEND_PSQL" }
+            let prog = std.sys.Env.var(env_name) ?? tool.clone()
+            let env = pg_tool_env(conn, pgpass)
+            let native = try run_with_stdin(prog, args.clone(), .Some(env), stdin_bytes.clone())
+            match native {
+                .Ok(o) => {
+                    let mismatch = !succeeded(o) && (o.stderr.contains("server version mismatch") || o.stderr.contains("aborting because of server version mismatch") || o.stderr.contains("invalid command \\restrict"))
+                    if !mismatch { return o }
+                },
+                .Err(_) => {},
+            }
+            // Fallback to Postgres client inside Docker (`postgres:18-alpine`) with 0600 PGPASSFILE.
+            let who = docker_user()?
+            let full: Vec<str> = [
+                "run", "--rm", "--network=host", "--user", who,
+                "--volume", "$pgpass:/run/mend/pgpass:ro",
+                "--env", "PGPASSFILE=/run/mend/pgpass",
+                "--env", "PGHOST=${conn.host}",
+                "--env", "PGPORT=${conn.port}",
+                "--env", "PGUSER=${conn.user}",
+                "--env", "PGDATABASE=${conn.database}",
+            ]
+            if stdin_bytes is .Some(_) { full.push("-i") }
+            full.push(pg_image())
+            full.push(tool.clone())
+            for a in args { full.push(a.clone()) }
+            run_with_stdin(docker_program(), full, .None, stdin_bytes) catch { _ => fail stuck("cannot run $tool (not found on PATH or version mismatch, and Docker fallback failed). Install postgresql-client matching your Postgres server or start Docker.") }
+        },
+    }
+}
+
+priv fn run_with_stdin(program: str, args: Vec<str>, env: Option<Vec<str>>, stdin_bytes: Option<Vec<u8>>) -> std.sys.Output needs { std.sys.Process } fails { Stuck } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.env = env.clone()
+    c.timeout_ns = 900_000_000_000
+    match stdin_bytes {
+        .None => std.sys.Process.run_status(c) catch { _ => fail stuck("cannot run $program.") },
+        .Some(data) => {
+            let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }) catch { _ => fail stuck("cannot run $program.") }
+            let wrote = try child.write_all(data.view_of())
+            child.close_stdin()
+            let out = child.close() catch { _ => fail stuck("$program did not finish.") }
+            if wrote.is_err() && succeeded(out) { fail stuck("failed to send input to $program.") }
+            out
+        },
+    }
+}
+
+priv fn find_server_bin() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Stuck } {
+    let own = std.sys.Env.var("MEND_SERVER_PROGRAM") ?? ""
+    if !own.is_empty() {
+        if std.sys.Fs.exists(own) ?? false { return own }
+        fail stuck("MEND_SERVER_PROGRAM ($own) does not exist.")
+    }
+    let me = std.sys.Process.self_path() ?? ""
+    let beside = std.path.join(std.path.parent(me) ?? ".", "mend-server")
+    if !me.is_empty() && (std.sys.Fs.exists(beside) ?? false) { return beside }
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if dir.is_empty() { continue }
+        let p = std.path.join(dir, "mend-server")
+        if std.sys.Fs.exists(p) ?? false { return p }
+    }
+    fail stuck("cannot find mend-server. Put it next to mend or on PATH, or set MEND_SERVER_PROGRAM to where it is.")
+}
+
+priv fn run_verify_key(server_bin: str, url_file: str, key_file: str, known_only: bool) -> VerifyKeyOut needs { std.sys.Process } fails { Stuck } {
+    let c = std.sys.command(server_bin)
+    c.args = if known_only {
+        ["verify-key", "--known-schema"]
+    } else {
+        ["verify-key", "--database-url-file", url_file.clone(), "--store-key-file", key_file.clone()]
+    }
+    c.timeout_ns = 120_000_000_000
+    let o = std.sys.Process.run_status(c) catch { _ => fail stuck("cannot run $server_bin.") }
+    if !succeeded(o) {
+        let msg = first_words(o).replace("mend-server: ", "")
+        fail stuck("key verification failed: $msg")
+    }
+    std.json.decode<VerifyKeyOut>(o.stdout.trim()) catch { _ => fail stuck("$server_bin verify-key returned unreadable output.") }
+}
+
+priv fn pg_scalar(target: PgTarget, query: str) -> str needs { std.sys.Env, std.sys.Process } fails { Stuck } {
+    let o = run_pg_tool(target, "psql", ["--no-psqlrc", "--tuples-only", "--no-align", "--command", query.clone()], .None)?
+    if !succeeded(o) { fail stuck("psql query failed: ${first_words(o)}") }
+    o.stdout.trim()
+}
+
+priv fn make_private_temp(prefix: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Stuck } {
+    let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let dir = std.path.join(base, "$prefix-${random_hex(8)?}")
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch { _ => fail stuck("cannot make temporary directory $dir.") }
+    dir
+}
+
+priv fn rm_tree_quiet(dir: str) needs { std.sys.Fs } {
+    if dir.is_empty() { return }
+    let _ = try std.sys.Fs.remove_tree(dir) // discard: best-effort cleanup of our own temporary staging dir
+}
+
+/// Captures raw bytes from `tar -czf` inside the 0700 `stage_dir`, then writes `out_path`
+/// atomically with mode 0600 via `write_private` (`<out_path>.new` created 0600, fsynced, renamed).
+priv fn write_backup_archive_binary(stage_dir: str, out_path: str) -> u64 needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+    if std.sys.Fs.exists(out_path) ?? false {
+        fail stuck("$out_path already exists; choose a new path so an existing backup is never overwritten.")
+    }
+    let parent = std.path.parent(out_path) ?? ""
+    if !parent.is_empty() && !(std.sys.Fs.exists(parent) ?? false) {
+        std.sys.Fs.make_dir_all(parent) catch { _ => fail stuck("cannot make directory $parent.") }
+    }
+    // Create the tarball inside the 0700 stage_dir first, then copy/write 0600 via write_private!
+    let staged_tar = std.path.join(stage_dir, "archive.tar.gz")
+    let c = std.sys.command("tar")
+    c.args = ["-czf", staged_tar.clone(), "-C", stage_dir.clone(), "manifest.json", "database.sql", "store-key"]
+    c.timeout_ns = 900_000_000_000
+    let o = std.sys.Process.run_status(c) catch { _ => fail stuck("cannot run tar.") }
+    if !succeeded(o) { fail stuck("tar failed: ${first_words(o)}") }
+    let bytes = std.sys.Fs.read(staged_tar) catch { _ => fail stuck("cannot read staged archive $staged_tar.") }
+    write_private(out_path, bytes.view_of())?
+    bytes.len()
+}
+
+/// `mend server backup <OUT-FILE> [--database-url-file FILE --store-key-file FILE]`.
+pub fn server_backup(out_arg: str, url_file_arg: str = "", key_file_arg: str = "") -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let ran = try {
+        let standalone = !url_file_arg.is_empty() || !key_file_arg.is_empty()
+        if standalone && (url_file_arg.is_empty() || key_file_arg.is_empty()) {
+            fail stuck("pass both --database-url-file and --store-key-file together, or neither for the local mend server install.")
+        }
+        let out_path = absolute(out_arg)?
+        if std.sys.Fs.exists(out_path) ?? false {
+            fail stuck("$out_path already exists; choose a new path so an existing backup is never overwritten.")
+        }
+        let server_bin = find_server_bin()?
+        let stage = make_private_temp("mend-backup")?
+        let done = try {
+            let (url_file, key_file, target, saves_dir): (str, str, PgTarget, str) = if standalone {
+                let uf = absolute(url_file_arg)?
+                let kf = absolute(key_file_arg)?
+                let .Some(url_text) = read_private(uf)? else { fail stuck("database URL file does not exist: $uf") }
+                let conn = parse_pg_url(url_text.lines().get_cloned(0) ?? "")?
+                let pgpass = std.path.join(stage, "pgpass")
+                write_private_text(pgpass, pgpass_line(conn))?
+                (uf, kf, PgTarget.Standalone { conn, pgpass }, "")
+            } else {
+                let root = state_dir()?
+                let saves = std.path.join(root, "saves")
+                if path_inside(out_path, saves) {
+                    fail stuck("refusing to write a backup inside the object store ($saves): keep backups of the database and master key apart from the store.")
+                }
+                let .Some(inst) = load_install(root)? else { fail stuck("Mend is not set up in $root yet. Start it with mend server start.") }
+                let cname = container_name(inst.id)
+                if !postgres_ready(cname) {
+                    fail stuck("Postgres ($cname) is not running. Start it with mend server start before backing up.")
+                }
+                (secret_path(root, "database-url"), secret_path(root, "store-key"), PgTarget.Local { container: cname }, saves)
+            }
+            let .Some(key_raw) = read_private(key_file)? else {
+                fail stuck("master key file does not exist at $key_file. Start the server once so it creates the key, or pass --store-key-file.")
+            }
+            let key_hex = key_raw.trim()
+            let .Some(key_fp) = key_fingerprint(key_hex) else {
+                fail stuck("master key in $key_file is not 64 hex digits.")
+            }
+            // Verify master key opens every sealed row and learn schema_version before dumping.
+            let verified = run_verify_key(server_bin, url_file, key_file, false)?
+            let pg_ver = pg_scalar(target.clone(), "SHOW server_version")?
+            let created_at = pg_scalar(target.clone(), "SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")?
+            let dump = run_pg_tool(target, "pg_dump", ["--format=plain", "--no-owner", "--no-privileges", "--encoding=UTF8"], .None)?
+            if !succeeded(dump) { fail stuck("pg_dump failed: ${first_words(dump)}") }
+            let dump_bytes = std.bytes.of_str(dump.stdout)
+            write_private(std.path.join(stage, "database.sql"), dump_bytes.view_of())?
+            write_private_text(std.path.join(stage, "store-key"), "$key_hex\n")?
+            let manifest = BackupManifest {
+                format: BACKUP_FORMAT,
+                mend_version: VERSION,
+                schema_version: verified.schema_version,
+                postgres_version: pg_ver,
+                created_at,
+                key_sha256: key_fp.clone(),
+                dump_sha256: sha256_hex(dump_bytes.view_of()),
+                dump_bytes: dump_bytes.len(),
+                dump_format: "plain-sql",
+            }
+            write_private_text(std.path.join(stage, "manifest.json"), "${std.json.encode(manifest)}\n")?
+            let size = write_backup_archive_binary(stage, out_path)?
+            (size, verified, key_fp, saves_dir)
+        }
+        rm_tree_quiet(stage)
+        let (size, verified, key_fp, saves_dir) = done?
+        note("wrote backup to $out_path ($size bytes, mode 0600, schema migration ${verified.schema_version}, key fingerprint ${key_fp[0..12]}...).")
+        note("verified sealed rows: ${verified.project_keys} project key(s), ${verified.agent_logins} agent login(s), ${verified.git_logins} Git login(s), ${verified.env_secrets} project secret(s).")
+        if !saves_dir.is_empty() {
+            note("keep this backup apart from the object store ($saves_dir): both together are needed to read saves.")
+        } else {
+            note("keep this backup apart from your object store: both together are needed to read saves.")
+        }
+    }
+    match ran {
+        .Ok(()) => 0,
+        .Err(s) => {
+            note(s.message)
+            s.code
+        },
+    }
+}
+
+/// `mend server restore <BACKUP-FILE> [--force] [--database-url-file FILE --store-key-file FILE]`.
+pub fn server_restore(file_arg: str, force: bool = false, url_file_arg: str = "", key_file_arg: str = "") -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let ran = try {
+        let standalone = !url_file_arg.is_empty() || !key_file_arg.is_empty()
+        if standalone && (url_file_arg.is_empty() || key_file_arg.is_empty()) {
+            fail stuck("pass both --database-url-file and --store-key-file together, or neither for the local mend server install.")
+        }
+        let archive = absolute(file_arg)?
+        if !(std.sys.Fs.exists(archive) ?? false) { fail stuck("backup file does not exist: $archive") }
+        let st = std.sys.Fs.stat(archive) catch { _ => fail stuck("cannot read $archive.") }
+        if !(st.kind is .File) { fail stuck("$archive is not a regular file.") }
+        if shared_mode(st.mode) { fail stuck("$archive can be read by other users. Run chmod 600 $archive and try again.") }
+
+        let server_bin = find_server_bin()?
+        // Verify archive entries BEFORE extracting anything.
+        let list_c = std.sys.command("tar")
+        list_c.args = ["-tzf", archive.clone()]
+        let list_o = std.sys.Process.run_status(list_c) catch { _ => fail stuck("cannot run tar.") }
+        if !succeeded(list_o) { fail stuck("cannot read backup archive $archive: ${first_words(list_o)}") }
+        let verb_c = std.sys.command("tar")
+        verb_c.args = ["-tvzf", archive.clone()]
+        let verb_o = std.sys.Process.run_status(verb_c) catch { _ => fail stuck("cannot run tar.") }
+        if !succeeded(verb_o) { fail stuck("cannot inspect backup archive $archive: ${first_words(verb_o)}") }
+        let entry_err = tar_entries_problem(list_o.stdout, verb_o.stdout)
+        if !entry_err.is_empty() { fail stuck(entry_err) }
+
+        let stage = make_private_temp("mend-restore")?
+        let done = try {
+            let ext_c = std.sys.command("tar")
+            ext_c.args = ["-xzf", archive.clone(), "-C", stage.clone(), "--no-same-owner", "--no-same-permissions", "manifest.json", "database.sql", "store-key"]
+            let ext_o = std.sys.Process.run_status(ext_c) catch { _ => fail stuck("cannot run tar.") }
+            if !succeeded(ext_o) { fail stuck("cannot unpack backup archive $archive: ${first_words(ext_o)}") }
+            let manifest_text = std.sys.Fs.read_text(std.path.join(stage, "manifest.json")) catch { _ => fail stuck("cannot read manifest.json from backup archive.") }
+            let manifest = std.json.decode<BackupManifest>(manifest_text) catch { _ => fail stuck("manifest.json in the backup archive is damaged.") }
+            let dump_bytes = std.sys.Fs.read(std.path.join(stage, "database.sql")) catch { _ => fail stuck("cannot read database.sql from backup archive.") }
+            let key_hex = (std.sys.Fs.read_text(std.path.join(stage, "store-key")) catch { _ => fail stuck("cannot read store-key from backup archive.") }).trim()
+            let m_err = manifest_problem(manifest, dump_bytes.view_of(), key_hex)
+            if !m_err.is_empty() { fail stuck(m_err) }
+
+            // Refuse restoring a backup from a newer schema onto an older mend-server binary.
+            let known = run_verify_key(server_bin, "", "", true)?
+            if manifest.schema_version > known.known_version {
+                fail stuck("this backup is from schema migration ${manifest.schema_version}, newer than this mend-server (migration ${known.known_version}). Upgrade mend-server first; nothing was changed.")
+            }
+
+            if standalone {
+                let uf = absolute(url_file_arg)?
+                let kf = absolute(key_file_arg)?
+                let .Some(url_text) = read_private(uf)? else { fail stuck("database URL file does not exist: $uf") }
+                let conn = parse_pg_url(url_text.lines().get_cloned(0) ?? "")?
+                let pgpass = std.path.join(stage, "pgpass")
+                write_private_text(pgpass, pgpass_line(conn))?
+                let target = PgTarget.Standalone { conn, pgpass }
+                let verified = apply_restore(target, server_bin, uf, kf, dump_bytes, key_hex, force)?
+                (manifest, verified, false, "")
+            } else {
+                let root = state_dir()?
+                private_dirs(root)?
+                let lock = try_lock(state_path(root, "lock"), LOCK_WAIT_MS)? ?? fail stuck("another mend server command kept $root busy. Check what it is doing, then try again.")
+                let local_res = try {
+                    if running_keeper(root) is .Some(_) {
+                        fail stuck("Mend is running in $root. Run mend server stop first, then mend server restore.")
+                    }
+                    let _ = docker_version()?
+                    if !image_present(POSTGRES_IMAGE) {
+                        note("fetching the Postgres image $POSTGRES_IMAGE; this takes a minute the first time.")
+                        let pulled = docker(["pull", "--quiet", POSTGRES_IMAGE])?
+                        if !succeeded(pulled) { fail stuck("could not fetch $POSTGRES_IMAGE: ${first_words(pulled)}.") }
+                    }
+                    let had = load_install(root)?
+                    let fresh = had is .None
+                    let inst = had ?? Install { id: random_hex(6)?, made_by: VERSION }
+                    save_install(root, inst)?
+                    let pw_path = secret_path(root, "postgres-password")
+                    let pw = ensure_secret(pw_path, random_hex(24)?)?
+                    let (pg_port, _) = ensure_postgres(root, mut inst)?
+                    if pg_port != inst.postgres_port || !inst.postgres_made {
+                        inst.postgres_port = pg_port
+                        inst.postgres_made = true
+                        save_install(root, inst)?
+                    }
+                    let uf = secret_path(root, "database-url")
+                    let db_url = "postgres://mend:$pw@127.0.0.1:$pg_port/mend"
+                    if (read_private(uf)? ?? "").trim() != db_url { write_private_text(uf, "$db_url\n")? }
+                    let kf = secret_path(root, "store-key")
+                    let target = PgTarget.Local { container: container_name(inst.id) }
+                    let verified = apply_restore(target, server_bin, uf, kf, dump_bytes, key_hex, force)?
+                    (manifest, verified, fresh, root)
+                }
+                lock.release()
+                local_res?
+            }
+        }
+        rm_tree_quiet(stage)
+        let (manifest, verified, fresh, root) = done?
+        note("restored database (schema migration ${manifest.schema_version}) and master key (${manifest.key_sha256[0..12]}...).")
+        note("verified sealed rows: ${verified.project_keys} project key(s), ${verified.agent_logins} agent login(s), ${verified.git_logins} Git login(s), ${verified.env_secrets} project secret(s).")
+        if !root.is_empty() {
+            if fresh {
+                note("restored into a fresh install in $root. Put your saved object store in ${std.path.join(root, "saves")}, start with mend server start, and sign in with your existing account.")
+            } else {
+                note("run mend server start to bring the server and node back up.")
+            }
+        }
+    }
+    match ran {
+        .Ok(()) => 0,
+        .Err(s) => {
+            note(s.message)
+            s.code
+        },
+    }
+}
+
+/// Checks emptiness & key-overwrite guards, pre-stages `<key_file>.new` (0600, fsynced), restores
+/// `database.sql` in one Postgres transaction, atomically installs `store-key`, and verifies every
+/// sealed row opens with `mend-server verify-key`.
+priv fn apply_restore(target: PgTarget, server_bin: str, url_file: str, key_file: str, dump_bytes: Vec<u8>, key_hex: str, force: bool) -> VerifyKeyOut needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Stuck } {
+    let tables_text = pg_scalar(target.clone(), "SELECT count(*)::bigint FROM pg_tables WHERE schemaname = 'public'")?
+    let tables = (try std.num.parse_u64(tables_text)).ok() ?? 1
+    if tables > 0 && !force {
+        fail stuck("the target database is not empty ($tables tables in public). Pass --force to replace it, or restore into an empty database.")
+    }
+    if std.sys.Fs.exists(key_file) ?? false {
+        let existing = (read_private(key_file)? ?? "").trim()
+        if existing != key_hex && !force {
+            fail stuck("$key_file already holds a different master key. Pass --force to replace it, or back it up first.")
+        }
+    }
+    let key_parent = std.path.parent(key_file) ?? ""
+    if !key_parent.is_empty() && !(std.sys.Fs.exists(key_parent) ?? false) {
+        std.sys.Fs.make_dir_all(key_parent) catch { _ => fail stuck("cannot make directory $key_parent.") }
+    }
+    // Pre-stage and fsync the new master key 0600 BEFORE modifying Postgres, so the final install
+    // after DB commit is a single atomic POSIX rename on the same filesystem.
+    let staged_key = "$key_file.new"
+    if std.sys.Fs.exists(staged_key) ?? false { std.sys.Fs.remove(staged_key) ?? () }
+    let kfd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(staged_key), .CreateNew, 0o600) catch { _ => fail stuck("cannot stage master key at $staged_key.") }
+    let kw = try {
+        std.sys.Fs.write_all(kfd, std.bytes.of_str("$key_hex\n").view_of())?
+        std.sys.Fs.sync(kfd, .Stable)?
+    }
+    let kc = try std.sys.Fs.close(kfd)
+    if kw.is_err() || kc.is_err() {
+        std.sys.Fs.remove(staged_key) ?? ()
+        fail stuck("cannot write staged master key $staged_key.")
+    }
+
+    // Build single-transaction SQL payload: reset public schema if non-empty (--force), then dump.
+    let payload = std.bytes.Bytes.new()
+    if tables > 0 {
+        payload.push_str("DROP SCHEMA public CASCADE;\nCREATE SCHEMA public;\n")
+    }
+    for b in dump_bytes { payload.push_byte(b) }
+    let restored = try run_pg_tool(target, "psql", ["--no-psqlrc", "-v", "ON_ERROR_STOP=1", "--single-transaction"], .Some(payload.into_vec()))
+    match restored {
+        .Ok(o) => {
+            if !succeeded(o) {
+                std.sys.Fs.remove(staged_key) ?? ()
+                fail stuck("database restore failed (rolled back): ${first_words(o)}")
+            }
+        },
+        .Err(s) => {
+            std.sys.Fs.remove(staged_key) ?? ()
+            fail s
+        },
+    }
+    std.sys.Fs.rename(staged_key, key_file) catch { _ => {
+        std.sys.Fs.remove(staged_key) ?? ()
+        fail stuck("database restored, but could not rename $staged_key into $key_file.")
+    } }
+    run_verify_key(server_bin, url_file, key_file, false)?
+}

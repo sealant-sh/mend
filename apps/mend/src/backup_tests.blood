@@ -1,0 +1,96 @@
+namespace mend
+
+// Pure unit tests for `mend server backup` and `mend server restore`: URL parsing, `.pgpass`
+// escaping, tar traversal/symlink rejection, manifest/key verification, backup-inside-store
+// refusal, and CLI argument parsing.
+
+test "postgres URLs parse host, port, user, database and redacted password, and escape pgpass lines" {
+    let c = parse_pg_url("postgres://mend:s%3Aec%40ret\\pw@127.0.0.1:15432/mend_db?sslmode=disable")?
+    assert c.host == "127.0.0.1" && c.port == 15_432 && c.user == "mend" && c.database == "mend_db"
+    assert c.password.expose() == "s:ec@ret\\pw"
+    // Redacted Show never prints the password.
+    assert !std.text.show(c).contains("s:ec@ret")
+    // Backslash and colon are escaped for libpq .pgpass.
+    assert pgpass_line(c) == "127.0.0.1:15432:mend_db:mend:s\\:ec@ret\\\\pw\n"
+
+    let c2 = parse_pg_url("postgresql://alice@[::1]/prod")?
+    assert c2.host == "::1" && c2.port == 5_432 && c2.user == "alice" && c2.database == "prod" && c2.password.expose() == ""
+    assert pgpass_line(c2) == "\\:\\:1:5432:prod:alice:\n"
+
+    assert (try parse_pg_url("http://127.0.0.1/mend")).is_err()
+    assert (try parse_pg_url("postgres://127.0.0.1/")).is_err()
+    assert (try parse_pg_url("postgres://127.0.0.1:99999/mend")).is_err()
+}
+
+test "backup archive inspection accepts only the three flat regular files and refuses traversal or links" {
+    let good_names = "manifest.json\ndatabase.sql\nstore-key\n"
+    let good_verb = "-rw------- mend/mend 200 2027-01-02 10:00 manifest.json\n-rw------- mend/mend 500 2027-01-02 10:00 database.sql\n-rw------- mend/mend 65 2027-01-02 10:00 store-key\n"
+    assert tar_entries_problem(good_names, good_verb).is_empty()
+
+    assert tar_entries_problem("../evil\nmanifest.json\ndatabase.sql\nstore-key\n", good_verb).contains("unsafe path")
+    assert tar_entries_problem("/etc/passwd\ndatabase.sql\nstore-key\n", good_verb).contains("unsafe path")
+    assert tar_entries_problem("sub/manifest.json\ndatabase.sql\nstore-key\n", good_verb).contains("unsafe path")
+    assert tar_entries_problem("manifest.json\ndatabase.sql\nstore-key\nextra.txt\n", good_verb).contains("unexpected entry")
+    assert tar_entries_problem("manifest.json\ndatabase.sql\n", good_verb).contains("must contain exactly")
+
+    let symlink_verb = "-rw------- mend/mend 200 2027-01-02 10:00 manifest.json\n-rw------- mend/mend 500 2027-01-02 10:00 database.sql\nlrwxrwxrwx mend/mend 0 2027-01-02 10:00 store-key -> /etc/shadow\n"
+    assert tar_entries_problem(good_names, symlink_verb).contains("non-regular entry")
+    let hardlink_verb = "-rw------- mend/mend 200 2027-01-02 10:00 manifest.json\n-rw------- mend/mend 500 2027-01-02 10:00 database.sql\nhrw------- mend/mend 0 2027-01-02 10:00 store-key link to /etc/shadow\n"
+    assert tar_entries_problem(good_names, hardlink_verb).contains("non-regular entry")
+}
+
+test "backup manifest verification checks format, dump size and SHA-256, and master key fingerprint" {
+    let key = "0123456789abcdef".repeat(4)
+    let .Some(fp) = key_fingerprint(key) else { assert false; return }
+    assert fp.len() == 64 && fp != key
+    assert key_fingerprint("short").is_none()
+    assert key_fingerprint("zz".repeat(32)).is_none()
+
+    let dump = std.bytes.of_str("-- sql dump\nSELECT 1;\n")
+    let m = BackupManifest {
+        format: BACKUP_FORMAT,
+        mend_version: VERSION,
+        schema_version: 40,
+        postgres_version: "18.0",
+        created_at: "2027-01-02T10:00:00Z",
+        key_sha256: fp.clone(),
+        dump_sha256: sha256_hex(dump.view_of()),
+        dump_bytes: dump.len(),
+        dump_format: "plain-sql",
+    }
+    assert manifest_problem(m, dump.view_of(), key).is_empty()
+
+    let bad_dump = std.bytes.of_str("-- tampered\nSELECT 1;\n")
+    assert manifest_problem(m, bad_dump.view_of(), key).contains("SHA-256 mismatch")
+
+    let other_key = "fedcba9876543210".repeat(4)
+    assert manifest_problem(m, dump.view_of(), other_key).contains("fingerprint does not match")
+
+    let m_future = m.clone()
+    m_future.format = 99
+    assert manifest_problem(m_future, dump.view_of(), key).contains("unsupported backup format")
+}
+
+test "path_inside catches backup paths placed inside the object store directory" {
+    assert path_inside("/state/saves/b.tar.gz", "/state/saves")
+    assert path_inside("/state/saves", "/state/saves")
+    assert path_inside("/state/other/../saves/b.tar.gz", "/state/saves")
+    assert !path_inside("/state/saves-backup/b.tar.gz", "/state/saves")
+    assert !path_inside("/backups/mend.tar.gz", "/state/saves")
+}
+
+test "mend server backup and restore parse their flags and refuse misuse" {
+    assert parse_args(["server", "backup", "/tmp/b.tar.gz"])?
+        == Cmd.ServerBackup { out: "/tmp/b.tar.gz" }
+    assert parse_args(["server", "backup", "/tmp/b.tar.gz", "--database-url-file", "/s/db", "--store-key-file", "/s/key"])?
+        == Cmd.ServerBackup { out: "/tmp/b.tar.gz", database_url_file: "/s/db", store_key_file: "/s/key" }
+    assert parse_args(["server", "restore", "/tmp/b.tar.gz"])?
+        == Cmd.ServerRestore { file: "/tmp/b.tar.gz" }
+    assert parse_args(["server", "restore", "/tmp/b.tar.gz", "--force", "--database-url-file", "/s/db", "--store-key-file", "/s/key"])?
+        == Cmd.ServerRestore { file: "/tmp/b.tar.gz", force: true, database_url_file: "/s/db", store_key_file: "/s/key" }
+
+    assert refused(["server", "backup"]).contains("needs")
+    assert refused(["server", "restore"]).contains("needs")
+    assert refused(["server", "backup", "/tmp/b.tar.gz", "--force"]).contains("does not take --force")
+    assert refused(["server", "backup", "/tmp/a", "/tmp/b"]).contains("takes one")
+}

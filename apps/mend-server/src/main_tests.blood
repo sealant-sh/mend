@@ -33,6 +33,14 @@ test "the command line is read strictly" {
     assert (try parse_args(["create-person", "--name", "Ada", "--token-file", "/s/t"])).is_err()
     assert (try parse_args(["create-node", "--name", "laptop", "--key-file", "/s/k"])).is_err()
     assert (try parse_args(["--key-file", "/s/k"])).is_err()
+    let ie = parse_args(["create-person", "--name", "Ada", "--if-empty"])?
+    assert ie.command == Command.CreatePerson { name: "Ada", if_empty: true }
+    assert (try parse_args(["create-node", "--name", "laptop", "--if-empty"])).is_err()
+    let vk = parse_args(["verify-key", "--database-url-file", "/s/url", "--store-key-file", "/s/key"])?
+    assert vk.command == Command.VerifyKey { known_schema: false } && vk.database_url_file == "/s/url" && vk.store_key_file == "/s/key"
+    let vks = parse_args(["verify-key", "--known-schema"])?
+    assert vks.command == Command.VerifyKey { known_schema: true }
+    assert (try parse_args(["--known-schema"])).is_err()
 }
 
 test "the first line of a file, trimmed, is what a file flag gives" {

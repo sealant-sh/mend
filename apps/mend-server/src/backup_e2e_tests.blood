@@ -1,0 +1,260 @@
+namespace mend.server
+
+// End-to-end proof of `mend server backup`, `mend server restore`, `mend-server verify-key`, and
+// `mend-server create-person --if-empty` (docs/blood-operations.md):
+// populates all four sealed tables (project_keys, agent_logins, git_logins, project_env), saves a
+// session to the object store, backs up DB + master key to a 0600 archive, wipes the DB and
+// deletes the master key (keeping only the object store), proves all refusal guards, restores,
+// verifies every sealed row decrypts, and resumes the session on a brand-new node from the object
+// store with all prior workspace work intact.
+
+priv fn run_cli_cmd(cli: str, args: Vec<str>, env: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(cli)
+    c.args = args.clone()
+    c.env = .Some(env.clone())
+    c.timeout_ns = 300_000_000_000
+    std.sys.Process.run_status(c)?
+}
+
+priv fn extract_url_password(u: str) -> str {
+    let .Some(s) = (try u.find("://")).ok() else { return "" }
+    let rest = u[s + 3..]
+    let .Some(at) = (try rest.find("@")).ok() else { return "" }
+    let auth = rest[0..at]
+    let .Some(col) = (try auth.find(":")).ok() else { return "" }
+    auth[col + 1..].clone()
+}
+
+priv fn write_0600(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    let w = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
+    std.sys.Fs.close_quiet(move fd)
+    w?
+}
+
+priv fn db_exec_sql(db_url: str, stmt: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error } {
+    let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(store.pg_config(db_url) catch { _ => fail sql.Error.Internal }))?
+    let ran = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+        try sql"${sql.frag(stmt)}".exec()
+    }
+    provide { tls.Disabled } { pool.close() }
+    let _ = ran?
+}
+
+@tag("db")
+@tag("saves")
+@timeout(ms: 600_000)
+test "mend server backup and restore recover all sealed logins, secrets and object store saves after DB and key wipe" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        let name = "mend server backup and restore recover all sealed logins, secrets and object store saves after DB and key wipe"
+        let failures: Vec<str> = []
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+        if cli.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built mend CLI; set MEND_CLI_BIN")
+            assert false
+            return
+        }
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let repo = rig_path(r, "repo")
+        let made = try {
+            std.sys.Fs.make_dir_all(repo)?
+            make_repo(repo, "normal", 3)?
+        }
+        if made is .Err(e) {
+            failures.push("making repo: ${std.text.show(e)}")
+            end_rig(r)
+            assert report(failures)
+            return
+        }
+        let port = match try free_port(r) {
+            .Ok(p) => p,
+            .Err(e) => {
+                failures.push("a free port: ${std.text.show(e)}")
+                end_rig(r)
+                assert report(failures)
+                return
+            },
+        }
+        let store_dir = rig_path(r, "store")
+        let master_path = rig_path(r, "master.key")
+        let s = Saving { r: r.clone(), port, store: store_dir.clone(), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"], node_env: [], sid: "", starts: 0 }
+        let srv = match try bg_server_env(s) {
+            .Ok(b) => b,
+            .Err(e) => {
+                failures.push("the server: ${std.text.show(e)}")
+                end_rig(r)
+                assert report(failures)
+                return
+            },
+        }
+        let node = match try bg_node_with(r, port, s.node_log, [], []) {
+            .Ok(b) => b,
+            .Err(e) => {
+                kill_bg(srv)
+                failures.push("node A: ${std.text.show(e)}")
+                end_rig(r)
+                assert report(failures)
+                return
+            },
+        }
+        let made_b: Option<NodeB> = try node_b(r)
+        let .Some(b) = made_b else {
+            end_saving(s, srv, node, ["node B could not be made"])
+            assert false
+            return
+        }
+        let srv2: Option<Bg> = .None
+        let nb: Option<Bg> = .None
+        let ran = try {
+            // 1. Populate all four sealed tables: agent_logins, project_env, git_logins, project_keys.
+            connect_test_login(port, r.key, "codex")?
+            let proj = call(port, "POST", "/projects", r.key, "{\"name\":\"backup-proj\",\"repositories\":[\"$repo\"]}")?
+            let pid = json_field(proj.body, "id")
+            check(mut failures, proj.status == 201 && !pid.is_empty(), "project created: ${proj.status} ${proj.body}")
+
+            let secret_val = "backup-secret-value-887766"
+            let set_env = call(port, "POST", "/projects/$pid/env", r.key, "{\"revision\":0,\"set\":[{\"name\":\"BACKUP_SECRET\",\"lane\":\"secret\",\"value\":\"$secret_val\"}]}")?
+            check(mut failures, set_env.status == 200, "sealed project secret stored: ${set_env.status} ${set_env.body}")
+
+            // Insert a real sealed git_logins row under the server's master key so all four sealed
+            // tables are verified end-to-end.
+            let master_hex = (std.sys.Fs.read_text(master_path) ?? "").trim()
+            let master_bytes = store.unhex(master_hex)
+            let lk = login_key(master_bytes.view_of()) ?? fail std.sys.IoError { kind: .Other { code: 0 }, path: "login_key" }
+            let owner_id = db_text(r, "SELECT id::text FROM people LIMIT 1")
+            let gl_id = "11111111-2222-4333-8444-555555555555"
+            let git_tok = "ghp_backup_test_token_776655443322"
+            let gl_sealed = seal_git_login(lk, gl_id, owner_id, "github", "github.com", std.Redacted.new(git_tok.clone())) catch { _ => fail std.sys.IoError { kind: .Other { code: 0 }, path: "seal_git_login" } }
+            let gl_hex = std.text.to_hex(gl_sealed)
+            let _ = db_text(r, "INSERT INTO git_logins (id, owner_id, forge, host, api_url, sealed, account, hint, scopes, state) VALUES ('$gl_id'::uuid, '$owner_id'::uuid, 'github', 'github.com', 'https://api.github.com', decode('$gl_hex', 'hex'), 'octo-backup', 'ghp_...3322', 'repo', 'ok') RETURNING id::text")
+
+            s.sid = session_in(port, r.key, pid, mut failures)?
+            check(mut failures, turn(s, "first", mut failures)? == "completed", "turn 1 completed on node A")
+            check(mut failures, wait_chains(port, r.key, s.sid, 2, 180_000), "chains registered")
+            let since = chain_places(r, s.sid)
+            let did = in_workspace(r, s.sid, "agent", "printf 'survived-backup-restore\\n' > /workspace/repo/before-wipe.txt")?
+            check(mut failures, did.status == (std.sys.Exit.Code { code: 0 }), "wrote marker file in workspace: ${did.stderr}")
+            check(mut failures, turn(s, "second", mut failures)? == "completed", "turn 2 completed on node A")
+            check(mut failures, wait_shipped(r, s.sid, since, 300_000), "node A shipped saves to object store")
+
+            // 2. Write 0600 database-url file and run `mend server backup`.
+            let url_file = rig_path(r, "db.url")
+            write_0600(url_file, "${r.db_url}\n")?
+
+            let archive = rig_path(r, "mend-backup.tar.gz")
+            let cli_env: Vec<str> = [
+                "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}",
+                "HOME=${rig_path(r, "cli-home")}",
+                "MEND_SERVER_PROGRAM=${r.kit.server}",
+            ]
+            if std.sys.Env.var("LD_LIBRARY_PATH") is .Some(ld) { cli_env.push("LD_LIBRARY_PATH=$ld") }
+            if std.sys.Env.var("DOCKER_HOST") is .Some(dh) { cli_env.push("DOCKER_HOST=$dh") }
+            std.sys.Fs.make_dir_all(rig_path(r, "cli-home"))?
+
+            let bk = run_cli_cmd(cli, ["server", "backup", archive.clone(), "--database-url-file", url_file.clone(), "--store-key-file", master_path.clone()], cli_env.clone())?
+            let bk_all = "${bk.stdout}\n${bk.stderr}"
+            check(mut failures, bk.status == (std.sys.Exit.Code { code: 0 }), "mend server backup succeeded: $bk_all")
+            check(mut failures, bk_all.contains("1 project key(s)") && bk_all.contains("1 agent login(s)") && bk_all.contains("1 Git login(s)") && bk_all.contains("1 project secret(s)"), "backup verified all four sealed tables: $bk_all")
+            let bk_mode = sh_out("stat -c %a '${archive}'")
+            check(mut failures, bk_mode == "600", "backup archive is mode 0600: $bk_mode")
+            let mf = sh_out("tar -xOzf '${archive}' manifest.json")
+            check(mut failures, mf.contains("\"format\":1") && mf.contains("\"dump_format\":\"plain-sql\""), "manifest.json is well-formed: $mf")
+            // Zero secrets in stdout, stderr, or manifest.json.
+            let db_pw = extract_url_password(r.db_url)
+            for (label, needle) in [("master key", master_hex.clone()), ("project secret", secret_val.clone()), ("git token", git_tok.clone()), ("db password", db_pw.clone())] {
+                if !needle.is_empty() {
+                    check(mut failures, !bk_all.contains(needle) && !mf.contains(needle), "backup output and manifest leak no $label")
+                }
+            }
+
+            // 3. Stop server and node A; wipe Postgres DB completely AND delete master.key.
+            kill_machine_a(r, node, s.sid)
+            kill_bg(srv)
+            db_exec_sql(r.db_url, "DROP SCHEMA public CASCADE; CREATE SCHEMA public;") catch { e => fail std.sys.IoError { kind: .Other { code: 0 }, path: std.text.show(e) } }
+            std.sys.Fs.remove(master_path)?
+            check(mut failures, !(std.sys.Fs.exists(master_path) ?? true), "master key deleted before restore")
+
+            // 4. Prove refusal guards before restoring.
+            let restored_key = rig_path(r, "restored.key")
+            // 4a. World-readable backup file is refused.
+            let _ = sh_run("chmod 644 '${archive}'")?
+            let g_perm = run_cli_cmd(cli, ["server", "restore", archive.clone(), "--database-url-file", url_file.clone(), "--store-key-file", restored_key.clone()], cli_env.clone())?
+            check(mut failures, g_perm.status != (std.sys.Exit.Code { code: 0 }) && g_perm.stderr.contains("chmod 600"), "world-readable backup refused: ${g_perm.stderr}")
+            let _ = sh_run("chmod 600 '${archive}'")?
+
+            // 4b. Tampered dump checksum (same byte length, 1 byte altered) is refused.
+            let bad_dir = rig_path(r, "bad-tamper")
+            let bad_tar = rig_path(r, "bad-tamper.tar.gz")
+            let _ = sh_run("mkdir -p '${bad_dir}' && tar -xzf '${archive}' -C '${bad_dir}' && sed -i '1s/./X/' '${bad_dir}/database.sql' && tar -czf '${bad_tar}' -C '${bad_dir}' manifest.json database.sql store-key && chmod 600 '${bad_tar}'")?
+            let g_tamper = run_cli_cmd(cli, ["server", "restore", bad_tar, "--database-url-file", url_file.clone(), "--store-key-file", restored_key.clone()], cli_env.clone())?
+            check(mut failures, g_tamper.status != (std.sys.Exit.Code { code: 0 }) && g_tamper.stderr.contains("SHA-256 mismatch"), "tampered backup refused: ${g_tamper.stderr}")
+
+            // 4c. Backup from a newer schema version is refused.
+            let fut_dir = rig_path(r, "bad-future")
+            let fut_tar = rig_path(r, "bad-future.tar.gz")
+            let _ = sh_run("mkdir -p '${fut_dir}' && tar -xzf '${archive}' -C '${fut_dir}' && sed -i 's/\"schema_version\":[0-9]*/\"schema_version\":99999/' '${fut_dir}/manifest.json' && tar -czf '${fut_tar}' -C '${fut_dir}' manifest.json database.sql store-key && chmod 600 '${fut_tar}'")?
+            let g_fut = run_cli_cmd(cli, ["server", "restore", fut_tar, "--database-url-file", url_file.clone(), "--store-key-file", restored_key.clone()], cli_env.clone())?
+            check(mut failures, g_fut.status != (std.sys.Exit.Code { code: 0 }) && g_fut.stderr.contains("newer than this mend-server"), "future schema backup refused: ${g_fut.stderr}")
+
+            // 4d. Non-empty database without --force is refused.
+            db_exec_sql(r.db_url, "CREATE TABLE dummy_blocker (id int);") catch { e => fail std.sys.IoError { kind: .Other { code: 0 }, path: std.text.show(e) } }
+            let g_nonempty = run_cli_cmd(cli, ["server", "restore", archive.clone(), "--database-url-file", url_file.clone(), "--store-key-file", restored_key.clone()], cli_env.clone())?
+            check(mut failures, g_nonempty.status != (std.sys.Exit.Code { code: 0 }) && g_nonempty.stderr.contains("not empty"), "non-empty DB without --force refused: ${g_nonempty.stderr}")
+
+            // 5. Restore with --force into the wiped/blocked DB + new master key path.
+            let rst = run_cli_cmd(cli, ["server", "restore", archive.clone(), "--force", "--database-url-file", url_file.clone(), "--store-key-file", restored_key.clone()], cli_env.clone())?
+            let rst_all = "${rst.stdout}\n${rst.stderr}"
+            check(mut failures, rst.status == (std.sys.Exit.Code { code: 0 }), "mend server restore --force succeeded: $rst_all")
+            check(mut failures, rst_all.contains("1 project key(s)") && rst_all.contains("1 agent login(s)") && rst_all.contains("1 Git login(s)") && rst_all.contains("1 project secret(s)"), "restore verified all four sealed tables: $rst_all")
+            check(mut failures, sh_out("stat -c %a '${restored_key}'") == "600", "restored master key is mode 0600")
+            check(mut failures, (std.sys.Fs.read_text(restored_key) ?? "").trim() == master_hex, "restored master key matches original")
+
+            // 5b. verify-key fails cleanly when given a different master key.
+            let wrong_key = rig_path(r, "wrong.key")
+            write_0600(wrong_key, "${"ff".repeat(32)}\n")?
+            let vk_bad = run_cli_cmd(r.kit.server, ["verify-key", "--database-url-file", url_file.clone(), "--store-key-file", wrong_key], cli_env.clone())?
+            check(mut failures, vk_bad.status != (std.sys.Exit.Code { code: 0 }) && vk_bad.stderr.contains("failed to open"), "verify-key refuses wrong master key: ${vk_bad.stderr}")
+
+            // 5c. create-person --if-empty skips adding a duplicate person on a restored DB.
+            let dup_key = rig_path(r, "dup-access-key")
+            write_0600(dup_key, "${api.KEY_PREFIX}${"ab".repeat(32)}\n")?
+            let cp = run_cli_cmd(r.kit.server, ["create-person", "--name", "stray", "--key-file", dup_key, "--if-empty", "--database-url-file", url_file.clone()], cli_env.clone())?
+            check(mut failures, cp.status == (std.sys.Exit.Code { code: 0 }), "create-person --if-empty exits 0: ${cp.stderr}")
+            check(mut failures, db_text(r, "SELECT count(*)::text FROM people") == "1", "create-person --if-empty created no duplicate person")
+
+            // 6. Start a brand-new server on the restored DB + restored key + existing object store,
+            //    connect node B, verify sealed logins/secrets and resume the session from the store.
+            let server2_log = rig_path(r, "server2.log")
+            let srv2_env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"]
+            if std.sys.Env.var("LD_LIBRARY_PATH") is .Some(ld) { srv2_env.push("LD_LIBRARY_PATH=$ld") }
+            let s2 = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url-file", url_file.clone(), "--store", store_dir.clone(), "--store-key-file", restored_key.clone()], srv2_env, server2_log)?
+            srv2 = .Some(s2)
+            check(mut failures, listen_said(server2_log, port, 1, 30_000) == "listening", "restored server listening")
+            let env_got = call(port, "GET", "/projects/$pid/env", r.key, "")?
+            check(mut failures, env_got.status == 200 && env_got.body.contains("BACKUP_SECRET") && env_got.body.contains("\"keeps_secrets\":true"), "restored project secret visible: ${env_got.status} ${env_got.body}")
+            let logins_got = call(port, "GET", "/logins", r.key, "")?
+            check(mut failures, logins_got.status == 200 && logins_got.body.contains("codex"), "restored agent login present: ${logins_got.status} ${logins_got.body}")
+            let gl_got = call(port, "GET", "/git-logins", r.key, "")?
+            check(mut failures, gl_got.status == 200 && gl_got.body.contains("octo-backup"), "restored Git login present: ${gl_got.status} ${gl_got.body}")
+
+            nb = .Some(bg_node_b(r, b, port)?)
+            check(mut failures, wait_said(b.log, "this machine is", 1, 60_000), "node B connected to restored server")
+            check(mut failures, wait_machine_away(port, r.key, "test", 120_000), "node A marked away")
+            check(mut failures, turn(s, "third", mut failures)? == "completed", "turn 3 completed on node B after full restore")
+            let marker = in_workspace_b(r, b, s.sid, "agent", "cat /workspace/repo/before-wipe.txt")?
+            check(mut failures, marker.status == (std.sys.Exit.Code { code: 0 }) && marker.stdout.trim() == "survived-backup-restore", "workspace file restored from object store on node B: ${marker.stdout} ${marker.stderr}")
+        }
+        if nb is .Some(bn) { kill_bg(bn) }
+        if srv2 is .Some(bs) { kill_bg(bs) }
+        end_b(r, b)
+        kill_bg(node)
+        kill_bg(srv)
+        if ran is .Err(e) { failures.push("I/O error: ${std.text.show(e)}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}

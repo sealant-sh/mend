@@ -1,0 +1,65 @@
+namespace store
+
+// Read-only queries for `mend-server verify-key` and `create-person --if-empty`:
+// inspects every table that holds data sealed under the server's master key so
+// backup and restore can prove the master key opens every sealed row.
+
+/// How many people exist in the database.
+pub fn people_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM people".scalar<i64>()?
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct ProjectKeySealed {
+    pub project_id: str
+    pub sealed: Vec<u8>
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct AgentLoginSealed {
+    pub id: str
+    pub owner_id: str
+    pub agent: str
+    pub kind: str
+    pub sealed: Vec<u8>
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct GitLoginSealed {
+    pub id: str
+    pub owner_id: str
+    pub forge: str
+    pub host: str
+    pub sealed: Vec<u8>
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct EnvSecretSealed {
+    pub project_id: str
+    pub name: str
+    pub sealed: Vec<u8>
+}
+
+pub fn all_project_keys_sealed() -> Vec<ProjectKeySealed> needs { sql.Db } fails { sql.Error } {
+    let has = sql"SELECT to_regclass('project_keys') IS NOT NULL".scalar<bool>()?
+    if !has { return [] }
+    sql"SELECT project_id::text AS project_id, sealed FROM project_keys ORDER BY project_id".query_as<ProjectKeySealed>()?
+}
+
+pub fn all_agent_logins_sealed() -> Vec<AgentLoginSealed> needs { sql.Db } fails { sql.Error } {
+    let has = sql"SELECT to_regclass('agent_logins') IS NOT NULL".scalar<bool>()?
+    if !has { return [] }
+    sql"SELECT id::text AS id, owner_id::text AS owner_id, agent, kind, sealed FROM agent_logins ORDER BY id".query_as<AgentLoginSealed>()?
+}
+
+pub fn all_git_logins_sealed() -> Vec<GitLoginSealed> needs { sql.Db } fails { sql.Error } {
+    let has = sql"SELECT to_regclass('git_logins') IS NOT NULL".scalar<bool>()?
+    if !has { return [] }
+    sql"SELECT id::text AS id, owner_id::text AS owner_id, forge, host, sealed FROM git_logins ORDER BY id".query_as<GitLoginSealed>()?
+}
+
+pub fn all_env_secrets_sealed() -> Vec<EnvSecretSealed> needs { sql.Db } fails { sql.Error } {
+    let has = sql"SELECT to_regclass('project_env') IS NOT NULL".scalar<bool>()?
+    if !has { return [] }
+    sql"SELECT project_id::text AS project_id, name, sealed FROM project_env WHERE lane = 'secret' AND sealed IS NOT NULL ORDER BY project_id, name".query_as<EnvSecretSealed>()?
+}

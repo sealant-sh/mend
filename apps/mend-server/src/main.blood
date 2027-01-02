@@ -10,10 +10,11 @@ pub const USAGE: str = """
       mend-server [--listen ADDR:PORT] [--metrics-port PORT] [--database-url URL | --database-url-file FILE]
                   [--store DIR|s3 --store-key-file FILE] [--sentry-dsn-file FILE] [--repos DIR] [--origin URL] [--web DIR]
                   [--forge-host HOST]... [--forge-ca-file FILE]
-      mend-server create-person --name NAME [--key-file FILE] [--database-url URL | --database-url-file FILE]
+      mend-server create-person --name NAME [--key-file FILE] [--if-empty] [--database-url URL | --database-url-file FILE]
       mend-server create-node --name NAME [--token-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server forget-node --node ID [--yes] [--database-url URL | --database-url-file FILE]
       mend-server store [--database-url URL | --database-url-file FILE]
+      mend-server verify-key [--known-schema] [--store-key-file FILE] [--database-url URL | --database-url-file FILE]
       mend-server set-password (--person ID | --key-file FILE) [--login NAME] [--database-url URL | --database-url-file FILE] < PASSWORD
       mend-server api-doc
       mend-server api-revision
@@ -62,13 +63,17 @@ pub struct BadArgs {}
 @derive(Eq, Show)
 pub enum Command {
     Serve
-    CreatePerson { name: str }
+    CreatePerson { name: str, if_empty: bool = false }
     CreateNode { name: str }
     /// The server's owner forgets a node that never comes back: `yes` to do it, else only what
     /// it would lose is said.
     ForgetNode { node: str, yes: bool }
     /// What the store holds for each project, and its deletions.
     Store
+    /// Read-only verification that `--store-key-file` opens every sealed row in the database,
+    /// and that the database schema is not newer than this binary. With `--known-schema`, prints
+    /// the newest migration version this binary knows without opening the database.
+    VerifyKey { known_schema: bool = false }
     /// Sets a person's password from standard input, on the database's word alone.
     SetPassword { person: str, login: str }
     /// A link for the first sign-in of the person whose key is in `--key-file`, while they have no
@@ -193,6 +198,9 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
         } else if first == "store" {
             o.command = .Store
             i = 1
+        } else if first == "verify-key" {
+            o.command = .VerifyKey {}
+            i = 1
         } else if first == "set-password" {
             o.command = .SetPassword { person: "", login: "" }
             i = 1
@@ -221,6 +229,16 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             i += 1
             continue
         }
+        if o.command is .CreatePerson { name, .. } && args[i] == "--if-empty" {
+            o.command = .CreatePerson { name: name.clone(), if_empty: true }
+            i += 1
+            continue
+        }
+        if o.command is .VerifyKey { .. } && args[i] == "--known-schema" {
+            o.command = .VerifyKey { known_schema: true }
+            i += 1
+            continue
+        }
         if o.command is .ForgetNode { node, .. } && args[i] == "--yes" {
             o.command = .ForgetNode { node: node.clone(), yes: true }
             i += 1
@@ -246,7 +264,7 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             o.sentry_dsn_file = value.to_owned()
         } else if flag == "--store" && o.command is .Serve {
             o.store = value.to_owned()
-        } else if flag == "--store-key-file" && o.command is .Serve {
+        } else if flag == "--store-key-file" && (o.command is .Serve || o.command is .VerifyKey { .. }) {
             o.store_key_file = value.to_owned()
         } else if flag == "--web" && o.command is .Serve {
             o.web = value.to_owned()
@@ -276,8 +294,8 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             o.secret_file = value.to_owned()
         } else if flag == "--token-file" && o.command is .CreateNode { .. } {
             o.secret_file = value.to_owned()
-        } else if flag == "--name" && o.command is .CreatePerson { .. } {
-            o.command = .CreatePerson { name: value.to_owned() }
+        } else if flag == "--name" && o.command is .CreatePerson { if_empty, .. } {
+            o.command = .CreatePerson { name: value.to_owned(), if_empty }
         } else if flag == "--name" && o.command is .CreateNode { .. } {
             o.command = .CreateNode { name: value.to_owned() }
         } else if flag == "--node" && o.command is .ForgetNode { yes, .. } {
@@ -286,7 +304,7 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             fail BadArgs {}
         }
     }
-    if o.command is .CreatePerson { name } && (name.trim().is_empty() || name.len() > api.MAX_NAME_BYTES) {
+    if o.command is .CreatePerson { name, .. } && (name.trim().is_empty() || name.len() > api.MAX_NAME_BYTES) {
         fail BadArgs {}
     }
     if o.command is .CreateNode { name } && (name.trim().is_empty() || name.len() > api.MAX_NAME_BYTES) {
@@ -409,10 +427,11 @@ priv fn command(o: Options, q: telemetry.export.Queue, move watching: Option<std
                 let wrote = try std.sys.Stdio.write_out(std.bytes.of_str("${api.api_revision()}\n").view_of())
                 if wrote is .Ok(_) { 0 } else { 1 }
             },
-            .CreatePerson { name } => create_person_command(o.database_url.expose().to_owned(), name, o.secret_file),
+            .CreatePerson { name, if_empty } => create_person_command(o.database_url.expose().to_owned(), name, o.secret_file, if_empty),
             .CreateNode { name } => create_node_command(o.database_url.expose().to_owned(), name, o.secret_file),
             .ForgetNode { node, yes } => forget_node_command(o.database_url.expose().to_owned(), node, yes),
             .Store => store_command(o.database_url.expose().to_owned()),
+            .VerifyKey { known_schema } => verify_key_command(o.database_url.expose().to_owned(), o.store_key_file, known_schema),
             .SetPassword { person, login } => set_password_command(o.database_url.expose().to_owned(), person, o.secret_file, login),
             .FirstLink { look } => first_link_command(o.database_url.expose().to_owned(), o.secret_file, look),
             // Served above, with the watcher it was given.

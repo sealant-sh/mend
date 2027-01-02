@@ -48,6 +48,8 @@ mend.a wait of the whole session, for a login, is the followed turn's wait
 mend.an ESC alone waits a moment, and after the window everything goes
 mend.an error answer becomes trouble with its message
 mend.an unended sequence gives up after MAX_SEQUENCE characters and drops what it held
+mend.backup archive inspection accepts only the three flat regular files and refuses traversal or links
+mend.backup manifest verification checks format, dump size and SHA-256, and master key fingerprint
 mend.bytes that are not UTF-8 become one replacement character each
 mend.coming back, a refusal time mends is waited on as a lost line, for the same minute, and said as one when it runs out
 mend.connect and logins take a forge, and its host
@@ -83,13 +85,16 @@ mend.mend operator errors says where reports go while on, the counts, and the ma
 mend.mend project delete lists each session on its own line, those with changes never pushed first, as the console does
 mend.mend project network reads hosts as a person names them, and changes the policy it read
 mend.mend project network says Standard as every project starts, and Restricted with each host
+mend.mend server backup and restore parse their flags and refuse misuse
 mend.mend server refuses what it cannot use, saying why
 mend.mend server's commands read their flags
 mend.mend shell is parsed with its session, and a terminal only with --attach
 mend.models takes one agent
 mend.nodes limit takes --standbys and machine_lines prints standby counts
 mend.only plain http to this machine is taken as a server
+mend.path_inside catches backup paths placed inside the object store directory
 mend.plain text, newlines, tabs and Unicode pass through
+mend.postgres URLs parse host, port, user, database and redacted password, and escape pgpass lines
 mend.private files are written whole with mode 0600, and a secret once made is kept
 mend.project add says what the look at an address found, with the command that connects a login for a private one, and nothing for one it reads
 mend.project git takes an answer, a project and perhaps one repository
