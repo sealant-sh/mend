@@ -263,18 +263,27 @@ with open(dst_file, "rb") as f:
 assert got_sha == want_sha, f"sftp sha256 mismatch: {got_sha} != {want_sha}"
 
 # 4. Local TCP port forwarding (-L) to an HTTP server started inside the workspace.
+#    Uses perl (installed with openssh-server in mend-base:ci; python3 is not in bookworm-slim).
+perl_srv = (
+    "perl -MIO::Socket::INET -e '"
+    "my $s = IO::Socket::INET->new(LocalAddr=>\"127.0.0.1\", LocalPort=>18081, Listen=>5, ReuseAddr=>1) or die $!; "
+    "my $c = $s->accept() or die $!; "
+    "while (<$c>) { last if /^\\r?\\n$/; } "
+    "print $c \"HTTP/1.1 200 OK\\r\\nContent-Length: 15\\r\\nConnection: close\\r\\n\\r\\nmend-ssh-fwd-ok\"; "
+    "close($c);'"
+)
 srv_proc = subprocess.Popen(
-    ssh_base("yes") + ["python3 -c 'import http.server, socketserver; socketserver.TCPServer.allow_reuse_address=True; s=socketserver.TCPServer((\"127.0.0.1\", 18081), type(\"H\", (http.server.BaseHTTPRequestHandler,), {\"do_GET\": lambda self: (self.send_response(200), self.end_headers(), self.wfile.write(b\"mend-ssh-fwd-ok\")), \"log_message\": lambda *a: None})); s.handle_request()'"],
+    ssh_base("yes") + [perl_srv],
     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
 )
 fwd_proc = subprocess.Popen(
     ssh_base("yes") + ["-N", "-L", f"127.0.0.1:{fwd_port}:127.0.0.1:18081"],
     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
 )
+got_http = b""
+last_err = ""
 try:
-    got_http = b""
     deadline = time.monotonic() + 30.0
-    last_err = ""
     while time.monotonic() < deadline:
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{fwd_port}/", timeout=2) as resp:
@@ -283,17 +292,23 @@ try:
         except Exception as e:
             last_err = str(e)
             time.sleep(0.2)
-    assert got_http == b"mend-ssh-fwd-ok", f"port forward failed: got={got_http!r} last_err={last_err}"
 finally:
     fwd_proc.terminate()
     try:
-        fwd_proc.wait(timeout=10)
+        fwd_out, fwd_err = fwd_proc.communicate(timeout=10)
     except subprocess.TimeoutExpired:
         fwd_proc.kill()
+        fwd_out, fwd_err = fwd_proc.communicate()
     try:
-        srv_proc.wait(timeout=10)
+        srv_out, srv_err = srv_proc.communicate(timeout=10)
     except subprocess.TimeoutExpired:
         srv_proc.kill()
+        srv_out, srv_err = srv_proc.communicate()
+assert got_http == b"mend-ssh-fwd-ok", (
+    f"port forward failed: got={got_http!r} last_err={last_err} "
+    f"srv_rc={srv_proc.returncode} srv_out={srv_out!r} srv_err={srv_err!r} "
+    f"fwd_rc={fwd_proc.returncode} fwd_out={fwd_out!r} fwd_err={fwd_err!r}"
+)
 
 # 5. Cleanup check: earlier per-connection auth-* and config-* files are gone (at most 1 pair for
 #    this active connection itself), and host_ed25519 is present. Poll briefly so async disconnect
