@@ -98,6 +98,13 @@ test "rules with methods or paths are intercepted under Restricted access" {
     let p = policy(std.text.join([r#"{"mode": "restricted", "revision": 0, "#, CA, r#", "allow": [{"host": "a.test", "methods": ["GET"], "paths": ["/repos/"]}, {"host": "b.test"}]}"#], ""))?
     assert p.intercepts("a.test", 443)
     assert !p.intercepts("b.test", 443)
+    // A Brokered secret with `opens: false` does not open DNS under Restricted access without a rule.
+    let closed_sec = policy(std.text.join([r#"{"mode": "restricted", "revision": 0, "#, CA, r#", "secrets": [{"id": "s1", "placeholder": "mend_sec_abcdefgh", "value": "real-secret-value", "headers": ["Authorization"], "hosts": ["broker.test"], "opens": false}]}"#], ""))?
+    assert !closed_sec.restricted_allows("broker.test", 443)
+    assert !closed_sec.restricted_name("broker.test")
+    let open_sec = policy(std.text.join([r#"{"mode": "restricted", "revision": 0, "#, CA, r#", "secrets": [{"id": "s1", "placeholder": "mend_sec_abcdefgh", "value": "real-secret-value", "headers": ["Authorization"], "hosts": ["broker.test"], "opens": true}]}"#], ""))?
+    assert open_sec.restricted_allows("broker.test", 443)
+    assert open_sec.restricted_name("broker.test")
     assert p.request_allowed("a.test", 443, "GET", "/repos/x")
     assert !p.request_allowed("a.test", 443, "DELETE", "/repos/x")
     assert !p.request_allowed("a.test", 443, "GET", "/repos/../user")

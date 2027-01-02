@@ -21,6 +21,10 @@ pub const PROXY_SOCKET: str = "/run/mend/net/proxy.sock"
 /// The workspace CA's certificate, copied in at launch. Its key never leaves this machine.
 pub const CA_PATH: str = "/.mend-ca.pem"
 
+/// Default per-container resource caps applied when `runtime.Spec` leaves them unset (0).
+pub const DEFAULT_MEMORY_MIB: u64 = 4_096
+pub const DEFAULT_CPUS: u32 = 2
+
 /// How this runtime reaches Docker: the `docker` program, and who it launches for.
 pub struct Config {
     /// The `docker` program, found on `PATH` when it is a bare name.
@@ -35,6 +39,10 @@ pub struct Config {
     pub sockets: str = ""
     /// How the workspaces' proxies run.
     pub egress: egress.node.Config = egress.node.Config { program: "", upstream_dns: "" }
+    /// Default memory cap in MiB when `Spec.memory_mib` is 0.
+    pub memory_mib: u64 = DEFAULT_MEMORY_MIB
+    /// Default CPU cap when `Spec.cpus` is 0.
+    pub cpus: u32 = DEFAULT_CPUS
     /// Whether a guest's bytes go over the socket it dials in its `NET_DIR` (`dial_guest`), not
     /// `docker exec`'s pipes. Off, every channel stays on `docker exec`.
     pub guest_socket: bool = true
@@ -102,6 +110,8 @@ pub fn create_args(owner: str, spec: runtime.Spec, net: str) -> Vec<str> {
     a.push("4096")
     if spec.memory_mib > 0 {
         a.push("--memory")
+        a.push("${spec.memory_mib}m")
+        a.push("--memory-swap")
         a.push("${spec.memory_mib}m")
     }
     if spec.cpus > 0 {
@@ -405,7 +415,10 @@ pub layer Runtime.Docker(config: Config): runtime.Runtime needs { std.Log, std.s
                 // Written first: a node that stops after the create still knows what it may reach.
                 // A record left by a launch that never made its container is this launch's.
                 std.sys.Fs.write_atomic(access_path(config, spec.id), std.bytes.of_str(std.json.encode(spec.access)).view_of()) catch { _ => fail runtime.Error.Failed { why: "cannot write ${access_path(config, spec.id)}" } }
-                let made = docker(config, create_args(config.owner, spec, net_dir(config, spec.id)))?
+                let effective = spec.clone()
+                if effective.memory_mib == 0 { effective.memory_mib = config.memory_mib }
+                if effective.cpus == 0 { effective.cpus = config.cpus }
+                let made = docker(config, create_args(config.owner, effective, net_dir(config, spec.id)))?
                 // Another try, or a crashed one, may have made it in the meantime: Docker keeps
                 // names unique, so whatever holds the name now is the one.
                 if !ok(made) && !made.stderr.contains("Conflict") { fail failed("create", made) }

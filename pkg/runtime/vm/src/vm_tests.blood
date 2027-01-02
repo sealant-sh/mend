@@ -18,8 +18,8 @@ test "a machine boots the node's guest from a read-only boot disk, over a read-o
     // The guest's link is the TAP the runner hands over at descriptor 3, with a MAC of its own.
     let .Some(nic) = m.nic else { fail std.Malformed { at: 0 } }
     assert nic.tap_fd == 3 && nic.mac == runnerproto.mac_for("ws-1")
-    assert m.handle_file == "/s/vm/workspaces/ws-1/monitor.json" && m.runner_socket == "/s/vm/run/${runtime.socket_name("ws-1")}/r"
-    assert egress_place(cfg(), "ws-1").admin == "/s/vm/run/${runtime.socket_name("ws-1")}/e"
+    assert m.handle_file == "/s/vm/workspaces/ws-1/monitor.json" && m.runner_socket == "${bridge_dir(cfg(), "ws-1")}/r"
+    assert egress_place(cfg(), "ws-1").admin == "${bridge_dir(cfg(), "ws-1")}/e"
     assert m.vsock_socket == "/s/vm/run/${runtime.socket_name("ws-1")}/v" && boot_path(cfg(), "ws-1") == "/s/vm/run/${runtime.socket_name("ws-1")}/v_1026"
     // The command line says how to boot and nothing more: settings come over vsock.
     assert m.cmdline == "console=ttyS0 root=/dev/vda ro rootfstype=ext4 init=/init quiet panic=0 -- vm"
@@ -189,14 +189,19 @@ test "a microVM's proxy socket for the node's fetch is beside the socket directo
     assert (std.path.parent(dir) ?? "a") == (std.path.parent(sockets) ?? "b") && dir != sockets && dir.len() == sockets.len()
     assert dir.ends_with("p") && !"0123456789abcdef".contains(dir[dir.len() - 1..dir.len()])
     assert bridge_socket(c, id).len() == vsock_path(c, id).len()
-    // Its proxy listens there.
-    assert egress_place(c, id).explicit_unix == bridge_socket(c, id)
+    // Its proxy listens there, and its admin & runner control sockets stay there too — never in
+    // `socket_dir`, which the monitor's jail mounts read-write.
+    let place = egress_place(c, id)
+    assert place.explicit_unix == bridge_socket(c, id)
+    assert place.admin == std.path.join(dir, "e") && place.listeners == runner_path(c, id) && runner_path(c, id) == std.path.join(dir, "r")
     // The monitor's file tree is its disks, its kernel, and the directories of its own sockets:
-    // none of them holds the bridge's socket.
+    // none of them holds the bridge, admin, or runner control sockets.
     let m = machine(c, rec(), "/s/vm/boot/guest-1.ext4", "/s/vm/images/sha256-ab.ext4")
     let reach: Vec<str> = [m.kernel.clone(), std.path.parent(m.vsock_socket) ?? "/", std.path.parent(m.api_socket) ?? "/"]
     for d in m.disks { reach.push(d.path.clone()) }
-    for r in reach { assert !bridge_socket(c, id).starts_with("$r/") && r != dir }
+    for s in [bridge_socket(c, id), place.admin.clone(), place.listeners.clone()] {
+        for r in reach { assert !s.starts_with("$r/") && r != dir }
+    }
     // What fits a socket directory fits it, with the room a listener needs to make its socket.
     let longest = Config { owner: "n1", root: "/s/vm", sockets: "/${std.text.repeat("s", MAX_SOCKETS_PATH - 1)}", kernel: "/k/vmlinux", guest: "/g/mend-guest" }
     assert bridge_dir(longest, id).len() + runtime.SOCKET_MAKING <= runtime.SOCKET_PATH
@@ -222,5 +227,17 @@ test "the directory of a microVM's proxy socket is made 0700, made so again when
         let refused = try bridge_dir_ready(c, other)
         assert first == 0o700 && again == 0o700
         assert refused is .Err(_)
+        // `fresh_sockets` enforces 0700 on both `cfg.sockets` and `socket_dir` even when the
+        // parent started world-traversable (0755).
+        let open_parent = std.path.join(tmp.path(), "run-open")
+        std.sys.Fs.make_dir_all(open_parent)?
+        let chmod_p = std.sys.command("chmod")
+        chmod_p.args = ["0755", open_parent.clone()]
+        let _ = std.sys.Process.run_status(chmod_p)?
+        let c_open = Config { owner: "n1", root: tmp.path(), sockets: open_parent.clone(), kernel: "/k/vmlinux", guest: "/g/mend-guest" }
+        fresh_sockets(c_open, id)?
+        let parent_mode = std.sys.Fs.stat(open_parent)?.mode.to_u32() & 0o777
+        let sock_mode = std.sys.Fs.stat(socket_dir(c_open, id))?.mode.to_u32() & 0o777
+        assert parent_mode == 0o700 && sock_mode == 0o700
     }
 }

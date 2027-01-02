@@ -99,8 +99,9 @@ pub fn boot_path(cfg: Config, id: str) -> str { "${vsock_path(cfg, id)}_${guestp
 
 priv fn api_path(cfg: Config, id: str) -> str { std.path.join(socket_dir(cfg, id), "api") }
 
-/// The runner's control socket, which also hands the proxy its listeners.
-pub fn runner_path(cfg: Config, id: str) -> str { std.path.join(socket_dir(cfg, id), "r") }
+/// The runner's control socket, which also hands the proxy its listeners. Kept in `bridge_dir`,
+/// outside the monitor's RW jail (`socket_dir`), so a compromised monitor cannot replace it.
+pub fn runner_path(cfg: Config, id: str) -> str { std.path.join(bridge_dir(cfg, id), "r") }
 
 /// The directory of the proxy's own socket for the node's fetches (`Runtime.proxy_at`): beside the
 /// socket directory, never in it, since the monitor's jail holds that directory (its vsock socket's)
@@ -119,14 +120,18 @@ pub fn bridge_socket(cfg: Config, id: str) -> str { std.path.join(bridge_dir(cfg
 /// `bridge_dir` made if it is not there and left 0700, before each start of the proxy; a link or a
 /// file in its place is refused. What a proxy that died left in it, its socket, the next one
 /// replaces at its start.
-priv fn bridge_dir_ready(cfg: Config, id: str) needs { linux.Sys } fails { runtime.Error } {
+priv fn bridge_dir_ready(cfg: Config, id: str) needs { std.sys.Fs, linux.Sys } fails { runtime.Error } {
+    std.sys.Fs.make_dir_all(cfg.sockets) catch { e => fail io("make", e) }
+    let parent = linux.Sys.private_dir(linux.cpath(cfg.sockets).view_of())
+    if parent < 0 { fail failed("cannot make ${cfg.sockets}, 0700: errno ${-parent}") }
     let made = linux.Sys.private_dir(linux.cpath(bridge_dir(cfg, id)).view_of())
     if made < 0 { fail failed("cannot make ${bridge_dir(cfg, id)}, 0700: errno ${-made}") }
 }
 
-/// Where the workspace's proxy keeps its files and sockets.
+/// Where the workspace's proxy keeps its files and sockets. All proxy & runner sockets (`e`, `r`,
+/// `b`) live in `bridge_dir`, 0700 and outside the monitor's jail (`socket_dir`).
 pub fn egress_place(cfg: Config, id: str) -> egress.node.Place {
-    egress.node.Place { dir: std.path.join(workspace_dir(cfg, id), "egress"), admin: std.path.join(socket_dir(cfg, id), "e"), listeners: runner_path(cfg, id), explicit_unix: bridge_socket(cfg, id) }
+    egress.node.Place { dir: std.path.join(workspace_dir(cfg, id), "egress"), admin: std.path.join(bridge_dir(cfg, id), "e"), listeners: runner_path(cfg, id), explicit_unix: bridge_socket(cfg, id) }
 }
 
 priv fn vmm_error(e: vmm.Error) -> runtime.Error {
@@ -483,14 +488,18 @@ priv fn unlisten(cfg: Config, id: str, l: i32) needs { linux.Sys, std.sys.Fs } {
     let _ = try std.sys.Fs.remove(boot_path(cfg, id))
 }
 
-/// Makes the socket directory, private to this user, with nothing of an earlier run in it.
-priv fn fresh_sockets(cfg: Config, id: str) needs { std.sys.Fs } fails { runtime.Error } {
+/// Makes the socket directory, private to this user (0700), with nothing of an earlier run in it.
+priv fn fresh_sockets(cfg: Config, id: str) needs { std.sys.Fs, linux.Sys } fails { runtime.Error } {
     let dir = socket_dir(cfg, id)
     if vsock_path(cfg, id).len() > vmm.MAX_VSOCK_PATH {
         fail runtime.Error.Invalid { why: "the socket path ${vsock_path(cfg, id)} is over ${vmm.MAX_VSOCK_PATH} bytes: keep the node's state in a shorter path (MEND_NODE_STATE), or set XDG_RUNTIME_DIR" }
     }
+    std.sys.Fs.make_dir_all(cfg.sockets) catch { e => fail io("make", e) }
+    let parent = linux.Sys.private_dir(linux.cpath(cfg.sockets).view_of())
+    if parent < 0 { fail failed("cannot make ${cfg.sockets}, 0700: errno ${-parent}") }
     let _ = try std.sys.Fs.remove_tree(dir)
-    std.sys.Fs.make_dir_all(dir) catch { e => fail io("make", e) }
+    let made = linux.Sys.private_dir(linux.cpath(dir).view_of())
+    if made < 0 { fail failed("cannot make $dir, 0700: errno ${-made}") }
 }
 
 /// Waits up to `ms` for no process to hold the disk at `path`: a monitor killed a moment ago
@@ -543,6 +552,7 @@ priv fn boot(cfg: Config, rec: Record, guest: str, trace: str = "") needs { std.
     egress.node.stop(place) catch { e => fail failed(e.why) }
     let _ = egress.node.ca_cert(cfg.egress, place) catch { e => fail failed(e.why) }
     fresh_sockets(cfg, rec.id)?
+    bridge_dir_ready(cfg, rec.id)?
     let m = machine(cfg, rec, bootd, image)
     m.trace = trace.clone()
     // A mark between runs on the console, so its tail is this run's.
@@ -558,7 +568,6 @@ priv fn boot(cfg: Config, rec: Record, guest: str, trace: str = "") needs { std.
         },
     }
     let fine = try {
-        bridge_dir_ready(cfg, rec.id)?
         egress.node.ensure(cfg.egress, place, access_of(cfg, rec), trace) catch { e => fail failed("the workspace's proxy: ${e.why}") }
         await_guest(cfg, rec.id, h, m, l, cfg.boot_ms)?
     }
@@ -836,6 +845,10 @@ pub layer Runtime.Vm(config: Config): runtime.Runtime needs { std.Log, vmm.Vmm, 
         if spec.image.is_empty() || spec.image.starts_with("-") { fail runtime.Error.Invalid { why: "image ${spec.image}" } }
         let dir = workspace_dir(config, spec.id)
         std.sys.Fs.make_dir_all(dir) catch { e => fail io("make", e) }
+        for priv_d in [config.root.clone(), std.path.join(config.root, "workspaces"), dir.clone()] {
+            let r = linux.Sys.private_dir(linux.cpath(priv_d).view_of())
+            if r < 0 { fail failed("cannot make $priv_d, 0700: errno ${-r}") }
+        }
         // One launch of a workspace at a time, across processes.
         let lock = std.sys.Fs.lock_path(std.path.join(dir, "lock")) catch { e => fail io("lock", e) }
         let r = try launch_locked(config, spec)

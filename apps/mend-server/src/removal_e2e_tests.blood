@@ -34,13 +34,13 @@ priv fn volumes_of(r: Rig, sid: str) -> str needs { std.sys.Fs, std.sys.Process 
 priv fn leftovers(r: Rig, state: str, sid: str, volumes: str) -> str needs { std.sys.Fs, std.sys.Process } {
     let ws = ws_of(sid)
     let owner = (std.sys.Fs.read_text(std.path.join(state, "node-id")) ?? "").trim()
-    let script = "ws='$ws'; sn=$$(printf %s \"$$ws\" | sha256sum | cut -c1-12); "
+    let script = "ws='$ws'; sn=$$(printf %s \"$$ws\" | sha256sum | cut -c1-12); snp=\"$$(printf %s \"$$sn\" | cut -c1-11)p\"; "
     script.push("c=$$('${r.kit.docker}' ps --all --quiet --filter label=sh.mend.owner=$owner --filter label=sh.mend.workspace=$$ws); [ -z \"$$c\" ] || echo \"container $$c\"; ")
     script.push("for v in $volumes; do '${r.kit.docker}' volume inspect \"$$v\" >/dev/null 2>&1 && echo \"volume $$v\"; done; ")
     // Only this node's: another node of the rig has a workspace of the same name.
-    script.push("ps -eo pid,args | grep -F '$state/' | grep -F -e \"$$sn\" -e \"$$ws\" | grep -v -e grep -e sha256sum -e \"ws=\" | sed 's/^/process /'; ")
+    script.push("ps -eo pid,args | grep -F '$state/' | grep -F -e \"$$sn\" -e \"$$snp\" -e \"$$ws\" | grep -v -e grep -e sha256sum -e \"ws=\" | sed 's/^/process /'; ")
     script.push("socks=''; for b in '$state/docker' '$state/vm'; do h=$$(printf %s \"$$b\" | sha256sum | cut -c1-12); [ -n \"$$XDG_RUNTIME_DIR\" ] && [ -d \"$$XDG_RUNTIME_DIR/mend-node-$$h\" ] && socks=\"$$socks $$XDG_RUNTIME_DIR/mend-node-$$h\"; done; ")
-    script.push("find '$state' $$socks \\( -name \"*$$ws*\" -o -name \"*$$sn*\" -o -name '$sid' \\) ! -path '*/ledger/*' 2>/dev/null | sed 's/^/file /'; true")
+    script.push("find '$state' $$socks \\( -name \"*$$ws*\" -o -name \"*$$sn*\" -o -name \"*$$snp*\" -o -name '$sid' \\) ! -path '*/ledger/*' 2>/dev/null | sed 's/^/file /'; true")
     let got = try sh_run(script)
     match got { .Ok(o) => o.stdout.trim(), .Err(e) => "cannot look: ${std.text.show(e.kind)}" }
 }
@@ -50,9 +50,9 @@ priv fn leftovers(r: Rig, state: str, sid: str, volumes: str) -> str needs { std
 priv fn identity_of(r: Rig, state: str, sid: str) -> str needs { std.sys.Fs, std.sys.Process } {
     let ws = ws_of(sid)
     let owner = (std.sys.Fs.read_text(std.path.join(state, "node-id")) ?? "").trim()
-    let script = "ws='$ws'; sn=$$(printf %s \"$$ws\" | sha256sum | cut -c1-12); "
+    let script = "ws='$ws'; sn=$$(printf %s \"$$ws\" | sha256sum | cut -c1-12); snp=\"$$(printf %s \"$$sn\" | cut -c1-11)p\"; "
     script.push("'${r.kit.docker}' ps --all --quiet --no-trunc --filter label=sh.mend.owner=$owner --filter label=sh.mend.workspace=$$ws | sed 's/^/container /'; ")
-    script.push("ps -eo pid,args | grep -F '$state/' | grep -F -e \"$$sn\" | grep -v -e grep -e sha256sum -e \"ws=\" | awk '{print \"pid \" $$1}'; true")
+    script.push("ps -eo pid,args | grep -F '$state/' | grep -F -e \"$$sn\" -e \"$$snp\" | grep -v -e grep -e sha256sum -e \"ws=\" | awk '{print \"pid \" $$1}'; true")
     let got = try sh_run(script)
     match got { .Ok(o) => o.stdout.trim(), .Err(_) => "" }
 }
