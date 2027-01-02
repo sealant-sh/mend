@@ -1,0 +1,149 @@
+namespace egress
+
+// Pure verification of the `mend-egress` jail, checked both from inside `mend-egress` before it
+// accepts any connection and from outside by `egress.node` before it sends a policy or secret.
+
+/// The header carrying the per-workspace admin token on `mend-egress`'s admin socket.
+pub const ADMIN_TOKEN_HEADER: str = "X-Mend-Admin-Token"
+
+/// The mount source name the jail's empty root tmpfs carries in `/proc/<pid>/mountinfo`.
+pub const JAIL_ROOT_NAME: str = "mend-egress-jail"
+
+/// The fields of `/proc/<pid>/status` the proxy's jail is judged by.
+@derive(Eq, Show)
+pub struct JailStatus {
+    /// Real, effective, saved, filesystem.
+    pub uid: Vec<u64>
+    pub gid: Vec<u64>
+    pub no_new_privs: u64
+    pub cap_inh: str
+    pub cap_prm: str
+    pub cap_eff: str
+    pub cap_bnd: str
+    pub cap_amb: str
+    pub seccomp: u64
+    pub seccomp_filters: u64
+}
+
+priv fn status_field(text: str, name: str) -> Option<str> {
+    for line in text.lines() {
+        if line.starts_with("$name:") { return .Some(line[name.len() + 1..line.len()].trim()) }
+    }
+    .None
+}
+
+priv fn status_numbers(text: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for w in text.replace("\t", " ").split(" ") {
+        if w.is_empty() { continue }
+        let n: Option<u64> = try std.num.parse_u64(w)
+        out.push(n ?? return .None)
+    }
+    .Some(out)
+}
+
+/// Parses `/proc/<pid>/status` for the jail's check. Every required line must be present.
+pub fn parse_jail_status(text: str) -> Option<JailStatus> {
+    let uid = status_numbers(status_field(text, "Uid") ?? return .None) ?? return .None
+    let gid = status_numbers(status_field(text, "Gid") ?? return .None) ?? return .None
+    let nnp = status_numbers(status_field(text, "NoNewPrivs") ?? return .None) ?? return .None
+    let sc = status_numbers(status_field(text, "Seccomp") ?? return .None) ?? return .None
+    let scf = status_numbers(status_field(text, "Seccomp_filters") ?? return .None) ?? return .None
+    if uid.len() != 4 || gid.len() != 4 || nnp.len() != 1 || sc.len() != 1 || scf.len() != 1 { return .None }
+    .Some(JailStatus {
+        uid,
+        gid,
+        no_new_privs: nnp[0],
+        cap_inh: status_field(text, "CapInh") ?? return .None,
+        cap_prm: status_field(text, "CapPrm") ?? return .None,
+        cap_eff: status_field(text, "CapEff") ?? return .None,
+        cap_bnd: status_field(text, "CapBnd") ?? return .None,
+        cap_amb: status_field(text, "CapAmb") ?? return .None,
+        seccomp: sc[0],
+        seccomp_filters: scf[0],
+    })
+}
+
+priv fn is_zero_mask(m: str) -> bool {
+    if m.is_empty() { return false }
+    for i in 0u64..m.len() {
+        if m.byte(i) != '0' { return false }
+    }
+    true
+}
+
+priv fn has_mount_opt(opts: str, want: str) -> bool {
+    for o in opts.split(",") {
+        if o == want { return true }
+    }
+    false
+}
+
+/// Every way `mountinfo` (`/proc/<pid>/mountinfo`) differs from the proxy's empty jail root:
+/// there must be exactly one mount, at `/`, read-only with `nosuid,nodev,noexec`, on
+/// `tmpfs mend-egress-jail`.
+pub fn jail_mount_violations(mountinfo: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let rooted = false
+    for line in mountinfo.lines() {
+        if line.trim().is_empty() { continue }
+        let f = line.split(" ")
+        if f.len() < 10 {
+            out.push("malformed mountinfo line")
+            continue
+        }
+        let at = f[4].clone()
+        if at == "/" {
+            let tail = line.split(" - ")
+            let opts = f[5].clone()
+            let right_fs = tail.len() == 2 && tail[1].starts_with("tmpfs $JAIL_ROOT_NAME ")
+            let right_opts = has_mount_opt(opts.clone(), "ro") && has_mount_opt(opts.clone(), "nosuid") && has_mount_opt(opts.clone(), "nodev") && has_mount_opt(opts, "noexec")
+            if right_fs && right_opts && !rooted {
+                rooted = true
+            } else if rooted {
+                out.push("duplicate root mount in jail")
+            } else {
+                out.push("root mount is not read-only nosuid,nodev,noexec tmpfs $JAIL_ROOT_NAME")
+            }
+            continue
+        }
+        out.push("unexpected mount in jail: $at")
+    }
+    if !rooted && out.is_empty() { out.push("jail mountinfo has no root mount") }
+    out
+}
+
+/// Every way a proxy's status and mountinfo fail the jail check. When `check_self` is true (the
+/// proxy's own read-back before serving), `dumpable` must be 0 and `landlock_ok` must be true.
+pub fn jail_violations(status_text: str, mountinfo: str, uid: u64, gid: u64, check_self: bool, dumpable: i32, landlock_ok: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    match parse_jail_status(status_text) {
+        .None => out.push("cannot parse jail process status"),
+        .Some(s) => {
+            for u in s.uid { if u != uid { out.push("Uid is ${std.text.show(s.uid)}, not $uid in all four"); break } }
+            for g in s.gid { if g != gid { out.push("Gid is ${std.text.show(s.gid)}, not $gid in all four"); break } }
+            if s.no_new_privs != 1 { out.push("NoNewPrivs is ${s.no_new_privs}, not 1") }
+            for (name, mask) in [("CapInh", s.cap_inh.clone()), ("CapPrm", s.cap_prm.clone()), ("CapEff", s.cap_eff.clone()), ("CapBnd", s.cap_bnd.clone()), ("CapAmb", s.cap_amb.clone())] {
+                if !is_zero_mask(mask) { out.push("$name is $mask, not 0") }
+            }
+            if s.seccomp != 2 { out.push("Seccomp is ${s.seccomp}, not 2") }
+            if s.seccomp_filters < 1 { out.push("Seccomp_filters is ${s.seccomp_filters}, not >= 1") }
+        },
+    }
+    if check_self {
+        if dumpable != 0 { out.push("PR_GET_DUMPABLE is $dumpable, not 0") }
+        if !landlock_ok { out.push("Landlock ruleset is not active") }
+    }
+    for v in jail_mount_violations(mountinfo) { out.push(v.clone()) }
+    out
+}
+
+/// Constant-time string equality for fixed-length bearer tokens.
+pub fn ct_eq(a: str, b: str) -> bool {
+    let ab = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    if ab.len() != bb.len() { return false }
+    let diff: u8 = 0
+    for i in 0u64..ab.len() { diff |= ab[i] ^ bb[i] }
+    diff == 0
+}

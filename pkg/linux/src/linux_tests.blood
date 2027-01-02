@@ -219,3 +219,76 @@ test "a private file is 0600 whatever the umask, replaces what was there, and re
         dir.close()?
     }
 }
+
+/// Runs `Sys.jail_probe` for `op` under `flags` against `host_path`.
+priv fn run_probe(flags: u32, op: u32, host_path: str) -> (Vec<i32>, str, str) needs { Sys } {
+    let st = Vec.filled<u8>(8_192, 0)
+    let mi = Vec.filled<u8>(8_192, 0)
+    let res: Vec<i32> = Vec.filled(11, 0)
+    let rc = Sys.jail_probe(flags, op, cpath(host_path).view_of(), mut st.items.slice_mut(0, 8_192), mut mi.items.slice_mut(0, 8_192), mut res.items.slice_mut(0, 11))
+    assert rc == 0
+    let st_len = std.num.min(res[9].to_u64(), 8_192)
+    let mi_len = std.num.min(res[10].to_u64(), 8_192)
+    (res, std.text.from_utf8_slice(st.view_of()[0..st_len]) ?? "", std.text.from_utf8_slice(mi.view_of()[0..mi_len]) ?? "")
+}
+
+test "random_bytes and host_ipv6 return kernel data without /proc" {
+    provide { std.sys.Host, Sys } {
+        let a = random_bytes(32)
+        let b = random_bytes(32)
+        assert a is .Some(x) && b is .Some(y) && x.len() == 32 && y.len() == 32 && x != y
+        let v6 = host_ipv6()
+        assert v6 is .Some(_)
+    }
+}
+
+@timeout(ms: 60_000)
+test "the egress jail isolates filesystem, caps, dumpable, Landlock, and seccomp while keeping networking and getifaddrs working" {
+    provide { std.sys.Host, Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("mend-jail-probe")?
+        defer tmp.close()?
+        let secret_file = std.path.join(tmp.path(), "host-secret.txt")
+        std.sys.write_text(secret_file, "do-not-read\n")?
+
+        // op 0: clean jail — getifaddrs() and AF_INET socket work; status/mountinfo/mem/environ all verify.
+        let (res, status, mountinfo) = run_probe(0, 0, secret_file)
+        if res[0] != 0 || res[1] != 0 || res[2] != 0 || res[3] != 0 {
+            std.sys.Stdio.eprintln("probe op=0 failed: res=${std.text.show(res)} status=$status mountinfo=$mountinfo")
+        }
+        assert res[0] == 0 && res[1] == 0
+        assert res[2] == 0 && res[3] == 0
+        assert res[6] == 0 // PR_GET_DUMPABLE == 0
+        assert res[7] == 1 // PR_GET_NO_NEW_PRIVS == 1
+        assert res[8] == 1 // Landlock active
+        for line in ["CapInh:\t0000000000000000", "CapPrm:\t0000000000000000", "CapEff:\t0000000000000000", "CapBnd:\t0000000000000000", "CapAmb:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2", "Seccomp_filters:\t1"] {
+            assert status.contains(line)
+        }
+        let mlines: Vec<str> = []
+        for l in mountinfo.lines() { if !l.trim().is_empty() { mlines.push(l.clone()) } }
+        assert mlines.len() == 1
+        assert mlines[0].contains(" / ro,nosuid,nodev,noexec") && mlines[0].contains(" - tmpfs mend-egress-jail ")
+        // Outside parent cannot open /proc/<child>/mem or /proc/<child>/environ when unprivileged.
+        if (std.os.current_euid() ?? 1) != 0 {
+            assert res[4] == 1
+            assert res[5] == 1
+        }
+
+        // Seccomp kills forbidden syscalls with SIGSYS (31 on Linux x86_64/aarch64):
+        // op 1: execve, op 2: socket(AF_UNIX), op 3: fork, op 4: kill(parent, 0), op 5: open(host file).
+        for op in [1u32, 2, 3, 4, 5] {
+            let (r, _, _) = run_probe(0, op, secret_file)
+            assert r[0] == 1 && r[1] == 31
+        }
+
+        // Defense in depth: with seccomp planted off, pivot_root empty tmpfs still hides the host file (ENOENT = -2).
+        let (r6, _, _) = run_probe(JAIL_PLANT_NO_SECCOMP, 6, secret_file)
+        assert r6[0] == 0 && r6[2] == 0 && r6[3] == -2
+
+        // Defense in depth: with seccomp off AND /leaked planted mounted, Landlock still blocks /leaked (EACCES = -13),
+        // whereas planting Landlock off too lets /leaked open (0) — proving Landlock itself enforces the denial.
+        let (r7, _, _) = run_probe(JAIL_PLANT_NO_SECCOMP | JAIL_PLANT_KEEP_MOUNT, 7, secret_file)
+        assert r7[0] == 0 && r7[2] == 0 && r7[3] == -13
+        let (r7_off, _, _) = run_probe(JAIL_PLANT_NO_SECCOMP | JAIL_PLANT_KEEP_MOUNT | JAIL_PLANT_NO_LANDLOCK, 7, secret_file)
+        assert r7_off[0] == 0 && r7_off[2] == 0 && r7_off[3] == 0
+    }
+}

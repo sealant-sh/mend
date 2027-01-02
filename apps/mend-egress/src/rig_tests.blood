@@ -9,6 +9,7 @@ namespace proxy
 priv const BIN_ENV: str = "MEND_EGRESS_BIN"
 priv const PLACEHOLDER: str = "mend_sec_PLACEHOLDER0001"
 priv const SECRET: str = "real-secret-0001"
+priv const RIG_ADMIN_TOKEN: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 priv fn pause_ms(ms: u64) {
     let flag = std.sync.WaitFlag.new()
@@ -109,7 +110,7 @@ priv fn open_rig(bin: str) -> Option<Rig> needs { linux.Sys, std.sys.Process, st
         "{\"explicit\": \"127.0.0.1:0\", \"transparent_http\": \"127.0.0.1:0\", \"transparent_https\": \"127.0.0.1:0\",",
         " \"transparent_tcp\": \"127.0.0.1:0\", \"dns\": \"127.0.0.1:0\", \"upstream_dns\": \"127.0.0.2:${inet.dns}\",",
         " \"roots\": \"$dir/internet-ca.pem\", \"open_for_tests\": [\"127.0.0.2/32\"], \"ports_file\": \"$dir/proxy-ports.json\",",
-        " \"explicit_unix\": \"$dir/out/proxy.sock\",",
+        " \"explicit_unix\": \"$dir/out/proxy.sock\", \"admin_token\": \"$RIG_ADMIN_TOKEN\",",
         " \"max_connections\": 512, \"connect_timeout_ms\": 5000, \"head_timeout_ms\": 20000, \"idle_timeout_ms\": 60000}",
     ], "")
     write("$dir/config.json", config)
@@ -158,11 +159,17 @@ priv fn needs_bin(name: str) -> Option<str> needs { std.sys.Env, std.sys.Stdio }
     .Some(bin)
 }
 
+/// Sends `body` to the admin socket with `token`. Returns the status line's code and the body.
+priv fn admin_with(r: Rig, token: str, method: str, path: str, body: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } {
+    write("${r.dir}/admin-body.json", body)
+    let hdr = if token.is_empty() { "" } else { "-H '${egress.ADMIN_TOKEN_HEADER}: $token'" }
+    let o = sh("curl -sS -m 10 --unix-socket ${r.admin} -X $method $hdr -o ${r.dir}/admin-out -w '%{http_code}' --data-binary @${r.dir}/admin-body.json http://proxy$path")
+    (o.stdout.trim(), std.sys.Fs.read_text("${r.dir}/admin-out") ?? "")
+}
+
 /// Sends `body` to the admin socket. Returns the status line's code and the body.
 priv fn admin(r: Rig, method: str, path: str, body: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } {
-    write("${r.dir}/admin-body.json", body)
-    let o = sh("curl -sS -m 10 --unix-socket ${r.admin} -X $method -o ${r.dir}/admin-out -w '%{http_code}' --data-binary @${r.dir}/admin-body.json http://proxy$path")
-    (o.stdout.trim(), std.sys.Fs.read_text("${r.dir}/admin-out") ?? "")
+    admin_with(r, RIG_ADMIN_TOKEN, method, path, body)
 }
 
 priv fn load(r: Rig, policy: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } {

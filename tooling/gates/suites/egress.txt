@@ -17,6 +17,7 @@ proxy.over transparent TCP to a bound forge on a port other than 443, a fetch ge
 proxy.restricted access: listed hosts, ports, methods and paths only; DNS only for listed names
 proxy.standard access: public names pass, every refused range does not, whatever names it
 proxy.the admin socket is the owner's alone and refuses what it cannot read
+proxy.the admin socket refuses requests without the per-workspace admin token and accepts valid ones
 proxy.the explicit proxy on a Unix socket gets the same policy, and a socket left by a dead proxy is replaced
 proxy.transparent TCP to a port the policy names is read for TLS: its secret goes in, a server that speaks first is heard, and what is not TLS passes whole
 proxy.transparent TLS: a brokered name is ended and rewritten, another passes through, by SNI

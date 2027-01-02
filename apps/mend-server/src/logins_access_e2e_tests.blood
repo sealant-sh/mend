@@ -12,7 +12,7 @@ namespace mend.server
 priv fn proxy_revision(r: Rig, sid: str) -> i64 needs { std.sys.Process, std.sys.Env } {
     let ws = "s-${sid.replace("-", "")}"
     let runtime_dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
-    let script = "n=$$(printf %s '$ws' | sha256sum | cut -c1-12); for d in ${quote(rig_path(r, "state"))} ${quote(runtime_dir)} /tmp; do [ -d \"$$d\" ] || continue; p=$$(find \"$$d\" -type s -path \"*/$$n/e\" 2>/dev/null | head -n 1); [ -n \"$$p\" ] && { curl -s --max-time 5 --unix-socket \"$$p\" http://proxy/v1/health | sed -n 's/.*\"revision\": *\\([0-9]*\\).*/\\1/p'; exit 0; }; done; exit 1"
+    let script = "n=$$(printf %s '$ws' | sha256sum | cut -c1-12); tf=$$(find ${quote(rig_path(r, "state"))} -path \"*/workspaces/$ws/egress/admin.token\" 2>/dev/null | head -n 1); tok=$$([ -n \"$$tf\" ] && tr -d '\\n' < \"$$tf\" || true); for d in ${quote(rig_path(r, "state"))} ${quote(runtime_dir)} /tmp; do [ -d \"$$d\" ] || continue; p=$$(find \"$$d\" -type s -path \"*/$$n/e\" 2>/dev/null | head -n 1); [ -n \"$$p\" ] && { curl -s --max-time 5 --unix-socket \"$$p\" -H \"X-Mend-Admin-Token: $$tok\" http://proxy/v1/health | sed -n 's/.*\"revision\": *\\([0-9]*\\).*/\\1/p'; exit 0; }; done; exit 1"
     let got = try sh_run(script)
     let .Ok(o) = got else { return -1 }
     (try std.num.parse_i64(o.stdout.trim())).ok() ?? -1

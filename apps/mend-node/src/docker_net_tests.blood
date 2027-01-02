@@ -447,8 +447,9 @@ test "docker: the node, the proxy, its keeper and the forwarder killed in any co
 // -- A workspace that takes every connection -------------------------------------------------
 
 /// Calls the admin socket of `id`'s proxy from the rig's host, as the node does.
-priv fn d_admin(r: Net, id: str, method: str, route: str, body: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    sh("nsenter --preserve-credentials -U -n -t ${r.host} curl -sS -m 10 --unix-socket ${d_sockets(r, id)}/e -X $method -d '$body' -w ' %{http_code}' http://proxy$route 2>&1")?.stdout.trim()
+priv fn d_admin(r: Net, id: str, method: str, route: str, body: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let tok = (std.sys.Fs.read_text("${d_ws(r, id)}/egress/admin.token") ?? "").trim()
+    sh("nsenter --preserve-credentials -U -n -t ${r.host} curl -sS -m 10 --unix-socket ${d_sockets(r, id)}/e -H 'X-Mend-Admin-Token: $tok' -X $method -d '$body' -w ' %{http_code}' http://proxy$route 2>&1")?.stdout.trim()
 }
 
 priv fn d_flooded(r: Net) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Broke } {

@@ -30,6 +30,9 @@ pub struct ConfigDoc {
     /// For tests only: ranges to open for servers that stand in for the internet. Metadata,
     /// link-local, NAT64 and the embedded forms stay shut.
     pub open_for_tests: Vec<str> = []
+    /// Per-workspace bearer token required on every admin socket request (`X-Mend-Admin-Token`),
+    /// read from this 0600 config file before jailing. Never passed via CLI args or env vars.
+    pub admin_token: str = ""
     /// When set, the proxy writes the ports it bound here as JSON once it listens.
     pub ports_file: str = ""
     pub max_connections: u64 = 1024
@@ -45,6 +48,7 @@ pub struct Config {
     pub configured_host: Vec<egress.Cidr>
     pub upstream_dns: std.sys.SocketAddr
     pub roots_pem: Vec<u8>
+    pub admin_token: std.Redacted<str>
 }
 
 @derive(Eq, Show)
@@ -65,9 +69,12 @@ pub fn with_all(a: Vec<egress.Cidr>, b: Vec<egress.Cidr>) -> Vec<egress.Cidr> {
     out
 }
 
-pub fn load_config(path: str) -> Config needs { std.sys.Fs, std.sys.Net } fails { Trouble } {
+pub fn load_config(path: str) -> Config needs { std.sys.Fs, std.sys.Net, linux.Sys } fails { Trouble } {
     let text = std.sys.Fs.read_text(path) catch { _ => fail Trouble { message: "cannot read $path" } }
     let doc = std.json.decode<ConfigDoc>(text) catch { _ => fail Trouble { message: "$path is not a mend-egress config" } }
+    if doc.admin_token.is_empty() { fail Trouble { message: "admin_token is required in $path" } }
+    let admin_token = std.Redacted.new(doc.admin_token.clone())
+    doc.admin_token = ""
     let upstream = std.sys.SocketAddr.parse(doc.upstream_dns) catch { _ => fail Trouble { message: "upstream_dns: '${doc.upstream_dns}' is not address:port" } }
     let host = cidrs("host_addresses", doc.host_addresses)?
     let Some(own) = host_networks() else { fail Trouble { message: "cannot read the host's addresses" } }
@@ -80,5 +87,5 @@ pub fn load_config(path: str) -> Config needs { std.sys.Fs, std.sys.Net } fails 
     if doc.max_connections == 0 || doc.max_connections > 65_536 { fail Trouble { message: "max_connections: 1 to 65536" } }
     // Two descriptors a connection: past the limit even the admin socket could not accept.
     doc.max_connections = std.num.min(doc.max_connections, connection_room(std.sys.Fs.read_text("/proc/self/limits") ?? ""))
-    Config { doc, addresses, configured_host: host, upstream_dns: upstream, roots_pem: roots }
+    Config { doc, addresses, configured_host: host, upstream_dns: upstream, roots_pem: roots, admin_token }
 }

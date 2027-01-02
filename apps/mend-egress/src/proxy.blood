@@ -75,6 +75,8 @@ pub struct Proxy {
     pub recent: Map<egress.Ip, str> = Map.new()
     pub lease_was_ok: bool = false
     pub admin_path: str = ""
+    /// Per-workspace token required on every admin socket request (`X-Mend-Admin-Token`).
+    pub admin_token: std.Redacted<str> = std.Redacted.new("")
     /// The ports each listener bound, as `"name": port` pairs.
     pub bound: Vec<str> = []
     pub stop: bool = false
@@ -1210,6 +1212,18 @@ priv fn admin_step(mut p: Proxy, mut c: Conn, now: u64) -> bool needs { std.Log,
     }
     let body = std.text.from_utf8_slice(c.client.plain.view_of()[end..end + length]) ?? ""
     c.client.plain.clear()
+    let got_tok = ""
+    let tok_seen: u64 = 0
+    for f in req.fields {
+        if std.text.eq_ignore_ascii_case(f.name, egress.ADMIN_TOKEN_HEADER) {
+            got_tok = f.value.clone()
+            tok_seen += 1
+        }
+    }
+    if tok_seen != 1 || !egress.ct_eq(got_tok, p.admin_token.expose()) {
+        error_json(mut c, 401, "unauthorized", "missing or invalid admin token")
+        return true
+    }
     admin_route(mut p, mut c, req, body, now)
     true
 }
@@ -1241,10 +1255,11 @@ priv fn accept_on(mut p: Proxy, l: Listener, now: u64) needs { std.Log, std.sys.
             continue
         }
         if l.token == T_ADMIN {
-            // Only this proxy's own user may drive it.
+            // Only this proxy's own user may drive it; requests must also carry `admin_token`
+            // (checked in constant time in `admin_step`, which works without `/proc` inside a
+            // user namespace and isolates sibling proxies and monitors alike).
             let me = std.os.current_euid() ?? 4294967295
-            // A workspace's monitor runs as this user too, in a user namespace of its own.
-            if unix_peer_uid(fd) != .Some(me) || linux.Sys.peer_same_userns(fd) != 1 || !net_nonblocking(fd) {
+            if unix_peer_uid(fd) != .Some(me) || !net_nonblocking(fd) {
                 net_close(fd)
                 continue
             }
@@ -1306,7 +1321,7 @@ priv fn on_conn_event(mut p: Proxy, ev: std.sys.PollEvent, now: u64) needs { std
 /// Times out connections past their deadline, and sweeps when the lease runs out.
 /// Reads the host's addresses again: one it got since must be refused, also to a connection that
 /// is already open. What was refused stays so when they cannot be read.
-priv fn refresh_host(mut p: Proxy, now: u64) needs { std.Log, std.sys.Fs, std.sys.Net, std.sys.Poll, ossl.Sys } {
+priv fn refresh_host(mut p: Proxy, now: u64) needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys, linux.Sys } {
     if now < p.host_read_at + HOST_NETWORKS_MS { return }
     p.host_read_at = now
     let Some(own) = host_networks() else { return }
@@ -1317,7 +1332,7 @@ priv fn refresh_host(mut p: Proxy, now: u64) needs { std.Log, std.sys.Fs, std.sy
     std.Log.log(.Info, "egress.policy", "the host's addresses changed", [.Uint(telemetry.CLOSED, closed)])
 }
 
-priv fn tick(mut p: Proxy, now: u64) needs { std.Log, std.sys.Fs, std.sys.Net, std.sys.Poll, ossl.Sys } {
+priv fn tick(mut p: Proxy, now: u64) needs { std.Log, std.sys.Net, std.sys.Poll, ossl.Sys, linux.Sys } {
     refresh_host(mut p, now)
     p.resolver.tick(now)
     for i in 0u64..p.conns.len() {
@@ -1362,7 +1377,7 @@ priv fn wake(mut p: Proxy, now: u64) needs { std.Log, std.sys.Net, std.sys.Poll,
     wake_dns(mut p, now)
 }
 
-pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { log.Stderr.Control, std.Log, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Signals, ossl.Sys, linux.Sys } {
+pub fn run(mut p: Proxy, signals: std.sys.SignalWatcher) needs { log.Stderr.Control, std.Log, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Signals, ossl.Sys, linux.Sys } {
     let events: Vec<std.sys.PollEvent> = []
     let last_tick = now_ms()
     let late_said: u64 = 0

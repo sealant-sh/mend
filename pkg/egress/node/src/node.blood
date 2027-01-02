@@ -186,12 +186,35 @@ priv fn quoted(xs: [str]) -> str {
     "[${std.text.join(out, ", ")}]"
 }
 
-priv fn config_doc(cfg: Config, p: Place) -> str {
+/// The workspace's per-proxy admin token, 64 lowercase hex chars kept in `admin.token` (mode
+/// 0600 inside the 0700 `dir`, beside `ca.key`), created once and reused across node restarts.
+priv fn ensure_admin_token(p: Place) -> std.Redacted<str> needs { std.sys.Fs, linux.Sys } fails { Error } {
+    let made = linux.Sys.private_dir(linux.cpath(p.dir).view_of())
+    if made < 0 { fail err("cannot make ${p.dir}: errno ${-made}") }
+    let path = file(p, "admin.token")
+    if std.sys.Fs.exists(path) ?? false {
+        let existing = (std.sys.Fs.read_text(path) ?? "").trim()
+        if existing.len() == 64 { return std.Redacted.new(existing) }
+    }
+    let Some(raw) = linux.random_bytes(32) else { fail err("cannot generate admin token") }
+    let tok = std.text.to_hex(raw)
+    write_private(path, tok)?
+    std.Redacted.new(tok)
+}
+
+/// Reads the workspace's existing admin token from `admin.token` (mode 0600).
+priv fn read_admin_token(p: Place) -> Option<std.Redacted<str>> needs { std.sys.Fs } {
+    let tok = (std.sys.Fs.read_text(file(p, "admin.token")) ?? "").trim()
+    if tok.is_empty() { .None } else { .Some(std.Redacted.new(tok)) }
+}
+
+priv fn config_doc(cfg: Config, p: Place, token: std.Redacted<str>) -> str {
     std.text.join([
         "{\"listeners_from\": ${std.json.encode(p.listeners)}",
         "\"explicit_unix\": ${std.json.encode(p.explicit_unix)}",
         "\"upstream_dns\": ${std.json.encode(cfg.upstream_dns)}",
         "\"roots\": ${std.json.encode(cfg.roots)}",
+        "\"admin_token\": ${std.json.encode(token.expose())}",
         "\"host_addresses\": ${quoted(cfg.host_addresses.view_of())}",
         "\"open_for_tests\": ${quoted(cfg.open_for_tests.view_of())}}",
     ], ", ")
@@ -228,17 +251,17 @@ pub fn parse_reply(bytes: [u8]) -> Option<Reply> fails { Error } {
     .Some(Reply { status, body: text[end + 4..end + 4 + length].clone() })
 }
 
-/// One request on the admin socket at `path`, and its reply, within `ms`.
-pub fn call(path: str, method: str, route: str, body: str, ms: u64) -> Reply needs { linux.Sys, std.sys.Clock } fails { Error } {
+/// One request on the admin socket at `path`, authenticated with `token`, and its reply within `ms`.
+pub fn call(path: str, token: std.Redacted<str>, method: str, route: str, body: str, ms: u64) -> Reply needs { linux.Sys, std.sys.Clock } fails { Error } {
     let fd = linux.Sys.unix_connect(linux.cpath(path).view_of())
     if fd < 0 { fail err("cannot reach the proxy at $path: errno ${-fd}") }
-    let r = try exchange(fd, method, route, body, ms)
+    let r = try exchange(fd, token, method, route, body, ms)
     let _ = linux.Sys.close(fd)
     r?
 }
 
-priv fn exchange(fd: i32, method: str, route: str, body: str, ms: u64) -> Reply needs { linux.Sys, std.sys.Clock } fails { Error } {
-    let req = std.bytes.of_str("$method $route HTTP/1.1\r\nHost: proxy\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")
+priv fn exchange(fd: i32, token: std.Redacted<str>, method: str, route: str, body: str, ms: u64) -> Reply needs { linux.Sys, std.sys.Clock } fails { Error } {
+    let req = std.bytes.of_str("$method $route HTTP/1.1\r\nHost: proxy\r\n${egress.ADMIN_TOKEN_HEADER}: ${token.expose()}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")
     let sent = linux.Sys.send_all(fd, req.view_of(), ms.to_i32())
     if sent < 0 { fail err("the admin socket: errno ${-sent}") }
     let buf = std.bytes.Bytes.new()
@@ -252,19 +275,21 @@ priv fn exchange(fd: i32, method: str, route: str, body: str, ms: u64) -> Reply 
 }
 
 /// The proxy's health, when one answers.
-pub fn health(p: Place) -> Option<Health> needs { linux.Sys, std.sys.Clock } { health_within(p, 2_000) }
+pub fn health(p: Place) -> Option<Health> needs { linux.Sys, std.sys.Fs, std.sys.Clock } { health_within(p, 2_000) }
 
 /// What the proxy refused since cursor `since` (`GET /v1/refused`), when it answers within `ms`.
-pub fn refused_within(p: Place, since: u64, ms: u64) -> Option<egress.RefusedDoc> needs { linux.Sys, std.sys.Clock } {
-    let r = try call(p.admin, "GET", "/v1/refused?since=$since", "", ms)
+pub fn refused_within(p: Place, since: u64, ms: u64) -> Option<egress.RefusedDoc> needs { linux.Sys, std.sys.Fs, std.sys.Clock } {
+    let .Some(tok) = read_admin_token(p) else { return .None }
+    let r = try call(p.admin, tok, "GET", "/v1/refused?since=$since", "", ms)
     let .Ok(reply) = r else { return .None }
     if reply.status != 200 { return .None }
     (try std.json.decode<egress.RefusedDoc>(reply.body)).ok()
 }
 
 /// The proxy's health, when one answers within `ms`.
-pub fn health_within(p: Place, ms: u64) -> Option<Health> needs { linux.Sys, std.sys.Clock } {
-    let r = try call(p.admin, "GET", "/v1/health", "", ms)
+pub fn health_within(p: Place, ms: u64) -> Option<Health> needs { linux.Sys, std.sys.Fs, std.sys.Clock } {
+    let .Some(tok) = read_admin_token(p) else { return .None }
+    let r = try call(p.admin, tok, "GET", "/v1/health", "", ms)
     let .Ok(reply) = r else { return .None }
     if reply.status != 200 { return .None }
     (try std.json.decode<Health>(reply.body)).ok()
@@ -335,7 +360,8 @@ priv fn answered_within(p: Place, pid: u64, ms: u64) -> Option<Health> needs { l
 priv fn load(p: Place, access: Access) -> str needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
     let cert = std.sys.Fs.read_text(file(p, "ca.pem")) catch { _ => fail err("no CA in ${p.dir}") }
     let key = std.sys.Fs.read_text(file(p, "ca.key")) catch { _ => fail err("no CA key in ${p.dir}") }
-    let r = match try call(p.admin, "PUT", "/v1/policy", policy(access, cert, key), 10_000) {
+    let .Some(tok) = read_admin_token(p) else { fail err("no admin token in ${p.dir}") }
+    let r = match try call(p.admin, tok, "PUT", "/v1/policy", policy(access, cert, key), 10_000) {
         .Ok(r) => r,
         .Err(e) => return e.why.clone(),
     }
@@ -406,7 +432,8 @@ priv fn ensure_locked(cfg: Config, p: Place, access: Access, trace: str) -> Star
         return .Up(health(p) ?? h)
     }
     keeper_gone(p)?
-    write_private(file(p, "egress.json"), config_doc(cfg, p))?
+    let tok = ensure_admin_token(p)?
+    write_private(file(p, "egress.json"), config_doc(cfg, p, tok))?
     // How the last one ended, said before its record goes; then the OOM killer's count it starts at.
     report_end(p)
     let _ = try std.sys.Fs.remove(file(p, "egress.exit"))
@@ -454,7 +481,8 @@ pub fn give(p: Place, access: Access, secrets: Vec<Secret>, git: Vec<Git>, revis
     let key: Option<str> = try std.sys.Fs.read_text(file(p, "ca.key"))
     let .Some(c) = cert else { return .Broken { why: "no CA in ${p.dir}" } }
     let .Some(k) = key else { return .Broken { why: "no CA key in ${p.dir}" } }
-    match try call(p.admin, "PUT", "/v1/policy", policy_with(access, c, k, secrets, git, revision), 10_000) {
+    let .Some(tok) = read_admin_token(p) else { return .Broken { why: "no admin token in ${p.dir}" } }
+    match try call(p.admin, tok, "PUT", "/v1/policy", policy_with(access, c, k, secrets, git, revision), 10_000) {
         .Ok(r) => if r.status == 200 { .Taken } else { .Refused { why: "the proxy refused its policy: HTTP ${r.status}" } },
         .Err(e) => .Down { why: e.why.clone() },
     }
@@ -516,10 +544,11 @@ pub fn broker_ensured(cfg: Config, p: Place, access: Access, secrets: Vec<Secret
 
 /// Renews the lease of the proxy's policy: without one for two minutes, Restricted access and
 /// brokered secrets stop. Standard access goes on.
-pub fn heartbeat(p: Place) needs { linux.Sys, std.sys.Clock } fails { Error } {
+pub fn heartbeat(p: Place) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Error } {
     // At the revision the proxy holds: one with brokered secrets is past the first.
+    let .Some(tok) = read_admin_token(p) else { fail err("no admin token in ${p.dir}") }
     let revision = match health(p) { .Some(h) => if h.revision > REVISION { h.revision } else { REVISION }, .None => REVISION }
-    let r = call(p.admin, "POST", "/v1/heartbeat", "{\"revision\": $revision}", 5_000)?
+    let r = call(p.admin, tok, "POST", "/v1/heartbeat", "{\"revision\": $revision}", 5_000)?
     if r.status != 200 { fail err("the proxy refused the heartbeat: HTTP ${r.status}") }
 }
 

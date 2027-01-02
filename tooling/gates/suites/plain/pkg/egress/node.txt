@@ -10,3 +10,4 @@ egress.node.a proxy this node stopped is said at Info when the next starts, and 
 egress.node.a proxy's end is read as a trap, out of memory, a signal or a failure
 egress.node.a reply from the admin socket is read whole by its Content-Length
 egress.node.how a guest ended is said in a person's words
+egress.node.the pure jail verifier accepts a real jailed child and catches every planted jail fault

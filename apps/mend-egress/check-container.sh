@@ -78,6 +78,7 @@ start_proxy() { # upstream_dns
   docker exec "$id-proxy" sh -c "cat /etc/ssl/certs/ca-certificates.crt /rig/internet-ca.pem > /rig/roots.pem"
   cat > "$dir/config.json" <<EOF
 {"explicit": "0.0.0.0:3128", "upstream_dns": "$1", "roots": "/rig/roots.pem",
+ "admin_token": "check-container-admin-token-0123456789abcdef0123456789abcdef",
  "open_for_tests": ["127.0.0.2/32"], "ports_file": "/rig/proxy-ports.json"}
 EOF
   rm -f "$dir/proxy-ports.json"
@@ -87,7 +88,7 @@ EOF
 }
 
 policy() {
-  docker exec "$id-proxy" curl -sS -m 10 --unix-socket /rig/admin.sock -X PUT --data-binary "$1" http://proxy/v1/policy
+  docker exec "$id-proxy" curl -sS -m 10 --unix-socket /rig/admin.sock -H "X-Mend-Admin-Token: check-container-admin-token-0123456789abcdef0123456789abcdef" -X PUT --data-binary "$1" http://proxy/v1/policy
   echo
 }
 
