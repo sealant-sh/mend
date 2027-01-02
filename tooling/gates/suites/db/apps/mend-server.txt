@@ -65,6 +65,7 @@ mend.server.hot standbys warm locked-down, speed up session starts, refill, neve
 mend.server.mend env load stores a file whole or not at all, in one change: a PEM key whole as a secret, no line of it a variable, one event in each session
 mend.server.mend-server forget-node says what is lost, changes nothing without --yes, and with it the node's token opens nothing
 mend.server.no planted secret reaches a log, an export, /metrics, a process's command line or a file others may read
+mend.server.real OpenSSH ssh, sftp and -L port forwarding work end-to-end against a Docker workspace through mend-server and mend-node
 mend.server.server standby reconciliation handles hello orphans, half-booted warm crash, target scaling, image change, drain, and bound refusal
 mend.server.standby faults: StandbyLost crossing Run rebuilds under the same b-... name, mid-warm orphans retire on reconnect, and SIGSTOP recovers
 mend.server.the env's sweep forgets a session the store no longer has, on every channel, and leaves one whose revision it holds

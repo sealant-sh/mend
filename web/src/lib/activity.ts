@@ -120,6 +120,14 @@ const SAYS: Readonly<Record<string, (e: AuditEvent, d: Detail) => string>> = {
     const long = secs < 60 ? count(secs, "second", "seconds") : count(mins, "minute", "minutes");
     return `closed a terminal after ${long}${text(d, "why") === "access" ? ", their access having ended" : ""}.`;
   },
+  "ssh.opened": () => "opened an SSH tunnel to their session's workspace.",
+  "ssh.closed": (_e, d) => {
+    if (text(d, "why") === "never_connected") return "asked for an SSH tunnel that never connected.";
+    const secs = num(d, "seconds") ?? 0;
+    const mins = Math.round(secs / 60);
+    const long = secs < 60 ? count(secs, "second", "seconds") : count(mins, "minute", "minutes");
+    return `closed an SSH tunnel after ${long}${text(d, "why") === "access" ? ", their access having ended" : ""}.`;
+  },
   // An agent's call of Mend's tools, in words of the server's fixed list: never what the agent or a forge wrote.
   "agent.tool_called": (_e, d) => {
     const tool = text(d, "tool") === "pull_request" ? "open a pull request" : "land its work";

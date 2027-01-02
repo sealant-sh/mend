@@ -15,7 +15,7 @@ pub fn terminal_process(id: str) -> str { "term-$id" }
 /// What a worker is given, read by the link thread: a terminal to open, a shell to stop, or a
 /// pass of the sweep. Not `Show`: an open holds the ticket and the project's secrets.
 pub struct TermJob {
-    /// `open`, `stop` or `sweep`.
+    /// `open`, `attach`, `ssh`, `stop` or `sweep`.
     pub kind: str = "open"
     pub session: str = ""
     pub id: str = ""
@@ -25,6 +25,8 @@ pub struct TermJob {
     pub rows: u64 = 24
     pub cols: u64 = 80
     pub ticket: nodeproto.TermTicket = nodeproto.TermTicket { value: "" }
+    /// Authorized OpenSSH public key (`kind == "ssh"`).
+    pub pubkey: str = ""
     /// Which of the terminal's attaches it is, said back with a refusal.
     pub att: u64 = 1
     /// The shell's whole environment, `NAME=value`.
@@ -97,7 +99,7 @@ pub fn run_terminal_worker(srv: Server, token_file: str, root: str, jobs: std.sy
             .Err(_) => return,
         }
         let id = job.id.clone()
-        run_terminal(srv, token_file, root, job, up)
+        if job.kind == "ssh" { run_ssh(srv, token_file, root, job, up) } else { run_terminal(srv, token_file, root, job, up) }
         let _ = up.send(.TermDone { id })
     }
 }
@@ -206,7 +208,8 @@ pub fn stop_terminal(root: str, id: str, why: str, up: std.sync.Channel<Up>) nee
     let outcome = match move reached {
         .Ok(c) => {
             let cc = c
-            let r = stop_shells(mut cc, [terminal_process(id)], !rec.attached)
+            let r = stop_shells(mut cc, [term_process(id, rec.ssh)], !rec.attached)
+            if rec.ssh && !rec.attached { cleanup_ssh_files(mut cc, "", id) }
             hang_up(move cc)
             r[0].clone()
         },
@@ -281,21 +284,26 @@ pub fn stop_shells<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, nam
 pub fn stop_terminals_for_save(root: str, session: str, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>) needs { std.Log, std.sys.Clock, std.sys.Fs } {
     let ids: Vec<str> = []
     let detached: Vec<bool> = []
+    let is_ssh: Vec<bool> = []
     for r in term_records(root) {
         if r.session != session { continue }
         let changed = try term_change(root, r.id, .Stopping { why: "stopped" })
         let .Ok((.Some(now), _)) = changed else { continue }
         ids.push(now.id.clone())
         detached.push(!now.attached)
+        is_ssh.push(now.ssh)
     }
     if ids.is_empty() { return }
     let names: Vec<str> = []
-    for id in ids { names.push(terminal_process(id)) }
+    for i in 0..ids.len() { names.push(term_process(ids[i], is_ssh[i])) }
     let t0 = now_ms()
     let outcomes = stop_shells(mut c, names, false)
     for i in 0..ids.len() {
         if outcomes[i] != "stopped" && outcomes[i] != "gone" { continue }
-        if detached[i] { let _ = try c.done(.Remove { name: names[i].clone() }) } // discard: a shell not forgotten now is forgotten when the guest starts again
+        if detached[i] {
+            let _ = try c.done(.Remove { name: names[i].clone() }) // discard: a shell not forgotten now is forgotten when the guest starts again
+            if is_ssh[i] { cleanup_ssh_files(mut c, "", ids[i]) }
+        }
         forget_if_detached(root, ids[i], up)
     }
     std.Log.log(.Info, "node.terminal", "a session's terminals were stopped for its final save", [.Str(telemetry.SESSION_ID, session), .Uint(telemetry.DURATION_MS, now_ms() - t0), .Uint(telemetry.COUNT, ids.len())])
@@ -342,21 +350,24 @@ pub fn sweep_terminals(root: str, first: bool, limit: u64, gap: u64, up: std.syn
         let listed = try cc.call(.List)
         if listed is .Ok(.Processes { list }) {
             for p in list {
-                if !p.name.starts_with("term-") { continue }
+                let ssh_proc = p.name.starts_with("ssh-")
+                if !p.name.starts_with("term-") && !ssh_proc { continue }
+                let id = if ssh_proc { p.name[4..].clone() } else { p.name[5..].clone() }
                 // Looked up again now, not when the pass began: a terminal opened since has its
                 // record before its shell.
-                if load_term_record(root, p.name[5..].clone()) is .Some(_) { continue }
-                let id = p.name[5..].clone()
+                if load_term_record(root, id) is .Some(_) { continue }
                 if p.state is .Exited { .. } {
                     // Its shell ended and its record went, but the guest's list still had it: a
                     // node stopped between the two. Nothing runs; it is only forgotten.
                     std.Log.log(.Info, "node.terminal", "an ended terminal's shell no record names was forgotten", [.Str(telemetry.TERMINAL_ID, id), .Str(telemetry.STATE, "exited")])
                     let _ = try cc.done(.Remove { name: p.name.clone() }) // discard: a shell not forgotten now is forgotten when the guest starts again
+                    if ssh_proc { cleanup_ssh_files(mut cc, "", id) }
                     continue
                 }
                 let state = if p.state is .Stopping { "stopping" } else { "running" }
                 std.Log.log(.Info, "node.terminal", "a terminal's shell no record names was stopped: a node before this one left it", [.Str(telemetry.TERMINAL_ID, id), .Str(telemetry.STATE, state), .Str(telemetry.REASON, "lost")])
                 let _ = stop_shells(mut cc, [p.name.clone()], true)
+                if ssh_proc { cleanup_ssh_files(mut cc, "", id) }
             }
         }
         hang_up(move cc)
@@ -520,7 +531,7 @@ pub fn term_in<S: ?Discard + guesthost.Stream>(mut c: guesthost.Conn<S>, mut hel
             let sent = try c.send(.Resize { name: name.clone(), size: guestproto.Size { rows: rows.to_u16(), cols: cols.to_u16() } })
             (false, sent.is_ok())
         },
-        .Beat | .Taken => (false, true),
+        .Beat | .Taken | .CloseInput => (false, true),
     }
 }
 

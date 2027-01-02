@@ -92,3 +92,14 @@ test "the smallest frames are taken at most a turn's worth at a time, the rest l
     }
     assert turns == (10_000 + RELAY_FRAMES_PER_TURN - 1) / RELAY_FRAMES_PER_TURN
 }
+
+test "ssh viewer frames accept binary data and eof control frames, and refuse terminal resize frames" {
+    let rx: Vec<u8> = []
+    for b in masked(2, text_of("SSH-2.0-OpenSSH\r\n").view_of()) { rx.push(b) }
+    for b in masked(1, text_of(api.ssh_eof_frame()).view_of()) { rx.push(b) }
+    for b in masked(9, [3]) { rx.push(b) }
+    assert viewer_frames(mut rx, 256, true) == [.Input { bytes: text_of("SSH-2.0-OpenSSH\r\n") }, .Eof, .Ping { payload: [3] }]
+    let resize = masked(1, text_of(api.resize_frame(24, 80)).view_of())
+    let got = viewer_frames(mut resize, 256, true)
+    assert got.len() == 1 && got[0] is .Bad { code: api.CLOSE_PROTOCOL, .. }
+}

@@ -76,6 +76,8 @@ pub struct TermEntry {
     pub last_att: u64 = 1
     /// An attach asked for and not yet spent, beside the viewer there, if any.
     pub pend: Option<TermPend> = .None
+    /// True for a workspace SSH tunnel (`POST /sessions/{id}/ssh`), false for a terminal.
+    pub ssh: bool = false
 }
 
 /// An attach on its way (`TermBook.rearm`): its viewer's ticket, its node's, until when both open,
@@ -106,6 +108,7 @@ pub struct TermClosed {
     pub bytes_out: u64
     /// An ending's word (`api.Ended.word`), or `never_connected`.
     pub why: str
+    pub ssh: bool = false
 }
 
 /// What the relay thread reads of a terminal each turn of its loop.
@@ -129,6 +132,8 @@ pub struct TermOrder {
     pub att: u64 = 1
     /// The attach on its way, or 0: its node connection waits for its viewer.
     pub pend: u64 = 0
+    /// True for a workspace SSH tunnel (lossless backpressure, EOF half-close, never detaches).
+    pub ssh: bool = false
 }
 
 @derive(Eq, Show)
@@ -146,27 +151,28 @@ pub const TERM_ENDS_KEPT: u64 = 1_024
 @derive(Copy, Eq, Show)
 pub enum Full { Session, Server }
 
-/// How many terminals session `session` has, and the server in all.
-pub fn TermBook.counts(b: TermBook, session: str) -> (u64, u64) {
+/// How many entries of kind `ssh` session `session` has, and the server in all.
+pub fn TermBook.counts(b: TermBook, session: str, ssh: bool = false) -> (u64, u64) {
     let mine: u64 = 0
-    for e in b.entries { if e.session == session { mine += 1 } }
+    for e in b.entries { if e.session == session && e.ssh == ssh { mine += 1 } }
     (mine, b.entries.len())
 }
 
-/// Adds a terminal with its ticket, within the session's and the server's limits.
+/// Adds a terminal or SSH tunnel with its ticket, within the session's and the server's limits.
 pub fn TermBook.mint(mut b: TermBook, e: TermEntry) -> Result<(), Full> {
-    let (mine, all) = b.counts(e.session)
-    if mine >= api.TERMINALS_PER_SESSION { return .Err(.Session) }
+    let (mine, all) = b.counts(e.session, e.ssh)
+    let cap = if e.ssh { api.SSH_PER_SESSION } else { api.TERMINALS_PER_SESSION }
+    if mine >= cap { return .Err(.Session) }
     if all >= TERMINALS_ON_SERVER { return .Err(.Server) }
     b.entries.push(e.clone())
     .Ok(())
 }
 
 /// The terminal `id` of `session` in incarnation `inc` that a viewer may attach to again: it is
-/// connected and not ending.
+/// connected and not ending. SSH tunnels never re-attach.
 pub fn TermBook.attachable(b: TermBook, session: str, id: str, inc: i64) -> bool {
     for e in b.entries {
-        if e.id == id { return e.session == session && e.inc == inc && (e.connected || (e.detached && !e.node.is_empty())) && e.end is .None }
+        if e.id == id { return !e.ssh && e.session == session && e.inc == inc && (e.connected || (e.detached && !e.node.is_empty())) && e.end is .None }
     }
     false
 }
@@ -187,7 +193,7 @@ pub fn TermBook.rearm(mut b: TermBook, id: str, who: access.Actor, cred: Vec<u8>
     for i in 0u64..b.entries.len() {
         if b.entries[i].id != id { continue }
         let e = b.entries[i].clone()
-        if e.end is .Some(_) { return .No }
+        if e.ssh || e.end is .Some(_) { return .No }
         if e.node.is_empty() {
             if !e.connected { return .No }
             e.who = who.clone()
@@ -231,14 +237,14 @@ priv fn TermBook.detach_again(mut b: TermBook, i: u64) {
 /// once. A terminal never connected goes with a ticket spent in vain, recorded as never connected,
 /// so its place is free again; an attach on its way goes with its own. Returns the terminal it
 /// opens, and which attach.
-pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<u8>, origin_ok: bool, now_ms: u64) -> Option<(str, u64)> {
+pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<u8>, origin_ok: bool, now_ms: u64, want_ssh: bool = false) -> Option<(str, u64)> {
     if ticket.is_empty() { return .None }
     for i in 0u64..b.entries.len() {
         let e = b.entries[i].clone()
         let mine: Option<TermPend> = match e.pend { .Some(q) if q.ticket == ticket => .Some(q.clone()), _ => .None }
         if mine is .Some(p) {
             e.pend = .None
-            let fits = e.session == session && p.cred == cred && (origin_ok || !p.browser) && now_ms < p.until_ms && e.end is .None
+            let fits = e.ssh == want_ssh && e.session == session && p.cred == cred && (origin_ok || !p.browser) && now_ms < p.until_ms && e.end is .None
             if !fits {
                 b.entries[i] = e
                 return .None
@@ -266,7 +272,7 @@ pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<
         }
         if e.ticket != ticket { continue }
         e.ticket = []
-        let fits = e.session == session && e.cred == cred && (origin_ok || !e.browser) && now_ms < e.ticket_until_ms && e.end is .None
+        let fits = e.ssh == want_ssh && e.session == session && e.cred == cred && (origin_ok || !e.browser) && now_ms < e.ticket_until_ms && e.end is .None
         if !fits {
             // A connected terminal goes on without it.
             if e.connected || e.detached {
@@ -274,7 +280,7 @@ pub fn TermBook.spend(mut b: TermBook, session: str, ticket: Vec<u8>, cred: Vec<
             } else {
                 // discard: `i` indexes an entry just read, so the remove cannot fail
                 let _: Option<TermEntry> = try b.entries.remove(i)
-                b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "never_connected" })
+                b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "never_connected", ssh: e.ssh })
             }
             return .None
         }
@@ -344,7 +350,7 @@ pub fn TermBook.refused_by(mut b: TermBook, id: str, node: str, att: u64, why: s
             return true
         }
         if e.att != att || e.node_connected { return false }
-        e.refused = if why.is_empty() { "the machine could not open the terminal" } else { why.clone() }
+        e.refused = if why.is_empty() { if e.ssh { "the machine could not open the ssh tunnel" } else { "the machine could not open the terminal" } } else { why.clone() }
         e.node_ticket = []
         b.entries[i] = e
         return true
@@ -410,10 +416,10 @@ pub fn TermBook.expire(mut b: TermBook, now_ms: u64) {
         // A node that did not dial within its ticket's time: as if it had refused.
         if !e.node.is_empty() && !e.node_connected && e.refused.is_empty() && e.node_until_ms != 0 && now_ms >= e.node_until_ms {
             let k = e.clone()
-            k.refused = "the machine the workspace runs on did not open the terminal"
+            k.refused = if k.ssh { "the machine the workspace runs on did not open the ssh tunnel" } else { "the machine the workspace runs on did not open the terminal" }
             k.node_ticket = []
             if !k.connected {
-                b.push_end(TermClosed { terminal: k.id.clone(), session: k.session.clone(), person: k.who.person.clone(), org: k.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "refused" })
+                b.push_end(TermClosed { terminal: k.id.clone(), session: k.session.clone(), person: k.who.person.clone(), org: k.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "refused", ssh: k.ssh })
                 continue
             }
             kept.push(k)
@@ -435,7 +441,7 @@ pub fn TermBook.expire(mut b: TermBook, now_ms: u64) {
                 continue
             }
             if !e.taken {
-                b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "lost" })
+                b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "lost", ssh: e.ssh })
                 continue
             }
             let k = e.clone()
@@ -451,7 +457,7 @@ pub fn TermBook.expire(mut b: TermBook, now_ms: u64) {
             kept.push(k)
             continue
         }
-        b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "never_connected" })
+        b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs: 0, bytes_in: 0, bytes_out: 0, why: "never_connected", ssh: e.ssh })
     }
     b.entries = kept
 }
@@ -463,22 +469,30 @@ priv fn TermBook.push_end(mut b: TermBook, c: TermClosed) {
 }
 
 /// The session's terminals that a viewer opened, newest first, as its owner reads them.
+/// SSH tunnels are excluded: they are not browser terminals and cannot be re-attached.
 pub fn TermBook.of_session(b: TermBook, session: str) -> Vec<api.TerminalView> {
     let out: Vec<api.TerminalView> = []
     let i = b.entries.len()
     while i > 0 {
         i -= 1
         let e = b.entries[i].clone()
-        if e.session != session || !(e.connected || e.detached) || e.end is .Some(_) { continue }
+        if e.ssh || e.session != session || !(e.connected || e.detached) || e.end is .Some(_) { continue }
         out.push(api.TerminalView { terminal: e.id.clone(), attached: e.attached && !e.detached, opened_at: e.opened_at.clone(), last_key_at: e.last_key_at.clone() })
     }
     out
 }
 
-/// The connected terminals, with who views each, for the feeder to decide again.
+/// The connected terminals and SSH tunnels, with who views each, for the feeder to decide again.
 pub fn TermBook.viewers(b: TermBook) -> Vec<(str, str, access.Actor)> {
     let out: Vec<(str, str, access.Actor)> = []
     for e in b.entries { if (e.connected || e.detached) && e.end is .None { out.push((e.id.clone(), e.session.clone(), e.who.clone())) } }
+    out
+}
+
+/// As `viewers`, carrying whether each entry is an SSH tunnel (`true`) or a terminal (`false`).
+pub fn TermBook.viewers_with_kind(b: TermBook) -> Vec<(str, str, access.Actor, bool)> {
+    let out: Vec<(str, str, access.Actor, bool)> = []
+    for e in b.entries { if (e.connected || e.detached) && e.end is .None { out.push((e.id.clone(), e.session.clone(), e.who.clone(), e.ssh)) } }
     out
 }
 
@@ -513,7 +527,7 @@ pub fn TermBook.orders(b: TermBook) -> Vec<TermOrder> {
     // So is one with an attach on its way: the relay keeps that attach's node connection for it.
     for e in b.entries {
         let pend = match e.pend { .Some(p) => p.att, .None => 0 }
-        if e.connected || e.node_connected || pend != 0 { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end, node: !e.node.is_empty(), refused: e.refused.clone(), closed: e.closing, said: e.said.clone(), said_ms: e.said_ms, att: e.att, pend }) }
+        if e.connected || e.node_connected || pend != 0 { out.push(TermOrder { id: e.id.clone(), checked: e.checked, end: e.end, node: !e.node.is_empty(), refused: e.refused.clone(), closed: e.closing, said: e.said.clone(), said_ms: e.said_ms, att: e.att, pend, ssh: e.ssh }) }
     }
     out
 }
@@ -550,7 +564,7 @@ pub fn TermBook.closed(mut b: TermBook, id: str, now_ms: u64, bytes_in: u64, byt
     for e in b.entries {
         if e.id != id { kept.push(e.clone()); continue }
         let secs = if now_ms > e.opened_ms { (now_ms - e.opened_ms) / 1_000 } else { 0 }
-        b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs, bytes_in, bytes_out, why: why.clone() })
+        b.push_end(TermClosed { terminal: e.id.clone(), session: e.session.clone(), person: e.who.person.clone(), org: e.who.org.clone(), secs, bytes_in, bytes_out, why: why.clone(), ssh: e.ssh })
     }
     b.entries = kept
 }
@@ -618,7 +632,7 @@ pub fn TermBook.detached(mut b: TermBook, id: str, att: u64, now_ms: u64, bytes_
             b.detach_again(i)
             return
         }
-        if e.node.is_empty() || e.end is .Some(_) || !e.refused.is_empty() {
+        if e.ssh || e.node.is_empty() || e.end is .Some(_) || !e.refused.is_empty() {
             b.closed(id, now_ms, bytes_in, bytes_out, "closed")
             return
         }

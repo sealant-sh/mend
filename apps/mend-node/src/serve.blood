@@ -494,6 +494,32 @@ priv fn on_server(q: telemetry.export.Queue, mut c: Chan, mut d: Desk, inboxes: 
                 put(mut c, .TerminalRefused { session: session.clone(), id: id.clone(), why: refused, att })
             }
         },
+        .Ssh { session, id, inc, ticket, pubkey } => {
+            let why = terminal_problem(d.root, session, inc)
+            let key = api.validate_ssh_pubkey(pubkey)
+            let refused = if !why.is_empty() { why } else if key is .Err(kwhy) { kwhy.clone() } else {
+                let ws = session_workspace(d.root, session)
+                let rec: Option<WorkspaceRecord> = load_workspace(workspace_dir(d.root, ws)) ?? .None
+                let user = match rec { .Some(r) => r.user.clone(), .None => "" }
+                let env = ssh_base_env(user, env_of(env_held(d, session)))
+                let normalized = match key { .Ok(k) => k, .Err(_) => "" }
+                let job = TermJob { kind: "ssh", session: session.clone(), id: id.clone(), ws, inc, user, ticket, pubkey: normalized, att: 1, env }
+                let full = "this machine has ${nodeproto.TERMINALS_ON_NODE} terminals and ssh tunnels open, its most: close one first"
+                if terminals_here(d) >= nodeproto.TERMINALS_ON_NODE { full } else {
+                    match std.sync.Channel.try_send(terms, move job) {
+                        .Ok(()) => {
+                            d.terminals.push(id.clone())
+                            ""
+                        },
+                        .Err(_) => full,
+                    }
+                }
+            }
+            if !refused.is_empty() {
+                std.Log.log(.Info, "node.ssh", "an ssh tunnel was refused: $refused", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.TERMINAL_ID, id), .Str(telemetry.REASON, "refused")])
+                put(mut c, .TerminalRefused { session: session.clone(), id: id.clone(), why: refused, att: 1 })
+            }
+        },
         // Applied before the next message is read: every kept repository not on it is gone before
         // this node takes a `Run` after it.
         .Kept { kept } => {
@@ -926,7 +952,7 @@ priv fn run_link(q: telemetry.export.Queue, cfg: Serve, srv: Server, token_file:
         let marks: Vec<nodeproto.Mark> = []
         // The terminals this machine holds, for the server to decide again.
         let tmarks: Vec<nodeproto.TermMark> = []
-        for r in term_records(d.root) { if tmarks.len() < nodeproto.MAX_TERM_MARKS { tmarks.push(nodeproto.TermMark { session: r.session.clone(), id: r.id.clone(), inc: r.inc, attached: r.attached }) } }
+        for r in term_records(d.root) { if !r.ssh && tmarks.len() < nodeproto.MAX_TERM_MARKS { tmarks.push(nodeproto.TermMark { session: r.session.clone(), id: r.id.clone(), inc: r.inc, attached: r.attached }) } }
         let ids: Vec<str> = []
         for id in d.books.keys_view() { ids.push(id.clone()) }
         // Which workspaces are here, and which run: one call to the runtime for all of them (one

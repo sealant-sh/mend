@@ -69,6 +69,7 @@ priv fn every_to_node() -> Vec<ToNode> {
         .Kept { kept: [] },
         .Kept { kept: [Kept { project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378", repo: "/srv/src/app" }, Kept { project: "0d4e61a2-53d6-4eaa-bb6f-9afad67cc378", repo: "https://git.test/acme/app.git" }] },
         .Terminal { session: S, id: "0123456789abcdef", inc: 2, rows: 24, cols: 80, ticket: TermTicket { value: T64 }, attach: true },
+        .Ssh { session: S, id: "0123456789abcdef", inc: 2, ticket: TermTicket { value: T64 }, pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestKey00000000000000000000000000000000" },
         .TerminalStop { session: S, id: "0123456789abcdef", why: "access" },
         .Beat,
     ]
@@ -348,8 +349,13 @@ test "a terminal's messages carry its id, its size and a ticket that never shows
     assert ToNode.Terminal { session: S, id: "0123456789abcdef", inc: 1, rows: 24, cols: 80, ticket: TermTicket { value: "short" } }.problem() == .Some("ticket")
     assert ToServer.TerminalRefused { session: S, id: "nope", why: "" }.problem() == .Some("terminal")
     // The terminal's own frames, both ways.
-    let ins: Vec<TermIn> = [.Input { data: [1, 2, 3] }, .Resize { rows: 30, cols: 100 }, .Beat, .Taken]
+    let ins: Vec<TermIn> = [.Input { data: [1, 2, 3] }, .Resize { rows: 30, cols: 100 }, .CloseInput, .Beat, .Taken]
     for m in ins { assert decode_term_in(encode_term_in(m).view_of())? == m && m.problem() is .None }
+    let ssh_ok = ToNode.Ssh { session: S, id: "0123456789abcdef", inc: 1, ticket: TermTicket { value: T64 }, pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestKey00000000000000000000000000000000" }
+    assert ssh_ok.problem() is .None && ssh_ok.session() == S && !std.text.show(ssh_ok).contains(T64)
+    assert ToNode.Ssh { session: S, id: "0123456789abcdef", inc: 1, ticket: TermTicket { value: T64 }, pubkey: "" }.problem() == .Some("pubkey")
+    assert ToNode.Ssh { session: S, id: "0123456789abcdef", inc: 0, ticket: TermTicket { value: T64 }, pubkey: "ssh-ed25519 AAAA" }.problem() == .Some("ssh")
+    assert ToNode.Ssh { session: S, id: "0123456789abcdef", inc: 1, ticket: TermTicket { value: "short" }, pubkey: "ssh-ed25519 AAAA" }.problem() == .Some("ticket")
     let outs: Vec<TermOut> = [.Output { data: [104, 105] }, .Exited { code: 3 }, .Exited { signal: 9 }, .Failed { why: "the guest is gone" }, .Ended { why: "idle" }, .Beat, .Replay { bytes: 4_096 }, .Live]
     for m in outs { assert decode_term_out(encode_term_out(m).view_of())? == m && m.problem() is .None }
     let big: Vec<u8> = []

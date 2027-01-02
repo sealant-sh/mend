@@ -357,6 +357,8 @@ pub shareable service Hub {
     fn unmint_terminal(id: str)
     /// Spends a ticket, on the reactor: the terminal it opens.
     fn spend_ticket(session: str, ticket: Vec<u8>, cred: Vec<u8>, origin_ok: bool, now_ms: u64) -> Option<(str, u64)>
+    /// Spends an SSH ticket, on the reactor: the SSH tunnel it opens.
+    fn spend_ssh_ticket(session: str, ticket: Vec<u8>, cred: Vec<u8>, origin_ok: bool, now_ms: u64) -> Option<(str, u64)>
     fn terminals_of(session: str) -> Vec<api.TerminalView>
     /// How many terminals there are, and how many a viewer is connected to, for `/metrics`.
     fn terminal_counts() -> (u64, u64)
@@ -369,6 +371,8 @@ pub shareable service Hub {
     fn take_terminal_fd() -> Option<(i32, str, u64, Vec<u8>)>
     /// The connected terminals and who views each, for the feeder.
     fn terminal_viewers() -> Vec<(str, str, access.Actor)>
+    /// As `terminal_viewers`, with whether each entry is an SSH tunnel.
+    fn terminal_viewers_with_kind() -> Vec<(str, str, access.Actor, bool)>
     fn terminal_decided(id: str, allowed: bool, now_ms: u64)
     /// Terminal `id`'s viewer went without closing it: detached, its shell on.
     fn terminal_detached(id: str, att: u64, now_ms: u64, bytes_in: u64, bytes_out: u64)
@@ -1076,8 +1080,13 @@ pub layer mend.server.Hub.Memory: Hub {
         })
     }
     fn spend_ticket(session: str, ticket: Vec<u8>, cred: Vec<u8>, origin_ok: bool, now_ms: u64) -> Option<(str, u64)> {
-        let spent = std.sync.Shared.with_mutex(st, { mut s => s.terms.spend(session, ticket, cred, origin_ok, now_ms) })
+        let spent = std.sync.Shared.with_mutex(st, { mut s => s.terms.spend(session, ticket, cred, origin_ok, now_ms, false) })
         // Its viewer's first byte waits for the feeder's check: wake it.
+        if spent is .Some(_) { feeder_bell.store(1, .Release) }
+        spent
+    }
+    fn spend_ssh_ticket(session: str, ticket: Vec<u8>, cred: Vec<u8>, origin_ok: bool, now_ms: u64) -> Option<(str, u64)> {
+        let spent = std.sync.Shared.with_mutex(st, { mut s => s.terms.spend(session, ticket, cred, origin_ok, now_ms, true) })
         if spent is .Some(_) { feeder_bell.store(1, .Release) }
         spent
     }
@@ -1118,6 +1127,7 @@ pub layer mend.server.Hub.Memory: Hub {
         })
     }
     fn terminal_viewers() -> Vec<(str, str, access.Actor)> { std.sync.Shared.with_mutex(st, { mut s => s.terms.viewers() }) }
+    fn terminal_viewers_with_kind() -> Vec<(str, str, access.Actor, bool)> { std.sync.Shared.with_mutex(st, { mut s => s.terms.viewers_with_kind() }) }
     fn terminal_decided(id: str, allowed: bool, now_ms: u64) {
         let rang = std.sync.Shared.with_mutex(st, { mut s =>
             match s.terms.decided(id, allowed, now_ms) {

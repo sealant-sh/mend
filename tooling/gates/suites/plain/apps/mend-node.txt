@@ -117,6 +117,7 @@ node.records survive encoding, and a torn last record is left out
 node.request keys name the process that asked and the agent's own id, and nothing else
 node.room is made in what is kept together, least recently used first, and only a kept pack's own fault drops it
 node.scan_standbys finds ready, dead, half-booted, and orphan b-* dirs while excluding bound workspaces
+node.ssh environment merges workspace, project, and proxy defaults without TERM or multiline secrets
 node.the agent starts with the project's variables and secrets, and starts again only for another revision
 node.the agents a session remembers survive a node restart, and records from before them still read
 node.the bridge's host and port come from an https address alone, with no login in it
@@ -137,6 +138,7 @@ node.the scripts the node runs in the guest hold no NUL byte: an argument of a p
 node.the shells of a save's stop are stopped all at once, their exits heard, and waited for once
 node.the way out goes with a failure over the turn's own model, and not with every failure
 node.two skills that would be linked under one name are neither linked, the clash said for each
+node.unattached ssh records are swept immediately as lost instead of waiting ten minutes
 node.what a proxy is given again, as it was, is said once; a change in it is said
 node.what a start queues for the background comes back once, one for each pair, and a record that names no process of ours ends none
 node.what the links script found the person's is read back path by path, any byte but NUL in one

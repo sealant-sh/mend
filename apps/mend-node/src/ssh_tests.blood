@@ -1,0 +1,30 @@
+namespace node
+
+test "ssh environment merges workspace, project, and proxy defaults without TERM or multiline secrets" {
+    let base = ssh_base_env("agent", ["APP_PORT=8080", "LANG=en_US.UTF-8", "PEM=line1\nline2"])
+    for v in base { assert !v.starts_with("TERM=") && !v.starts_with("PAGER=") }
+    let proxy = parse_proxy_env("HTTPS_PROXY=http://127.0.0.1:3128\nSSL_CERT_FILE=/etc/ssl/mend.pem\nAPP_PORT=9999\n\n")
+    let (merged, dropped) = merge_ssh_env(base, proxy)
+    assert dropped == 1
+    assert merged.contains("HOME=/home/agent")
+    assert merged.contains("APP_PORT=8080")
+    assert !merged.contains("APP_PORT=9999")
+    assert merged.contains("LANG=en_US.UTF-8")
+    assert !merged.contains("LANG=C.UTF-8")
+    assert merged.contains("HTTPS_PROXY=http://127.0.0.1:3128")
+    assert merged.contains("SSL_CERT_FILE=/etc/ssl/mend.pem")
+    let cfg = api.format_sshd_config("/run/mend-ssh/host_ed25519", "/run/mend-ssh/auth-abc", merged)
+    assert cfg is .Ok(_)
+    assert ssh_process("0123456789abcdef") == "ssh-0123456789abcdef"
+    assert term_process("0123456789abcdef", true) == "ssh-0123456789abcdef"
+    assert term_process("0123456789abcdef", false) == "term-0123456789abcdef"
+}
+
+test "unattached ssh records are swept immediately as lost instead of waiting ten minutes" {
+    let r = TermRecord { id: "0123456789abcdef", session: "s1", ws: "ws1", inc: 1, opened_ms: 1_000, attached: false, ssh: true }
+    let (_, why) = sweep_step(r, 2_000)
+    assert why == "lost"
+    let attached = TermRecord { id: "0123456789abcdef", session: "s1", ws: "ws1", inc: 1, opened_ms: 1_000, attached: true, ssh: true }
+    let (_, why2) = sweep_step(attached, 2_000)
+    assert why2.is_empty()
+}

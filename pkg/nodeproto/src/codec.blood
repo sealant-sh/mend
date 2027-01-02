@@ -371,6 +371,12 @@ pub fn ToNode.problem(m: ToNode) -> Option<str> {
         .TerminalStop { session, id, why } => if is_uuid(session) && is_terminal_id(id) && term_word(why) { .None } else { .Some("terminal") },
         .StandbyWarm { name, image } => if standby_name_ok(name) && !image.is_empty() && image.len() <= MAX_REPO { .None } else { .Some("standby") },
         .StandbyRetire { name, token } => if standby_name_ok(name) && token > 0 { .None } else { .Some("standby") },
+        .Ssh { session, id, inc, ticket, pubkey } => {
+            if !is_uuid(session) || !is_terminal_id(id) || inc == 0 { return .Some("ssh") }
+            if ticket.value.len() != 64 || !all_hex(ticket.value) { return .Some("ticket") }
+            if pubkey.is_empty() || pubkey.len() > 4_096 { return .Some("pubkey") }
+            .None
+        },
         .Run { session, turn, prompt, repo, thread, agent, trace, repo_was, project, repos, workspace, .. } => {
             if !workspace.is_empty() && !workspace_name_ok(workspace) { return .Some("workspace") }
             if !project.is_empty() && !is_uuid(project) { return .Some("project") }
@@ -465,7 +471,7 @@ pub fn ToNode.session(m: ToNode) -> str {
     match m {
         .Welcome { .. } | .Beat | .Reports { .. } | .Kept { .. } | .StandbyWarm { .. } | .StandbyRetire { .. } => "",
         .Run { session, .. } | .Interrupt { session, .. } | .Ack { session, .. } | .Ask { session, .. } | .Stop { session, .. } | .Moved { session } | .Export { session, .. } | .Noop { session, .. } | .Mark { session, .. } | .Answer { session, .. } | .Login { session, .. } | .Git { session, .. } | .Network { session, .. } | .Env { session, .. } | .Tools { session, .. } => session.clone(),
-        .Terminal { session, .. } | .TerminalStop { session, .. } => session.clone(),
+        .Terminal { session, .. } | .TerminalStop { session, .. } | .Ssh { session, .. } => session.clone(),
     }
 }
 
@@ -530,7 +536,7 @@ pub fn TermIn.problem(m: TermIn) -> Option<str> {
     match m {
         .Input { data } => if data.len() <= MAX_TERM_BYTES { .None } else { .Some("input") },
         .Resize { rows, cols } => if rows >= 1 && rows <= 500 && cols >= 1 && cols <= 1_000 { .None } else { .Some("size") },
-        .Beat | .Taken => .None,
+        .Beat | .Taken | .CloseInput => .None,
     }
 }
 

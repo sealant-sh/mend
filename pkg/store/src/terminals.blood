@@ -42,6 +42,31 @@ pub fn terminal_opened(g: access.Grant, id: str, terminal: str, rows: u64, cols:
     })?
 }
 
+/// Where session `id`'s workspace runs now, for an SSH tunnel: same checks as `terminal_place`,
+/// gated by `access.Action.OpenSsh`.
+pub fn ssh_place(g: access.Grant, id: str) -> Option<TermPlace> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OpenSsh || g.subject() != id { return .None }
+    sql"SELECT w.node_id AS node, w.inc FROM sessions s JOIN workspaces w ON w.session_id = s.id AND w.node_id = s.node_id WHERE s.id = $id::uuid AND s.deleted_at IS NULL AND s.save_state = 'live' AND s.node_id <> '' AND w.removal = 'none' AND NOT w.discarded AND NOT w.forgotten".query_opt<TermPlace>()?
+}
+
+/// Whether session `id` is open to a stand-in SSH tunnel (tests only, `MEND_SERVER_TEST_TERMINALS`).
+pub fn ssh_stand_in(g: access.Grant, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OpenSsh || g.subject() != id { return false }
+    sql"SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL AND save_state = 'live')".scalar<bool>()?
+}
+
+/// Writes `ssh.opened` for SSH tunnel `ssh` of session `id`, under the session's lock and `g`
+/// decided again there. `false` when the session is gone or `g` no longer stands.
+pub fn ssh_opened(g: access.Grant, id: str, ssh: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OpenSsh || g.subject() != id { return false }
+    sql.tx({ mut tx =>
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $id::uuid AND deleted_at IS NULL FOR UPDATE")? else { return false }
+        if !hold(tx, g)? { return false }
+        audit(tx, g.org(), g.person(), api.AuditAction.SshOpened, id, sql"jsonb_build_object('ssh', $ssh::text)")?
+        true
+    })?
+}
+
 /// What a terminal's end records: how long it was open, the bytes each way, and why it ended.
 @derive(Eq, Show)
 pub struct TermEnd {
@@ -53,10 +78,11 @@ pub struct TermEnd {
     pub bytes_in: u64
     pub bytes_out: u64
     pub why: str
+    pub ssh: bool = false
 }
 
-/// Writes `terminal.closed` for each terminal that ended, in one transaction: the server's own
-/// record of what its owner opened, written whatever became of their access since.
+/// Writes `terminal.closed` (or `ssh.closed` when `e.ssh` is true) for each ended entry, in one
+/// transaction: the server's own record of what its owner opened.
 pub fn terminals_closed(ends: Vec<TermEnd>) needs { sql.Db } fails { sql.Error } {
     if ends.is_empty() { return }
     sql.tx({ mut tx =>
@@ -64,19 +90,25 @@ pub fn terminals_closed(ends: Vec<TermEnd>) needs { sql.Db } fails { sql.Error }
             let secs = e.secs.to_i64()
             let bin = e.bytes_in.to_i64()
             let bout = e.bytes_out.to_i64()
-            audit(tx, e.org, e.person, api.AuditAction.TerminalClosed, e.session, sql"jsonb_build_object('terminal', ${e.terminal}::text, 'seconds', $secs::bigint, 'bytes_in', $bin::bigint, 'bytes_out', $bout::bigint, 'why', ${e.why}::text)")?
+            if e.ssh {
+                audit(tx, e.org, e.person, api.AuditAction.SshClosed, e.session, sql"jsonb_build_object('ssh', ${e.terminal}::text, 'seconds', $secs::bigint, 'bytes_in', $bin::bigint, 'bytes_out', $bout::bigint, 'why', ${e.why}::text)")?
+            } else {
+                audit(tx, e.org, e.person, api.AuditAction.TerminalClosed, e.session, sql"jsonb_build_object('terminal', ${e.terminal}::text, 'seconds', $secs::bigint, 'bytes_in', $bin::bigint, 'bytes_out', $bout::bigint, 'why', ${e.why}::text)")?
+            }
         }
     })?
 }
 
-/// Writes `terminal.closed` as `server_lost` for every terminal opened in the last two days that
-/// has none and is not in `keep`: a server that died ended them with nothing written. Run once by
-/// a server that holds the engine lease, late enough after its start that every node holding a
-/// terminal has said so in its hello and been kept (`keep`). Returns how many.
+/// Writes `terminal.closed` (and `ssh.closed`) as `server_lost` for every terminal or SSH tunnel
+/// opened in the last two days that has none and is not in `keep`: a server that died ended them
+/// with nothing written. Run once by a server that holds the engine lease. Returns how many.
 pub fn terminals_lost(keep: Vec<str> = []) -> u64 needs { sql.Db } fails { sql.Error } {
     let kept = std.json.encode(keep)
-    let n = sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) SELECT o.organization_id, o.actor_id, 'terminal.closed', o.subject, jsonb_build_object('terminal', o.detail->>'terminal', 'seconds', 0, 'bytes_in', 0, 'bytes_out', 0, 'why', 'server_lost') FROM audit_events o WHERE o.action = 'terminal.opened' AND o.at > now() - interval '2 days' AND NOT (o.detail->>'terminal' IN (SELECT jsonb_array_elements_text($kept::jsonb))) AND NOT EXISTS (SELECT 1 FROM audit_events c WHERE c.action = 'terminal.closed' AND c.at >= o.at AND c.detail->>'terminal' = o.detail->>'terminal')".exec()?
-    if n < 0 { 0 } else { n.to_u64() }
+    let n1 = sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) SELECT o.organization_id, o.actor_id, 'terminal.closed', o.subject, jsonb_build_object('terminal', o.detail->>'terminal', 'seconds', 0, 'bytes_in', 0, 'bytes_out', 0, 'why', 'server_lost') FROM audit_events o WHERE o.action = 'terminal.opened' AND o.at > now() - interval '2 days' AND NOT (o.detail->>'terminal' IN (SELECT jsonb_array_elements_text($kept::jsonb))) AND NOT EXISTS (SELECT 1 FROM audit_events c WHERE c.action = 'terminal.closed' AND c.at >= o.at AND c.detail->>'terminal' = o.detail->>'terminal')".exec()?
+    let n2 = sql"INSERT INTO audit_events (organization_id, actor_id, action, subject, detail) SELECT o.organization_id, o.actor_id, 'ssh.closed', o.subject, jsonb_build_object('ssh', o.detail->>'ssh', 'seconds', 0, 'bytes_in', 0, 'bytes_out', 0, 'why', 'server_lost') FROM audit_events o WHERE o.action = 'ssh.opened' AND o.at > now() - interval '2 days' AND NOT EXISTS (SELECT 1 FROM audit_events c WHERE c.action = 'ssh.closed' AND c.at >= o.at AND c.detail->>'ssh' = o.detail->>'ssh')".exec()?
+    let a = if n1 < 0 { 0u64 } else { n1.to_u64() }
+    let b = if n2 < 0 { 0u64 } else { n2.to_u64() }
+    a + b
 }
 
 /// Who opened terminal `id`, and in which organization, from the server's own `terminal.opened`

@@ -29,6 +29,9 @@ priv const RELAY_TOUCH_MS: u64 = 1_000
 /// The most a viewer sends in one second, far more than any paste: past it, it is not read
 /// until the next second, so one that sends as fast as it can takes no more of the thread.
 pub const RELAY_INPUT_PER_SECOND: u64 = 4_194_304
+/// Higher per-second input bound for SSH tunnels (SFTP / editor server uploads), still fair
+/// because each loop iteration reads at most `RELAY_READ_PER_TURN` and pauses on backpressure.
+pub const RELAY_SSH_INPUT_PER_SECOND: u64 = 67_108_864
 
 /// The most a node connection waiting for its viewer takes in: an attach's replay, at most
 /// `nodeproto.REPLAY_MAX_BYTES`, its frames, and a little of what came live after it. Past it the
@@ -112,6 +115,7 @@ priv fn NodeEnd.flush(mut n: NodeEnd) -> bool needs { std.sys.Net } {
 pub enum Inbound {
     Input { bytes: Vec<u8> }
     Resize { rows: u64, cols: u64 }
+    Eof
     Ping { payload: Vec<u8> }
     Pong
     /// The viewer closes, with its code (1005 for none).
@@ -124,7 +128,7 @@ pub enum Inbound {
 /// ended and cutting `rx` once: a partial frame, and any past `max`, stay for later. A client's
 /// frames must be masked and whole (no fragments); a binary frame is at most
 /// `api.TERMINAL_INPUT_MAX`. Stops at the first close or bad frame.
-pub fn viewer_frames(mut rx: Vec<u8>, max: u64) -> Vec<Inbound> {
+pub fn viewer_frames(mut rx: Vec<u8>, max: u64, ssh: bool = false) -> Vec<Inbound> {
     let out: Vec<Inbound> = []
     let at: u64 = 0
     let stop = false
@@ -143,9 +147,16 @@ pub fn viewer_frames(mut rx: Vec<u8>, max: u64) -> Vec<Inbound> {
                         2 => out.push(.Input { bytes: frame.payload.clone() }),
                         1 => {
                             let text = (std.text.from_utf8_slice(frame.payload.view_of()) ?? "").clone()
-                            match api.read_control(text) {
-                                .Ok(.Resize { rows, cols }) => out.push(.Resize { rows, cols }),
-                                .Err(why) => { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: why.clone() }); stop = true },
+                            if ssh {
+                                match api.read_ssh_control(text) {
+                                    .Ok(()) => out.push(.Eof),
+                                    .Err(why) => { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: why.clone() }); stop = true },
+                                }
+                            } else {
+                                match api.read_control(text) {
+                                    .Ok(.Resize { rows, cols }) => out.push(.Resize { rows, cols }),
+                                    .Err(why) => { out.push(.Bad { code: api.CLOSE_PROTOCOL, why: why.clone() }); stop = true },
+                                }
                             }
                         },
                         8 => {
@@ -221,6 +232,8 @@ priv struct Viewer {
     /// What its node said on its channel of the shell's end, and when (`TermBook.ended_by`).
     said: str = ""
     said_ms: u64 = 0
+    /// True for a workspace SSH tunnel: lossless backpressure, EOF half-close, never detaches.
+    ssh: bool = false
 }
 
 priv fn relay_recv(raw: i32, mut into: std.bytes.Bytes, max: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
@@ -256,15 +269,16 @@ priv fn Viewer.queue(mut v: Viewer, frame: std.bytes.Bytes) {
     v.out.push_bytes(frame.view_of())
 }
 
-/// Terminal bytes for the viewer, in frames of at most `api.TERMINAL_OUTPUT_MAX`; skipped while
-/// it is too far behind.
+/// Terminal or SSH bytes for the viewer, in frames of at most `api.TERMINAL_OUTPUT_MAX`.
+/// Terminals drop output while behind (`skipped`); SSH tunnels are lossless and pause reads
+/// upstream instead.
 priv fn Viewer.bytes(mut v: Viewer, b: [u8]) {
     if b.is_empty() { return }
-    if v.behind() {
+    if !v.ssh && v.behind() {
         v.skipped += b.len()
         return
     }
-    v.say_skipped()
+    if !v.ssh { v.say_skipped() }
     let at: u64 = 0
     while at < b.len() {
         let n = std.num.min(b.len() - at, api.TERMINAL_OUTPUT_MAX)
@@ -279,7 +293,7 @@ priv fn Viewer.text(mut v: Viewer, t: str) { v.queue(http.ws_encode_frame(true, 
 /// Says what was skipped, once the viewer can take it: at once, so a screen that lost its last
 /// lines never looks whole.
 priv fn Viewer.say_skipped(mut v: Viewer) {
-    if v.skipped == 0 || v.behind() { return }
+    if v.ssh || v.skipped == 0 || v.behind() { return }
     v.queue(http.ws_encode_frame(true, 1, std.bytes.of_str(api.skipped_frame(v.skipped)).view_of(), .None))
     v.skipped = 0
 }
@@ -320,17 +334,44 @@ priv fn Viewer.resized(mut v: Viewer, rows: u64, cols: u64, now: u64) {
     v.said(outs, now)
 }
 
-/// Reads what the node sent for this terminal, at most a turn's worth, and gives it to the
-/// viewer. Returns whether anything came.
-priv fn Viewer.from_node(mut v: Viewer, now: u64) -> bool needs { std.Log, std.sys.Net } {
+/// Half-closes the SSH tunnel's standard input on the node without closing its stdout.
+priv fn Viewer.eof(mut v: Viewer, now: u64) {
+    if !v.on_node { return }
+    let held = v.node.take()
+    match move held {
+        .Some(n) => {
+            let nn = n
+            let put = nn.put(.CloseInput)
+            v.node = .Some(move nn)
+            if !put { v.end(api.CLOSE_FAILED, "the server could not pass that on", .None, "failed", now) }
+        },
+        .None => (),
+    }
+}
+
+/// Reads what the node sent for this terminal or SSH tunnel, at most a turn's worth, and gives it
+/// to the viewer. Returns whether anything came.
+priv fn Viewer.from_node(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.sys.Net, std.sys.Clock } {
     let held = v.node.take()
     let .Some(nn) = move held else { return false }
+    // SSH is lossless: when the client falls behind, pause reading from the node so TCP flow
+    // control pushes back to mend-node and mend-guest instead of dropping bytes.
+    if v.ssh && v.behind() {
+        nn.heard_ms = now
+        let there = nn.beat(now)
+        v.node = .Some(move nn)
+        if !there && v.closing_ms == 0 {
+            v.end(api.CLOSE_FAILED, "the machine's connection for this ssh tunnel went silent", .None, "node_gone", now)
+            return true
+        }
+        return false
+    }
     let before = nn.heard_ms
     let open = nn.take_in(now)
     let there = nn.beat(now)
     let busy = nn.heard_ms != before
     let frames: u64 = 0
-    while frames < RELAY_FRAMES_PER_TURN && v.closing_ms == 0 {
+    while frames < RELAY_FRAMES_PER_TURN && v.closing_ms == 0 && !(v.ssh && v.behind()) {
         let next = try nn.dec.next()
         let body = match move next {
             .Ok(.Some(b)) => b,
@@ -351,13 +392,27 @@ priv fn Viewer.from_node(mut v: Viewer, now: u64) -> bool needs { std.Log, std.s
             break
         }
         match m {
-            .Output { data } => v.bytes(data.view_of()),
+            .Output { data } => {
+                v.bytes(data.view_of())
+                if v.ssh && !data.is_empty() && now >= v.touched_ms + RELAY_TOUCH_MS {
+                    Hub.terminal_touched(v.id, wall_text(), true, now)
+                    v.touched_ms = now
+                }
+            },
             .Exited { code, signal } => {
-                let status: i64 = if signal != 0 { 128 + signal } else { code }
-                v.end(api.Ended.Exit.close_code(), "the shell exited", .Some((api.Ended.Exit, .Some(status))), "exit", now)
+                if v.ssh {
+                    if code == 0 && signal == 0 {
+                        v.end(1000, "", .None, "exit", now)
+                    } else {
+                        v.end(api.Ended.Exit.close_code(), "sshd exited", .None, "exit", now)
+                    }
+                } else {
+                    let status: i64 = if signal != 0 { 128 + signal } else { code }
+                    v.end(api.Ended.Exit.close_code(), "the shell exited", .Some((api.Ended.Exit, .Some(status))), "exit", now)
+                }
             },
             .Failed { why } => {
-                std.Log.log(.Warn, "server.terminal", "a machine could not go on with a terminal: $why", [.Str(telemetry.TERMINAL_ID, v.id), .Str(telemetry.REASON, "failed")])
+                std.Log.log(.Warn, if v.ssh { "server.ssh" } else { "server.terminal" }, "a machine could not go on with a terminal: $why", [.Str(telemetry.TERMINAL_ID, v.id), .Str(telemetry.REASON, "failed")])
                 v.end(api.CLOSE_FAILED, why, .None, "failed", now)
             },
             .Ended { why } => {
@@ -366,8 +421,8 @@ priv fn Viewer.from_node(mut v: Viewer, now: u64) -> bool needs { std.Log, std.s
             },
             .Beat => (),
             // An attach: the viewer resets, takes the shell's recent output, then what is live.
-            .Replay { bytes } => v.text(api.replay_frame(bytes)),
-            .Live => v.text(api.live_frame()),
+            .Replay { bytes } => if !v.ssh { v.text(api.replay_frame(bytes)) },
+            .Live => if !v.ssh { v.text(api.live_frame()) },
         }
     }
     v.node = .Some(move nn)
@@ -406,7 +461,7 @@ priv fn Viewer.end_as_said(mut v: Viewer, now: u64) {
 /// and small, whatever it had queued before.
 priv fn Viewer.end(mut v: Viewer, code: u16, reason: str, ended: Option<(api.Ended, Option<i64>)>, why: str, now: u64) {
     if v.closing_ms != 0 || v.done { return }
-    if ended is .Some((e, status)) { v.text(api.ended_frame(e, status)) }
+    if !v.ssh && ended is .Some((e, status)) { v.text(api.ended_frame(e, status)) }
     v.queue(close_frame(code, reason))
     v.closing_ms = now + RELAY_CLOSE_MS
     v.why = why.clone()
@@ -437,7 +492,8 @@ priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.s
         v.input_ms = now
         v.input_bytes = 0
     }
-    if v.input_bytes >= RELAY_INPUT_PER_SECOND { return false }
+    let limit = if v.ssh { RELAY_SSH_INPUT_PER_SECOND } else { RELAY_INPUT_PER_SECOND }
+    if v.input_bytes >= limit { return false }
     let busy = false
     if v.rx.len() < RELAY_READ_PER_TURN {
         let buf = std.bytes.Bytes.new()
@@ -465,7 +521,7 @@ priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.s
         }
     }
     if v.rx.is_empty() { return busy }
-    for f in viewer_frames(mut v.rx, RELAY_FRAMES_PER_TURN) {
+    for f in viewer_frames(mut v.rx, RELAY_FRAMES_PER_TURN, v.ssh) {
         // Once it ends, nothing more it sent is acted on: what it typed after the end reaches no
         // shell, and is answered with nothing after the close.
         if v.closing_ms != 0 || v.done { break }
@@ -479,6 +535,7 @@ priv fn Viewer.read(mut v: Viewer, now: u64) -> bool needs { std.Log, Hub, std.s
                 }
             },
             .Resize { rows, cols } => v.resized(rows, cols, now),
+            .Eof => v.eof(now),
             // Only the last ping is answered: a client that pings and never reads is owed one.
             .Ping { payload } => v.pong = .Some(payload.clone()),
             .Pong => (),
@@ -543,6 +600,7 @@ priv fn Viewer.turn(mut v: Viewer, order: Option<TermOrder>, now: u64) -> bool n
             }
             v.checked = o.checked
             v.on_node = o.node
+            v.ssh = o.ssh
             v.said = o.said.clone()
             v.said_ms = o.said_ms
             // Said on the channel and not on the terminal's own connection within its time: ended
@@ -711,7 +769,7 @@ pub fn run_relay(handle: http.ServerHandle) needs { std.Log, Hub, std.sys.Net, s
             if vs[i].node is .Some(n) { std.sys.Net.close_quiet(std.os.from_raw(n.raw)) }
             if !vs[i].replaced {
                 let why = if vs[i].why.is_empty() { "closed" } else { vs[i].why.clone() }
-                if vs[i].on_purpose {
+                if vs[i].on_purpose || (vs[i].ssh && detaches(why)) {
                     Hub.terminal_closed_on_purpose(vs[i].id, vs[i].att, now, vs[i].bytes_in, vs[i].bytes_out)
                 } else if vs[i].on_node && detaches(why) {
                     Hub.terminal_detached(vs[i].id, vs[i].att, now, vs[i].bytes_in, vs[i].bytes_out)

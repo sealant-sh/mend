@@ -1,0 +1,419 @@
+namespace node
+
+// Workspace SSH on this machine (Phase 4.3c). The server sends `ToNode.Ssh` on the node channel;
+// the link thread checks the workspace incarnation and hands a `TermJob { kind: "ssh" }` to one of
+// the terminal workers. The worker connects to the guest, dials `nodeproto.TERMINAL_PATH`, ensures
+// the per-incarnation `/run/mend-ssh/host_ed25519` exists, writes `0600` per-connection
+// `/run/mend-ssh/{auth,config}-<id>`, starts unprivileged `/usr/sbin/sshd -i -e -f ...` over
+// `guestproto.Io.Stream`, relays raw SSH bytes losslessly (stdout only; stderr is logged), handles
+// `TermIn.CloseInput` half-close, and cleans up process and files on exit or disconnect.
+
+/// An SSH connection's `sshd -i` process in the guest: `ssh-` and its id.
+pub fn ssh_process(id: str) -> str { "ssh-$id" }
+
+/// The process name in the guest for either a terminal (`term-<id>`) or SSH (`ssh-<id>`).
+pub fn term_process(id: str, ssh: bool) -> str { if ssh { ssh_process(id) } else { terminal_process(id) } }
+
+/// The base environment for an SSH session: workspace defaults plus project variables/secrets,
+/// without `TERM` (which OpenSSH sets from the client's PTY request) and without any agent login.
+pub fn ssh_base_env(user: str, project: Vec<str>) -> Vec<str> {
+    let out = workspace_env(user)
+    for v in project { out.push(v.clone()) }
+    out
+}
+
+priv fn env_name_of(entry: str) -> str {
+    let .Ok(eq) = try entry.find("=") else { return "" }
+    entry[0..eq].clone()
+}
+
+priv fn has_ctl_line(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 0 || b == 10 || b == 13 { return true }
+    }
+    false
+}
+
+/// Merges `base_and_project` (last wins per variable name) with `proxy_defaults` (only adding
+/// variables not already present, matching `mend-guest`'s `with_defaults`). Drops entries with
+/// NUL/CR/LF so a multiline project secret cannot prevent `sshd_config`'s single-line `SetEnv`
+/// from rendering; returns `(merged, dropped_multiline_count)`.
+pub fn merge_ssh_env(base_and_project: Vec<str>, proxy_defaults: Vec<str>) -> (Vec<str>, u64) {
+    let names: Vec<str> = []
+    let vals: Vec<str> = []
+    let dropped: u64 = 0
+    for e in base_and_project {
+        let name = env_name_of(e)
+        if name.is_empty() { continue }
+        if has_ctl_line(e) {
+            dropped += 1
+            continue
+        }
+        let found: Option<u64> = .None
+        for i in 0u64..names.len() { if names[i] == name { found = .Some(i) } }
+        match found {
+            .Some(i) => vals[i] = e.clone(),
+            .None => {
+                names.push(name)
+                vals.push(e.clone())
+            },
+        }
+    }
+    for e in proxy_defaults {
+        let name = env_name_of(e)
+        if name.is_empty() || has_ctl_line(e) { continue }
+        if !names.contains(name) {
+            names.push(name)
+            vals.push(e.clone())
+        }
+    }
+    (vals, dropped)
+}
+
+/// Parses `NAME=VALUE` lines printed by the pre-SSH setup command.
+pub fn parse_proxy_env(stdout: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in stdout.split("\n") {
+        let line = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+        if line.is_empty() || env_name_of(line).is_empty() { continue }
+        out.push(line)
+    }
+    out
+}
+
+priv const SSH_DIR: str = "/run/mend-ssh"
+priv const SSH_HOST_KEY: str = "/run/mend-ssh/host_ed25519"
+
+priv fn ssh_auth_path(id: str) -> str { "$SSH_DIR/auth-$id" }
+priv fn ssh_config_path(id: str) -> str { "$SSH_DIR/config-$id" }
+
+/// Runs a short helper command in the guest and returns `(exit_code, stdout)`.
+priv fn run_ssh_helper(mut c: guesthost.Conn<runtime.Channel>, name: str, user: str, script: str, timeout_ms: u64) -> Result<(i32, str), str> needs { std.sys.Clock } {
+    let start = guestproto.Start {
+        name: name.clone(),
+        argv: ["/bin/sh", "-c", script.clone()],
+        env: workspace_env(user),
+        cwd: REPO,
+        user: .Name { name: user.clone() },
+        io: .Pipes,
+    }
+    let began = try c.start(start)
+    if began is .Err(e) { return .Err("the guest could not run ssh setup: ${std.text.show(e)}") }
+    let attached = try c.attach(name, 0)
+    if attached is .Err(e) {
+        let _ = try c.done(.Stop { name: name.clone(), grace_ms: 1_000 }) // discard: best-effort cleanup
+        let _ = try c.done(.Remove { name: name.clone() }) // discard: best-effort cleanup
+        return .Err("the guest could not attach to ssh setup: ${std.text.show(e)}")
+    }
+    let out = std.bytes.Bytes.new()
+    let deadline = now_ms() + timeout_ms
+    let code: Option<i32> = .None
+    while now_ms() < deadline {
+        let e = try c.next_for(name, 200)
+        match e {
+            .Ok(.Some(.Output { stream: .Stdout, data, .. })) => {
+                if out.len() < 65_536 { out.push_bytes(data.view_of()) }
+            },
+            .Ok(.Some(.Exited { exit, .. })) => {
+                code = .Some(match exit {
+                    .Code { code: n } => n.to_i32(),
+                    .Signal { signal, .. } => 128i32 + signal.to_i32(),
+                })
+                break
+            },
+            .Ok(_) => (),
+            .Err(err) => {
+                let _ = try c.done(.Remove { name: name.clone() }) // discard: best-effort cleanup
+                return .Err("the guest went away during ssh setup: ${std.text.show(err)}")
+            },
+        }
+    }
+    if code is .None {
+        let _ = try c.done(.Stop { name: name.clone(), grace_ms: 1_000 }) // discard: best-effort cleanup
+        let _ = try c.done(.Remove { name: name.clone() }) // discard: best-effort cleanup
+        return .Err("ssh setup timed out inside the workspace")
+    }
+    let _ = try c.done(.Remove { name: name.clone() }) // discard: best-effort cleanup
+    .Ok((code ?? 1, std.text.from_utf8_lossy(out.view_of())))
+}
+
+/// Ensures `/usr/sbin/sshd` is installed, generates `/run/mend-ssh/host_ed25519` atomically once
+/// per workspace incarnation, and reads the workspace's runtime-injected proxy & CA env vars.
+priv fn prepare_ssh_host(mut c: guesthost.Conn<runtime.Channel>, id: str, user: str) -> Result<Vec<str>, str> needs { std.sys.Clock } {
+    let script = r#"[ -x /usr/sbin/sshd ] || exit 42
+mkdir -p /run/mend-ssh && chmod 700 /run/mend-ssh || exit 43
+if [ ! -f /run/mend-ssh/host_ed25519 ]; then
+  tmp="/run/mend-ssh/.host.$$"
+  ssh-keygen -q -t ed25519 -N '' -f "$tmp" >/dev/null 2>&1 || exit 43
+  chmod 600 "$tmp"
+  ln "$tmp" /run/mend-ssh/host_ed25519 2>/dev/null || true
+  rm -f "$tmp" "$tmp.pub"
+fi
+for v in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS GIT_SSL_CAINFO; do
+  eval 'val=${'"$v"'-}'
+  [ -n "$val" ] && printf '%s=%s\n' "$v" "$val"
+done
+exit 0"#
+    let (code, stdout) = run_ssh_helper(mut c, "ssh-prep-$id", user, script, 10_000)?
+    if code == 42 { return .Err("openssh-server (/usr/sbin/sshd) is not installed in this workspace image") }
+    if code != 0 { return .Err("could not prepare /run/mend-ssh inside the workspace (exit $code)") }
+    .Ok(parse_proxy_env(stdout))
+}
+
+/// Best-effort removal of per-connection `/run/mend-ssh/{auth,config}-<id>` files.
+pub fn cleanup_ssh_files(mut c: guesthost.Conn<runtime.Channel>, user: str, id: str) needs { std.sys.Clock } {
+    let u = if user.is_empty() { "agent" } else { user.clone() }
+    let _ = run_ssh_helper(mut c, "ssh-clean-$id", u, "rm -f ${ssh_auth_path(id)} ${ssh_config_path(id)}", 3_000)
+}
+
+/// One workspace SSH tunnel, from dialing the server to tearing down `sshd -i` and its files.
+pub fn run_ssh(srv: Server, token_file: str, root: str, job: TermJob, up: std.sync.Channel<Up>) needs { std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, linux.Sys } {
+    let fields: Vec<std.log.Field> = [.Str(telemetry.SESSION_ID, job.session), .Str(telemetry.TERMINAL_ID, job.id)]
+    let connected = try connect(job.ws, 20_000)
+    let c = match move connected {
+        .Ok(c) => c,
+        .Err(b) => {
+            let _ = up.send(.TermRefused { session: job.session.clone(), id: job.id.clone(), why: nodeproto.clip_keep_end("the workspace's guest does not answer: ${b.why}", nodeproto.MAX_REASON), att: job.att })
+            return
+        },
+    }
+    let token = read_token(token_file) catch { b => {
+        std.Log.log(.Warn, "node.ssh", "an ssh tunnel cannot dial the server: ${b.why}", fields)
+        hang_up(move c)
+        return
+    } }
+    let url = server_url(srv.origin, srv.ca_file, srv.hosts_file, nodeproto.TERMINAL_PATH) catch { b => {
+        std.Log.log(.Warn, "node.ssh", "an ssh tunnel cannot dial the server: ${b.why}", fields)
+        hang_up(move c)
+        return
+    } }
+    let headers: Vec<(str, str)> = [("Authorization", "Bearer ${token.expose()}"), (nodeproto.VERSION_HEADER, "${nodeproto.VERSION}"), (nodeproto.TERMINAL_HEADER, "${job.id} ${job.ticket.value}")]
+    let (tun, _) = objstore.Tunnel.open(url, headers, nodeproto.TERMINAL_PROTOCOL, HANDSHAKE_MS) catch {
+        objstore.NotSwitched { status, .. } => {
+            std.Log.log(.Warn, "node.ssh", "the server did not open an ssh tunnel's connection: it answered $status", fields)
+            hang_up(move c)
+            return
+        },
+        _ => {
+            std.Log.log(.Warn, "node.ssh", "the server did not open an ssh tunnel's connection", fields)
+            hang_up(move c)
+            return
+        },
+    }
+    let proxy_env = match prepare_ssh_host(mut c, job.id, job.user) {
+        .Ok(env) => env,
+        .Err(why) => {
+            hang_up(move c)
+            term_fail(move tun, why)
+            return
+        },
+    }
+    let (merged_env, dropped) = merge_ssh_env(job.env.clone(), proxy_env)
+    if dropped > 0 {
+        std.Log.log(.Debug, "node.ssh", "omitted $dropped multiline environment variable(s) from sshd SetEnv", fields)
+    }
+    let auth_path = ssh_auth_path(job.id)
+    let cfg_path = ssh_config_path(job.id)
+    let cfg_text = match api.format_sshd_config(SSH_HOST_KEY, auth_path, merged_env) {
+        .Ok(t) => t,
+        .Err(why) => {
+            hang_up(move c)
+            term_fail(move tun, "could not build sshd_config: $why")
+            return
+        },
+    }
+    let w_auth = try c.done(.WriteFile { path: auth_path.clone(), data: std.bytes.of_str("${job.pubkey}\n").view_of().to_vec(), mode: 384, user: .Name { name: job.user.clone() }, append: false })
+    if w_auth is .Err(e) {
+        hang_up(move c)
+        term_fail(move tun, "could not write ssh authorized_keys: ${std.text.show(e)}")
+        return
+    }
+    let w_cfg = try c.done(.WriteFile { path: cfg_path.clone(), data: std.bytes.of_str(cfg_text).view_of().to_vec(), mode: 384, user: .Name { name: job.user.clone() }, append: false })
+    if w_cfg is .Err(e) {
+        cleanup_ssh_files(mut c, job.user, job.id)
+        hang_up(move c)
+        term_fail(move tun, "could not write sshd_config: ${std.text.show(e)}")
+        return
+    }
+    let rec = TermRecord { id: job.id.clone(), session: job.session.clone(), ws: job.ws.clone(), inc: job.inc, opened_ms: wall_ms(), attached: true, ssh: true }
+    let wrote = try term_change(root, job.id, .Open { rec })
+    if wrote is .Err(b) {
+        cleanup_ssh_files(mut c, job.user, job.id)
+        hang_up(move c)
+        term_fail(move tun, "this machine could not keep the ssh tunnel's record: ${b.why}")
+        return
+    }
+    let name = ssh_process(job.id)
+    let start = guestproto.Start {
+        name: name.clone(),
+        argv: ["/usr/sbin/sshd", "-i", "-e", "-f", cfg_path.clone()],
+        env: workspace_env(job.user),
+        cwd: REPO,
+        user: .Name { name: job.user.clone() },
+        io: .Stream,
+    }
+    let began = try c.start(start)
+    let why: str = match began {
+        .Ok(.Now { .. }) => "",
+        .Ok(.Already) => "an ssh tunnel of this id runs already",
+        .Err(e) => "the guest could not start sshd: ${std.text.show(e)}",
+    }
+    if !why.is_empty() {
+        let _ = try term_change(root, job.id, .Remove { gen: 1 }) // discard: cleanup after failed start
+        cleanup_ssh_files(mut c, job.user, job.id)
+        hang_up(move c)
+        term_fail(move tun, why)
+        return
+    }
+    let attached = try c.attach(name, 0)
+    if attached is .Err(e) {
+        let _ = stop_shells(mut c, [name.clone()], true)
+        let _ = try term_change(root, job.id, .Remove { gen: 1 }) // discard: cleanup after failed attach
+        cleanup_ssh_files(mut c, job.user, job.id)
+        hang_up(move c)
+        term_fail(move tun, "the guest could not attach to sshd: ${std.text.show(e)}")
+        return
+    }
+    std.Log.log(.Info, "node.ssh", "ssh tunnel started", fields)
+    let ended = relay_ssh(mut tun, mut c, root, job.id, name, fields)
+    let was = load_term_record(root, job.id)
+    let removed = try term_change(root, job.id, .Remove { gen: 1 })
+    if ended != "exit" {
+        let _ = stop_shells(mut c, [name.clone()], true)
+    } else {
+        let _ = try c.done(.Remove { name: name.clone() }) // discard: forgotten when guest restarts
+    }
+    cleanup_ssh_files(mut c, job.user, job.id)
+    if removed is .Ok((.None, _)) {
+        let word = match was { .Some(r) if !r.stop_why.is_empty() => r.stop_why.clone(), _ => if ended == "closed" { "closed" } else { "exit" } }
+        let _ = up.send(.TermEnded { session: job.session.clone(), id: job.id.clone(), why: word })
+    }
+    hang_up(move c)
+    let deadline = now_ms() + 2_000
+    while tun.pending() > 0 && now_ms() < deadline {
+        if (try tun.flush()).is_err() { break }
+        sleep_ms(10)
+    }
+    tun.close()
+    std.Log.log(.Info, "node.ssh", "ssh tunnel ended", [.Str(telemetry.SESSION_ID, job.session), .Str(telemetry.TERMINAL_ID, job.id), .Str(telemetry.REASON, ended)])
+}
+
+/// Relays raw SSH bytes between the server tunnel and `sshd -i` over `guestproto.Io.Stream`.
+/// Only `Stream.Stdout` reaches the server; `Stream.Stderr` (`sshd -e` diagnostics) is logged at
+/// debug level. `TermIn.CloseInput` flushes queued input and half-closes stdin via `CloseInput`.
+priv fn relay_ssh(mut tun: objstore.Tunnel, mut c: guesthost.Conn<runtime.Channel>, root: str, id: str, name: str, fields: Vec<std.log.Field>) -> str needs { std.Log, ossl.Sys, std.sys.Clock, std.sys.Net, std.sys.Fs } {
+    let dec = wire.Decoder.new(nodeproto.MAX_FRAME)
+    let buf = std.bytes.Bytes.new()
+    let held = guesthost.HeldInput.new()
+    let heard_ms = now_ms()
+    let said_ms = now_ms()
+    let last_active_ms: u64 = 0
+    let typed_written: u64 = 0
+    let eof_wanted = false
+    let eof_sent = false
+    loop {
+        let now = now_ms()
+        if held.pending() < TERM_HELD_MAX {
+            buf.clear()
+            let got = try tun.recv(mut buf, 65_536)
+            match got {
+                .Ok(0) => (),
+                .Ok(_) => {
+                    dec.push(buf.view_of())
+                    heard_ms = now
+                },
+                .Err(_) => return "closed",
+            }
+        } else {
+            heard_ms = now
+        }
+        if now >= heard_ms + nodeproto.QUIET_MS {
+            std.Log.log(.Warn, "node.ssh", "the server's connection for an ssh tunnel was silent for ${nodeproto.QUIET_MS} ms: taken for dead", fields)
+            return "closed"
+        }
+        while held.pending() < TERM_HELD_MAX {
+            let next = try dec.next()
+            let body = match move next {
+                .Ok(.Some(b)) => b,
+                .Ok(.None) => break,
+                .Err(_) => return "failed",
+            }
+            let m = nodeproto.decode_term_in(body.view_of()) catch { nodeproto.Bad { .. } => {
+                std.Log.log(.Warn, "node.ssh", "the server sent an ssh frame the node cannot read", fields)
+                return "failed"
+            } }
+            if m.problem() is .Some(_) { return "failed" }
+            match m {
+                .Input { data } => {
+                    if !eof_wanted {
+                        held.push(data.view_of())
+                        last_active_ms = now
+                    }
+                },
+                .CloseInput => eof_wanted = true,
+                .Beat | .Taken | .Resize { .. } => (),
+            }
+        }
+        if (try held.pump(mut c, name, now)).is_err() { return "failed" }
+        if eof_wanted && !eof_sent && held.pending() == 0 && held.ids().is_empty() && !held.gone() {
+            if (try c.send(.CloseInput { name: name.clone() })).is_err() { return "failed" }
+            eof_sent = true
+        }
+        if last_active_ms != 0 && now >= typed_written + TERM_TYPED_EVERY_MS {
+            let _ = try term_change(root, id, .Typed { ms: wall_ms() }) // discard: retried on next minute
+            typed_written = now
+        }
+        if take_output(tun.pending()) {
+            let e = try c.next_for_or_reply(name, output_wait_ms(now, last_active_ms), held.ids().view_of())
+            match e {
+                .Ok(.Some(.Reply { id: rid, reply })) => {
+                    if held.replied(rid, reply, now) is .Err(why) {
+                        let _ = term_put(mut tun, .Failed { why })
+                        return "failed"
+                    }
+                },
+                .Ok(.Some(.Output { stream: .Stdout, data, .. })) => {
+                    let at: u64 = 0
+                    while at < data.len() {
+                        let n = std.num.min(data.len() - at, nodeproto.MAX_TERM_BYTES)
+                        let put = put_end(term_put(mut tun, .Output { data: data[at..at + n].to_vec() }))
+                        if !put.is_empty() { return put }
+                        at += n
+                    }
+                    said_ms = now
+                    last_active_ms = now
+                },
+                .Ok(.Some(.Output { stream: .Stderr, data, .. })) => {
+                    let msg = std.text.from_utf8_lossy(data.view_of()).trim()
+                    if !msg.is_empty() {
+                        std.Log.log(.Debug, "node.ssh", "sshd stderr: $msg", fields)
+                    }
+                },
+                .Ok(.Some(.Exited { exit, .. })) => {
+                    let why = match load_term_record(root, id) { .Some(r) => r.stop_why.clone(), .None => "" }
+                    let _ = if why == "idle" || why == "stopped" { term_put(mut tun, .Ended { why }) } else {
+                        match exit {
+                            .Code { code } => term_put(mut tun, .Exited { code: code.to_i64() }),
+                            .Signal { signal, .. } => term_put(mut tun, .Exited { signal: signal.to_i64() }),
+                        }
+                    }
+                    return "exit"
+                },
+                .Ok(_) => (),
+                .Err(_) => {
+                    let _ = term_put(mut tun, .Failed { why: "the workspace's guest went away" })
+                    return "failed"
+                },
+            }
+        } else {
+            sleep_ms(5)
+        }
+        if now >= said_ms + nodeproto.BEAT_MS {
+            let put = put_end(term_put(mut tun, .Beat))
+            if !put.is_empty() { return put }
+            said_ms = now
+        }
+        if (try tun.flush()).is_err() { return "closed" }
+    }
+}

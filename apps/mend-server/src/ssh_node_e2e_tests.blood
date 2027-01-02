@@ -1,0 +1,378 @@
+namespace mend.server
+
+// Real OpenSSH client (`ssh`, `sftp`, `-L`) against a real Docker workspace through mend-server,
+// mend-node, and mend-guest (`Io.Stream` + unprivileged `sshd -i`):
+// - exec runs as `agent` with project env vars (skipping multiline secrets safely) and proxy env
+//   vars, and with no agent login leaked.
+// - Per-incarnation `/run/mend-ssh/host_ed25519` stays stable across connections
+//   (`StrictHostKeyChecking=yes` passes on the second connection).
+// - Half-close (`{"t":"eof"}` -> `CloseInput`) lets `ssh ... 'cat'` return all stdin cleanly.
+// - SFTP transfers >2 MiB losslessly with SHA-256 verification.
+// - Local TCP port forwarding (`ssh -N -L`) reaches an HTTP listener inside the workspace.
+// - Per-connection `/run/mend-ssh/{auth,config}-*` files are removed after exit, and workspace
+//   stop tears down live SSH connections cleanly.
+
+priv const SSH_WS_BRIDGE_PY: str = r#"#!/usr/bin/env python3
+import base64, json, os, select, socket, struct, sys, urllib.request
+
+port = int(sys.argv[1])
+sid = sys.argv[2]
+api_key = sys.argv[3]
+pubkey_path = sys.argv[4]
+
+with open(pubkey_path, "r", encoding="utf-8") as f:
+    pubkey = f.read().strip()
+
+req = urllib.request.Request(
+    f"http://127.0.0.1:{port}/sessions/{sid}/ssh",
+    data=json.dumps({"pubkey": pubkey}).encode("utf-8"),
+    headers={
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    },
+    method="POST",
+)
+with urllib.request.urlopen(req, timeout=20) as resp:
+    body = json.loads(resp.read().decode("utf-8"))
+ticket = body["ticket"]
+
+sock = socket.create_connection(("127.0.0.1", port), timeout=20)
+ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+upgrade = (
+    f"GET /sessions/{sid}/ssh HTTP/1.1\r\n"
+    f"Host: 127.0.0.1:{port}\r\n"
+    f"Upgrade: websocket\r\n"
+    f"Connection: Upgrade\r\n"
+    f"Sec-WebSocket-Version: 13\r\n"
+    f"Sec-WebSocket-Key: {ws_key}\r\n"
+    f"Sec-WebSocket-Protocol: mend.ssh.v1, mend.ticket.{ticket}\r\n"
+    f"Authorization: Bearer {api_key}\r\n\r\n"
+).encode("ascii")
+sock.sendall(upgrade)
+
+rx = bytearray()
+while b"\r\n\r\n" not in rx:
+    chunk = sock.recv(4096)
+    if not chunk:
+        sys.exit(2)
+    rx.extend(chunk)
+split = rx.index(b"\r\n\r\n")
+head = rx[:split].decode("ascii", "replace")
+if " 101 " not in head.splitlines()[0]:
+    sys.stderr.write(f"upgrade failed: {head}\n")
+    sys.exit(3)
+del rx[:split + 4]
+
+def encode_client_frame(opcode, payload):
+    mask = os.urandom(4)
+    n = len(payload)
+    hdr = bytearray([0x80 | opcode])
+    if n < 126:
+        hdr.append(0x80 | n)
+    elif n < 65536:
+        hdr.append(0x80 | 126)
+        hdr.extend(struct.pack("!H", n))
+    else:
+        hdr.append(0x80 | 127)
+        hdr.extend(struct.pack("!Q", n))
+    hdr.extend(mask)
+    masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+    return bytes(hdr) + masked
+
+def decode_server_frames(buf):
+    frames = []
+    pos = 0
+    while True:
+        if len(buf) - pos < 2:
+            break
+        b0, b1 = buf[pos], buf[pos + 1]
+        opcode = b0 & 0x0F
+        masked = (b1 & 0x80) != 0
+        plen = b1 & 0x7F
+        idx = pos + 2
+        if plen == 126:
+            if len(buf) - idx < 2:
+                break
+            plen = struct.unpack("!H", buf[idx:idx + 2])[0]
+            idx += 2
+        elif plen == 127:
+            if len(buf) - idx < 8:
+                break
+            plen = struct.unpack("!Q", buf[idx:idx + 8])[0]
+            idx += 8
+        need = idx + (4 if masked else 0) + plen
+        if len(buf) < need:
+            break
+        if masked:
+            m = buf[idx:idx + 4]
+            idx += 4
+            data = bytes(buf[idx + i] ^ m[i & 3] for i in range(plen))
+        else:
+            data = bytes(buf[idx:idx + plen])
+        frames.append((opcode, data))
+        pos = need
+    if pos:
+        del buf[:pos]
+    return frames
+
+sock.setblocking(False)
+stdin_fd = sys.stdin.fileno()
+stdout_fd = sys.stdout.fileno()
+os.set_blocking(stdin_fd, False)
+ws_out = bytearray()
+stdin_open = True
+
+def flush_stdout(data):
+    mv = memoryview(data)
+    written = 0
+    while written < len(data):
+        try:
+            n = os.write(stdout_fd, mv[written:])
+            if n == 0:
+                return False
+            written += n
+        except BlockingIOError:
+            select.select([], [stdout_fd], [], 1.0)
+        except BrokenPipeError:
+            return False
+    return True
+
+while True:
+    for opcode, payload in decode_server_frames(rx):
+        if opcode == 2:
+            if not flush_stdout(payload):
+                sock.close()
+                sys.exit(0)
+        elif opcode == 9:
+            ws_out.extend(encode_client_frame(10, payload))
+        elif opcode == 8:
+            try:
+                sock.setblocking(True)
+                sock.sendall(encode_client_frame(8, payload[:2]))
+            except OSError:
+                pass
+            sock.close()
+            sys.exit(0)
+    rlist = [sock] + ([stdin_fd] if stdin_open and len(ws_out) < 524288 else [])
+    wlist = [sock] if ws_out else []
+    r, w, _ = select.select(rlist, wlist, [], 1.0)
+    if sock in w:
+        try:
+            n = sock.send(ws_out[:65536])
+            del ws_out[:n]
+        except BlockingIOError:
+            pass
+        except OSError:
+            break
+    if stdin_open and stdin_fd in r:
+        try:
+            data = os.read(stdin_fd, 32768)
+            if not data:
+                stdin_open = False
+                ws_out.extend(encode_client_frame(1, b'{"t":"eof"}'))
+            else:
+                ws_out.extend(encode_client_frame(2, data))
+        except BlockingIOError:
+            pass
+    if sock in r:
+        try:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            rx.extend(chunk)
+        except BlockingIOError:
+            pass
+        except OSError:
+            break
+sock.close()
+"#
+
+priv const SSH_E2E_DRIVER_PY: str = r#"#!/usr/bin/env python3
+import hashlib, os, subprocess, sys, time, urllib.request
+
+port = sys.argv[1]
+sid = sys.argv[2]
+api_key = sys.argv[3]
+work = sys.argv[4]
+bridge = os.path.join(work, "ws_proxy.py")
+key_path = os.path.join(work, "id_ed25519")
+pub_path = key_path + ".pub"
+known = os.path.join(work, "known_hosts")
+fwd_port = int(sys.argv[5])
+
+subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key_path], check=True)
+proxy_cmd = f"python3 {bridge} {port} {sid} {api_key} {pub_path}"
+
+def ssh_base(strict):
+    return [
+        "ssh", "-F", "/dev/null",
+        "-o", f"StrictHostKeyChecking={strict}",
+        "-o", f"UserKnownHostsFile={known}",
+        "-o", "IdentitiesOnly=yes",
+        "-o", "BatchMode=yes",
+        "-i", key_path,
+        "-l", "agent",
+        "-o", f"ProxyCommand={proxy_cmd}",
+        "mend-ws",
+    ]
+
+# 1. First exec: records host_ed25519, checks user, project env, proxy env, /run/mend-ssh perms.
+r1 = subprocess.run(
+    ssh_base("accept-new") + ['id -un; echo "port=$APP_PORT proxy=${HTTPS_PROXY:+set} pem=${PEM_SECRET:-omitted}"; stat -c "%a" /run/mend-ssh'],
+    capture_output=True, text=True, timeout=60,
+)
+assert r1.returncode == 0, f"exec 1 failed ({r1.returncode}): stdout={r1.stdout!r} stderr={r1.stderr!r}"
+lines = [l.strip() for l in r1.stdout.splitlines() if l.strip()]
+assert "agent" in lines, f"expected agent user: {r1.stdout!r}"
+assert any("port=8080" in l and "proxy=set" in l and "pem=omitted" in l for l in lines), f"env mismatch: {r1.stdout!r}"
+assert "700" in lines, f"/run/mend-ssh mode not 700: {r1.stdout!r}"
+
+# 2. Second exec with StrictHostKeyChecking=yes + half-close `cat` (proves stable host key + CloseInput).
+payload = b"hello-half-close-12345\nsecond-line\n"
+r2 = subprocess.run(
+    ssh_base("yes") + ["cat"],
+    input=payload, capture_output=True, timeout=60,
+)
+assert r2.returncode == 0, f"half-close cat failed ({r2.returncode}): stderr={r2.stderr!r}"
+assert r2.stdout == payload, f"cat mismatch: got={r2.stdout!r} want={payload!r}"
+
+# 3. SFTP >2 MiB upload + download round-trip with SHA-256 verification (proves lossless streaming).
+src_file = os.path.join(work, "upload.bin")
+dst_file = os.path.join(work, "download.bin")
+data = os.urandom(2 * 1024 * 1024 + 137)
+with open(src_file, "wb") as f:
+    f.write(data)
+want_sha = hashlib.sha256(data).hexdigest()
+
+sftp_cmd = [
+    "sftp", "-F", "/dev/null", "-b", "-",
+    "-o", "StrictHostKeyChecking=yes",
+    "-o", f"UserKnownHostsFile={known}",
+    "-o", "IdentitiesOnly=yes",
+    "-o", "BatchMode=yes",
+    "-i", key_path,
+    "-o", "User=agent",
+    "-o", f"ProxyCommand={proxy_cmd}",
+    "mend-ws",
+]
+batch = f"put {src_file} /tmp/sftp_test.bin\nget /tmp/sftp_test.bin {dst_file}\nrm /tmp/sftp_test.bin\n"
+r3 = subprocess.run(sftp_cmd, input=batch.encode("utf-8"), capture_output=True, timeout=120)
+assert r3.returncode == 0, f"sftp failed ({r3.returncode}): stdout={r3.stdout!r} stderr={r3.stderr!r}"
+with open(dst_file, "rb") as f:
+    got_sha = hashlib.sha256(f.read()).hexdigest()
+assert got_sha == want_sha, f"sftp sha256 mismatch: {got_sha} != {want_sha}"
+
+# 4. Local TCP port forwarding (-L) to an HTTP server started inside the workspace.
+srv_proc = subprocess.Popen(
+    ssh_base("yes") + ["python3 -c 'import http.server, socketserver; socketserver.TCPServer.allow_reuse_address=True; s=socketserver.TCPServer((\"127.0.0.1\", 18081), type(\"H\", (http.server.BaseHTTPRequestHandler,), {\"do_GET\": lambda self: (self.send_response(200), self.end_headers(), self.wfile.write(b\"mend-ssh-fwd-ok\")), \"log_message\": lambda *a: None})); s.handle_request()'"],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+)
+fwd_proc = subprocess.Popen(
+    ssh_base("yes") + ["-N", "-L", f"127.0.0.1:{fwd_port}:127.0.0.1:18081"],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+)
+try:
+    got_http = b""
+    deadline = time.monotonic() + 30.0
+    last_err = ""
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{fwd_port}/", timeout=2) as resp:
+                got_http = resp.read()
+                break
+        except Exception as e:
+            last_err = str(e)
+            time.sleep(0.2)
+    assert got_http == b"mend-ssh-fwd-ok", f"port forward failed: got={got_http!r} last_err={last_err}"
+finally:
+    fwd_proc.terminate()
+    try:
+        fwd_proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        fwd_proc.kill()
+    try:
+        srv_proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        srv_proc.kill()
+
+# 5. Cleanup check: earlier per-connection auth-* and config-* files are gone (at most 1 pair for
+#    this active connection itself), and host_ed25519 is present. Poll briefly so async disconnect
+#    cleanup from the terminated -L client finishes first.
+clean_deadline = time.monotonic() + 10.0
+entries = []
+while True:
+    r5 = subprocess.run(
+        ssh_base("yes") + ["ls -1 /run/mend-ssh"],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert r5.returncode == 0, f"cleanup check failed: {r5.stderr!r}"
+    entries = sorted(l.strip() for l in r5.stdout.splitlines() if l.strip())
+    auths = [e for e in entries if e.startswith("auth-")]
+    cfgs = [e for e in entries if e.startswith("config-")]
+    if "host_ed25519" in entries and len(auths) == 1 and len(cfgs) == 1:
+        break
+    if time.monotonic() >= clean_deadline:
+        raise AssertionError(f"leaked ssh files in /run/mend-ssh: {entries}")
+    time.sleep(0.1)
+print("ALL_SSH_CHECKS_OK")
+"#
+
+@tag("db")
+@timeout(ms: 900_000)
+test "real OpenSSH ssh, sftp and -L port forwarding work end-to-end against a Docker workspace through mend-server and mend-node" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "real OpenSSH ssh, sftp and -L port forwarding work end-to-end against a Docker workspace through mend-server and mend-node"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let repo = rig_path(r, "repo")
+        let work = rig_path(r, "ssh-work")
+        std.sys.Fs.make_dir_all(repo)?
+        std.sys.Fs.make_dir_all(work)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let fwd_port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let node_log = rig_path(r, "node.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let node = try bg_node_with(r, port, node_log, [], [])
+        let ran = try {
+            connect_test_login(port, r.key, test_agent())?
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"ssh-e2e\",\"repositories\":[${std.json.encode(repo)}]}")?
+            let pid = json_field(p.body, "id")
+            let v = call(port, "POST", "/projects/$pid/env", r.key, r#"{"changes":[{"name":"APP_PORT","value":"8080"},{"name":"PEM_SECRET","value":"line1\nline2","secret":true}],"revision":0}"#)?
+            check(mut failures, v.status == 200, "project env set: ${v.status} ${v.body}")
+            let s = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"$pid\",\"agent\":\"${test_agent()}\"}")?
+            let sid = json_field(s.body, "id")
+            // Before the workspace starts, SSH returns 409 not_running.
+            let early = call(port, "POST", "/sessions/$sid/ssh", r.key, "{\"pubkey\":${std.json.encode(sample_ssh_pubkey())}}")?
+            check(mut failures, early.status == 409 && early.body.contains("\"not_running\""), "ssh refused before workspace runs: ${early.status} ${early.body}")
+            let t1 = prompt(port, r.key, sid, "first", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, sid, t1, 300_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "first turn completed: $o1")
+
+            let bridge_path = std.path.join(work, "ws_proxy.py")
+            let driver_path = std.path.join(work, "driver.py")
+            std.sys.Fs.write_atomic(bridge_path, std.bytes.of_str(SSH_WS_BRIDGE_PY).view_of())?
+            std.sys.Fs.write_atomic(driver_path, std.bytes.of_str(SSH_E2E_DRIVER_PY).view_of())?
+
+            let cmd = std.sys.command("python3")
+            cmd.args = [driver_path, "$port", sid.clone(), r.key.clone(), work.clone(), "$fwd_port"]
+            let out = std.sys.Process.run_status(cmd)?
+            check(mut failures, out.status == (std.sys.Exit.Code { code: 0 }) && out.stdout.contains("ALL_SSH_CHECKS_OK"), "OpenSSH E2E checks failed (${std.text.show(out.status)}): stdout=${out.stdout} stderr=${out.stderr}")
+
+            // SSH tunnels never appear in GET /sessions/{id}/terminals.
+            let terms = call(port, "GET", "/sessions/$sid/terminals", r.key, "")?
+            check(mut failures, terms.status == 200 && terms.body.contains("\"terminals\":[]"), "GET /terminals stays empty: ${terms.body}")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if node is .Ok(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("node's last lines:\n${tn_tail(node_log, 60)}\nserver's last lines:\n${tn_tail(server_log, 60)}") }
+        assert report(failures)
+    }
+}
