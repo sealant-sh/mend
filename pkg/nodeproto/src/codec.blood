@@ -94,8 +94,6 @@ priv fn id_ok(s: str) -> bool {
     true
 }
 
-/// A commit as git names it: 40 or 64 lowercase hexadecimal digits, or "" for none (an unborn
-/// `HEAD`). Anything else would reach git as an argument.
 /// Where `clip_keep_end` cut: a person reads that something is left out there.
 pub const CUT_MARK: str = " … "
 
@@ -129,6 +127,8 @@ pub fn refused_detail(code: str, detail: str) -> str {
     detail.clone()
 }
 
+/// A commit as git names it: 40 or 64 lowercase hexadecimal digits, or "" for none (an unborn
+/// `HEAD`). Anything else would reach git as an argument.
 pub fn commit_ok(c: str) -> bool {
     if c.is_empty() { return true }
     if c.len() != 40 && c.len() != 64 { return false }

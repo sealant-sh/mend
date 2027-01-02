@@ -5,6 +5,7 @@ node.Claude Code keeps its own traffic to itself under Restricted alone, and a p
 node.Codex's settings name Mend's MCP server only with tools, asked nothing of Codex's own
 node.a Brokered change seconds after another reaches the proxy at once; only a failed try of the same version waits
 node.a Git set put in the proxy is done at its own version, whatever the agent login's is
+node.a batch of entries over a frame once encoded goes in frames the server takes, each whole, every entry once and in order
 node.a call that waited and was given up is forgotten, and one the guest still holds is kept
 node.a call waits only for one of its own turn under way, never for a call of a turn that has ended or that was given up
 node.a call whose token the server refused is posted again a few times, with the token the node holds then, before the agent is told
@@ -22,6 +23,7 @@ node.a forge's repository too big or too slow is not fetched again for a day (to
 node.a frame for the server that does not go detaches a terminal when the line broke, and ends it only for the node's own fault
 node.a gap in the passes, the machine asleep or the node down, gives a fresh 10 minutes
 node.a guest that no longer has the process, or has it stopped already, counts as stopped
+node.a hello naming more sessions than the server takes is refused before it goes, in words that say what to do
 node.a hello waits a quarter of a second for each proxy's word, three seconds for all, well inside the server's ten
 node.a host the session's own agent calls by itself is marked as that, only when refused as not listed
 node.a kept repository made and never fetched into counts as empty, so no start fetches it whole
@@ -83,6 +85,7 @@ node.an agent the guest will not stop is kept, and one it stopped or no longer h
 node.an agent, and the node's own commands, page nothing: the image's less would wait for a key
 node.an attach takes the record a generation on, whoever held it, and the worker it replaced writes nothing more
 node.an ended agent's record is removed at the next start once it exited, and kept while it still ends
+node.an entry the server would refuse goes at its own position as one it takes, said once; a request so replaced tells the session's slot to end its turn, once
 node.an export's bundle goes to the server in parts that cover it once, the last shorter
 node.an idle agent's wait ends for a stop only once no login change is due, as a drain needs
 node.an image is forgotten only when every workspace's record was read: one that cannot be read keeps them all
@@ -126,6 +129,7 @@ node.the replay agents' scripts, land: included, are bash that parses
 node.the scripts the node runs in the guest hold no NUL byte: an argument of a process cannot, and one would cut the script short
 node.the shells of a save's stop are stopped all at once, their exits heard, and waited for once
 node.two skills that would be linked under one name are neither linked, the clash said for each
+node.what a proxy is given again, as it was, is said once; a change in it is said
 node.what a start queues for the background comes back once, one for each pair, and a record that names no process of ours ends none
 node.what the links script found the person's is read back path by path, any byte but NUL in one
 node.what the server's list no longer names, what is a day unused, and everything on forget-kept goes

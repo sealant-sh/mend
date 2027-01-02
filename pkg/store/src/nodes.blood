@@ -116,13 +116,7 @@ pub struct Applied {
     pub elsewhere: bool = false
 }
 
-priv fn node_outcome(o: nodeproto.Outcome) -> session.Outcome {
-    match o {
-        .Completed => .Completed,
-        .Failed => .Failed,
-        .Interrupted => .Interrupted,
-    }
-}
+priv fn node_outcome(o: nodeproto.Outcome) -> session.Outcome { nodeproto.session_outcome(o) }
 
 /// The turn `id` of session `session_id`, with its lease taken by the engine if no one holds it.
 /// `None` when there is no such turn in that session.

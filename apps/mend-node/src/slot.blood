@@ -44,6 +44,9 @@ pub enum SlotMsg {
     /// The session's tools token, newest first.
     Tools { tools: ToolsNow }
     Interrupt { turn: str }
+    /// What the agent asked in turn `turn` could not be told the server (`nodeproto.told`): the
+    /// agent would wait for an answer nobody sees, so the turn ends, in words.
+    Untold { turn: str }
     Ask { turn: str }
     /// A person stopped the session: a final save, under the server's stop `ask`, which is ask
     /// `wask` of incarnation `inc` of its workspace here (0 when the server knows none).
@@ -208,6 +211,9 @@ priv struct Slot {
     login: Option<LoginNow> = .None
     /// When the proxy's secrets were last checked.
     brokered_ms: u64 = 0
+    /// What the proxy was last said to be given (`broker_said`): it is given again every
+    /// `BROKER_AGAIN_MS`, and said only when that differs.
+    broker_said: str = ""
     /// The Git logins the server last sent for the session: in memory only, as the login is.
     git: Option<GitNow> = .None
     /// The project's variables and secrets the server last sent: in memory only, never in the
@@ -573,6 +579,17 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             let i = find(s.st, turn) ?? 0
             let t = s.st.turns[i].state()
             turn_to(mut s, up, i, session.NodeTurn.interrupt(.Some(t)), "stopped before it reached the agent")?
+        },
+        .Untold { turn } => {
+            // A turn this node no longer has, or that ended, has nothing to end.
+            let .Some(i) = find(s.st, turn) else { return }
+            if rec_ended(s.st.turns[i]) { return }
+            let rec = s.st.turns[i].clone()
+            rec.untold = true
+            s.st.turns[i] = rec
+            save(s)?
+            let t = s.st.turns[i].state()
+            turn_to(mut s, up, i, session.NodeTurn.interrupt(.Some(t)), nodeproto.UNTOLD_ASK_WORDS)?
         },
         .Ask { turn } => {
             let _ = up.send(.Know { session: s.st.session.clone(), turn: turn.clone(), known: find(s.st, turn) is .Some(_) })
