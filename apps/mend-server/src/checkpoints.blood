@@ -61,6 +61,9 @@ pub const DIFF_EACH: u64 = 2
 pub const DIFF_TIMEOUT_MS: u64 = 60_000
 /// How many checkpoints are derived at once, of different projects.
 pub const CHECKPOINT_WORKERS: u64 = 3
+/// How long the rows of one capture hold their project's slot before the rest wait for the next
+/// look: one row is always made, however long it takes.
+pub const CHECKPOINT_HOLD_MS: u64 = 30_000
 
 
 /// What a pack the server reads whole is kept for: the next objects of a derive are most often in
@@ -230,7 +233,7 @@ priv fn derived_of(move r: Result<capture.git.Derived, capture.git.Failure>) -> 
 /// a session of several, one for a session of one): reads the capture once, with one cache of its
 /// packs for them all and one walk of what is beside the repositories, then derives each row's
 /// commit into its repository of the server's and points its ref at it. One outcome for each row,
-/// in order.
+/// in order, for as many of them as were made within `CHECKPOINT_HOLD_MS`; the rest are still due.
 pub fn make_checkpoints(k: Keeping, r: Repos, rows: Vec<store.DueRow>) -> Vec<Derived> needs { std.Log, sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random } fails { sql.Error } {
     let out: Vec<Derived> = []
     if rows.is_empty() { return out }
@@ -273,7 +276,11 @@ pub fn make_checkpoints(k: Keeping, r: Repos, rows: Vec<store.DueRow>) -> Vec<De
             .Err(.Again { why }) => return all_of(rows.len(), false, why),
         }
     }
+    let hold_from = now_ms()
     for row in rows {
+        // Past the hold's bound, the rest wait for the next look, and the project's other
+        // captures get the slot between: they are still due, and read the capture again then.
+        if !out.is_empty() && now_ms() - hold_from > CHECKPOINT_HOLD_MS { break }
         let t0 = now_ms()
         let got = derive_row(r, row, m.root, beside, reader.clone(), ids.clone(), pk.clone(), reads)?
         if several { std.Log.log(.Info, "server.checkpoints", "checkpoint ${row.n} of worktree ${row.worktree_id}, ${row.name}: derived in ${now_ms() - t0} ms, one of ${out.len() + 1} so far of its capture", [.Str(telemetry.WORKTREE_ID, row.worktree_id)]) }
@@ -401,8 +408,11 @@ pub fn checkpointer_once(k: Keeping, r: Repos) -> u64 needs { std.Log, sql.Db, H
             Hub.derive_end(d.project_id)
             continue
         }
+        let held = now_ms()
         let got = try make_checkpoints(k, r, rows.clone())
         Hub.derive_end(d.project_id)
+        // The whole hold: every other capture of the project waits this long for its own.
+        if rows.len() > 1 { std.Log.log(.Info, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id}: its ${rows.len()} rows held the project's slot ${now_ms() - held} ms", [.Str(telemetry.WORKTREE_ID, d.worktree_id), .Uint(telemetry.DURATION_MS, now_ms() - held), .Uint(telemetry.COUNT, rows.len())]) }
         let outcomes = got?
         for i in 0u64..rows.len() {
             let x = rows[i].clone()
