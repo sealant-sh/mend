@@ -1,6 +1,7 @@
 # The tests suite `egress` runs: the built mend-egress end to end
 # Written by `gates.py lists --update egress`; read by `gates.py run egress`.
 egress.node.a workspace's proxy that is not running when it is given the login is started and given it, and the login is there
+egress.node.ensure kills an unjailed proxy before sending any policy or CA key
 egress.node.four at once on one workspace start one proxy, and none takes the one still starting for one that is ending
 proxy.200 connections at once, half of them silent, and none holds up another
 proxy.a 401 to a fetch with no login and a move of a bound repository reach git as they are, and are counted with what to do
@@ -10,6 +11,7 @@ proxy.a WebSocket works through plain HTTP and through a CONNECT tunnel
 proxy.a brokered secret goes only into its header on its host, and its echo comes back out
 proxy.a name whose answer changes between the check and the connect is refused at the connect
 proxy.a proxy held up says its loop's tick was late, and how late
+proxy.a proxy with any planted jail fault refuses to serve
 proxy.a revocation closes a download in the middle before it is acknowledged
 proxy.a server that speaks first is heard through a CONNECT tunnel
 proxy.a workspace that takes every connection cannot keep the node from revoking
@@ -19,6 +21,7 @@ proxy.standard access: public names pass, every refused range does not, whatever
 proxy.the admin socket is the owner's alone and refuses what it cannot read
 proxy.the admin socket refuses requests without the per-workspace admin token and accepts valid ones
 proxy.the explicit proxy on a Unix socket gets the same policy, and a socket left by a dead proxy is replaced
+proxy.the live proxy serves inside its jail, blocks /proc mem reads, and stops cleanly on SIGTERM
 proxy.transparent TCP to a port the policy names is read for TLS: its secret goes in, a server that speaks first is heard, and what is not TLS passes whole
 proxy.transparent TLS: a brokered name is ended and rewritten, another passes through, by SNI
 proxy.transparent listeners route by the PROXY v2 destination and refuse a bad one

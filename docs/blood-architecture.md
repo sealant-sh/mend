@@ -256,8 +256,12 @@ reaches the workspace. What part 3 leaves:
 - A node not run as root keeps its own supplementary groups in the monitor (docker's, for
   instance): the kernel lets an unprivileged user namespace drop none. The monitor's file tree has
   nothing they open. A node run as root keeps kvm's alone.
-- The monitor shares the host's process ids, and the proxy, which reads what a workspace sends and
-  holds its secrets, has no jail of its own.
+- The monitor shares the host's process ids. The proxy (`mend-egress`) self-jails after binding
+  its sockets and reading its CA roots into memory — before accepting any connection or secret —
+  into an empty read-only `nosuid,nodev,noexec` tmpfs root with all capabilities dropped,
+  `no_new_privs`, `PR_SET_DUMPABLE(0)`, an empty Landlock filesystem ruleset, and an arch-checked
+  seccomp-BPF allowlist, verified by both `mend-egress` itself and `egress.node` before any policy
+  or secret is loaded.
 
 Docker workspaces now go through the same proxy. A container has no network of its own
 (`--network none`): `lo`, and one directory of this machine mounted read-only that holds the

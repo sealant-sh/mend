@@ -134,6 +134,8 @@ pub const JAIL_PLANT_KEEP_DUMPABLE: u32 = 2
 pub const JAIL_PLANT_NO_SECCOMP: u32 = 4
 pub const JAIL_PLANT_KEEP_MOUNT: u32 = 8
 pub const JAIL_PLANT_NO_LANDLOCK: u32 = 16
+/// Probe-only flag: enter an `unshare -Ur`-equivalent user namespace before jailing.
+pub const JAIL_PROBE_UNSHARE_UR: u32 = 32
 
 /// Cryptographically random bytes from the kernel (`getrandom(2)`).
 pub fn random_bytes(n: u64) -> Option<Vec<u8>> needs { Sys } {

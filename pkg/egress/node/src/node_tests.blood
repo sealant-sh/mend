@@ -226,3 +226,78 @@ test "the pure jail verifier accepts a real jailed child and catches every plant
         assert v_ll.any { s => s.contains("Landlock") }
     }
 }
+
+@tag("egress")
+@timeout(ms: 60_000)
+test "ensure kills an unjailed proxy before sending any policy or CA key" {
+    let ring = log.Ring.Buffer.new(64)
+    defer ring.close()
+    provide { std.sys.Host, linux.Sys, std.Log.Null, log.Ring(ring) } {
+        let bin = std.sys.Env.var("MEND_EGRESS_BIN") ?? ""
+        if bin.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): unjailed proxy refusal runs under the egress suite; set MEND_EGRESS_BIN to it")
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("mend-unjailed")?
+        defer tmp.close()?
+        let base = tmp.path()
+        let p = Place { dir: std.path.join(base, "egress"), admin: std.path.join(base, "e") }
+        // Make a real CA first with the real mend-egress binary so ensure reaches spawn + jail check.
+        let real_cfg = Config { program: bin.clone(), upstream_dns: "127.0.0.1:53" }
+        let _ = ca_cert(real_cfg, p)?
+        // Stand-in unjailed proxy: holds egress.lock, answers GET /v1/health with its real unjailed
+        // pid, and writes `saw_policy` if PUT /v1/policy is ever sent to it. Resolve python3's
+        // absolute path because `ensure` starts proxies with `PATH=/usr/bin:/bin` (NixOS has no
+        // python3 there).
+        let which = std.sys.command("sh")
+        which.args = ["-c", "command -v python3"]
+        let py = std.sys.Process.run_status(which)?.stdout.trim()
+        assert !py.is_empty()
+        let fake = std.path.join(base, "fake-egress.py")
+        let saw_policy = std.path.join(base, "saw_policy")
+        let script = """
+#!$py
+import fcntl, json, os, socket, sys
+
+args = sys.argv[1:]
+if args and args[0] == "ca":
+    sys.exit(0)
+cfg_p = args[args.index("--config") + 1]
+adm_p = args[args.index("--admin") + 1]
+lck_p = args[args.index("--lock") + 1]
+cfg = json.load(open(cfg_p))
+tok = cfg["admin_token"]
+lf = open(lck_p, "a+")
+fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+if os.path.exists(adm_p):
+    os.unlink(adm_p)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(adm_p)
+os.chmod(adm_p, 0o600)
+srv.listen(8)
+while True:
+    c, _ = srv.accept()
+    data = c.recv(8192).decode("utf-8", "replace")
+    if data.startswith("PUT /v1/policy"):
+        open("$saw_policy", "w").write("LEAKED")
+    body = json.dumps({"pid": os.getpid(), "loaded": False, "mode": "none", "revision": 0, "lease_ok": False, "connections": 0})
+    resp = f"HTTP/1.1 200 OK\\r\\nContent-Length: {len(body)}\\r\\nConnection: close\\r\\n\\r\\n{body}"
+    c.sendall(resp.encode())
+    c.close()
+"""
+        std.sys.write_text(fake, script)?
+        let ch = std.sys.command("chmod")
+        ch.args = ["0755", fake.clone()]
+        let _ = std.sys.Process.run_status(ch)?
+        let fake_cfg = Config { program: fake.clone(), upstream_dns: "127.0.0.1:53" }
+        let res = try ensure(fake_cfg, p, Access {})
+        let why = match res { .Ok(_) => "", .Err(e) => e.why.clone() }
+        // Wait for the killed stand-in's keeper to finish and release the lock.
+        let _ = try keeper_gone(p)
+        let leaked = std.sys.Fs.exists(saw_policy) ?? false
+        let still_held = holds(p)
+        assert why.contains("the proxy's jail does not hold, so it was killed")
+        assert !still_held
+        assert !leaked
+    }
+}

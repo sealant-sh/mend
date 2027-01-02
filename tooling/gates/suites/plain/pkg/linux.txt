@@ -8,3 +8,4 @@ linux.a program that never stops writing cannot fill the host's disk, and its la
 linux.a socket takes a connection from the moment its file is there
 linux.random_bytes and host_ipv6 return kernel data without /proc
 linux.the egress jail isolates filesystem, caps, dumpable, Landlock, and seccomp while keeping networking and getifaddrs working
+linux.the egress jail works inside a nested rootless user namespace (euid 0, setgroups deny)

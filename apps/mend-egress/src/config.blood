@@ -35,6 +35,9 @@ pub struct ConfigDoc {
     pub admin_token: str = ""
     /// When set, the proxy writes the ports it bound here as JSON once it listens.
     pub ports_file: str = ""
+    /// For tests only: bitmask of planted jail faults (`linux.JAIL_PLANT_*`), which the proxy's
+    /// own read-back check must catch and refuse to serve on.
+    pub test_jail_plant: u32 = 0
     pub max_connections: u64 = 1024
     pub connect_timeout_ms: u64 = 10_000
     pub head_timeout_ms: u64 = 30_000

@@ -738,3 +738,71 @@ test "the admin socket refuses requests without the per-workspace admin token an
         assert out == ""
     }
 }
+
+@tag("egress")
+test "the live proxy serves inside its jail, blocks /proc mem reads, and stops cleanly on SIGTERM" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("live proxy jail") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        // Wait for admin /v1/health so the proxy is strictly past self-jailing and inside run().
+        let (hcode, hbody) = admin(r, "GET", "/v1/health", "")
+        check(mut f, hcode == "200" && hbody.contains("\"pid\":"), "health answered after jail: $hcode $hbody")
+        let pid = std.num.parse_u64(r.proxy_pid) ?? 0
+        check(mut f, pid > 0, "proxy pid parsed: ${r.proxy_pid}")
+        let status = std.sys.Fs.read_text("/proc/$pid/status") ?? ""
+        let mountinfo = std.sys.Fs.read_text("/proc/$pid/mountinfo") ?? ""
+        let uid = (std.os.current_euid() ?? 4294967295).to_u64()
+        let gid = (std.os.current_egid() ?? 4294967295).to_u64()
+        let broken = egress.jail_violations(status, mountinfo, uid, gid, false, 0, true)
+        check(mut f, broken.is_empty(), "live proxy jail violations: ${std.text.join(broken, "; ")}")
+        if uid != 0 {
+            check(mut f, linux.Sys.mem_unreadable(pid.to_i64()) == 1, "/proc/$pid/mem is unreadable (dumpable=0)")
+            let env_read: Option<Vec<u8>> = try std.sys.Fs.read("/proc/$pid/environ")
+            check(mut f, env_read.is_none(), "/proc/$pid/environ is unreadable (dumpable=0)")
+        }
+        // Serve real HTTPS MITM + secret injection through the jailed proxy.
+        let pol = "{\"mode\": \"restricted\", \"revision\": 1, \"allow\": [{\"host\": \"api.test\", \"ports\": [${r.inet.https}]}], \"secrets\": [{\"id\": \"s1\", \"placeholder\": \"$PLACEHOLDER\", \"value\": \"$SECRET\", \"headers\": [\"authorization\"], \"hosts\": [\"api.test\"], \"ports\": [${r.inet.https}]}], ${ca_json(r)}}"
+        let (pcode, pbody) = load(r, pol)
+        check(mut f, pcode == "200", "policy loaded into jailed proxy: $pcode $pbody")
+        let got = curl(r, "--cacert ${r.dir}/ws-ca.pem -H 'Authorization: Bearer $PLACEHOLDER' https://api.test:${r.inet.https}/ok")
+        check(mut f, got.code == "200", "HTTPS MITM through jailed proxy: ${std.text.show(got)}")
+        check(mut f, seen(r).contains(SECRET) && !seen(r).contains(PLACEHOLDER), "secret injected through jailed proxy")
+        // Clean SIGTERM exit must succeed (exit 0, not killed by seccomp SIGSYS on shutdown).
+        let stop_out = sh("(${quote_sh(r.bin)} serve --config ${r.dir}/config.json --admin ${r.dir}/clean.sock --lock ${r.dir}/clean.lock 2> ${r.dir}/clean.log & cp=$$!; for _ in $$(seq 1 100); do [ -S ${r.dir}/clean.sock ] && break; sleep 0.05; done; curl -sS -m 5 --unix-socket ${r.dir}/clean.sock -H '${egress.ADMIN_TOKEN_HEADER}: $RIG_ADMIN_TOKEN' http://proxy/v1/health >/dev/null; kill -TERM $$cp; wait $$cp; echo \"exit $$?\")").stdout // kill: signals this subshell's own $! child alone
+        check(mut f, stop_out.contains("exit 0"), "jailed proxy exits 0 cleanly on SIGTERM (not SIGSYS): $stop_out; log: ${std.sys.Fs.read_text("${r.dir}/clean.log") ?? ""}")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
+
+@tag("egress")
+test "a proxy with any planted jail fault refuses to serve" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("planted jail faults") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let faults: Vec<(str, u32, str)> = [
+            ("capbnd", linux.JAIL_PLANT_KEEP_CAPBND, "CapBnd"),
+            ("dumpable", linux.JAIL_PLANT_KEEP_DUMPABLE, "DUMPABLE"),
+            ("seccomp", linux.JAIL_PLANT_NO_SECCOMP, "Seccomp"),
+            ("mount", linux.JAIL_PLANT_KEEP_MOUNT, "/leaked"),
+            ("landlock", linux.JAIL_PLANT_NO_LANDLOCK, "Landlock"),
+        ]
+        for (tag, flag, want) in faults {
+            let cfg_path = "${r.dir}/plant-$tag.json"
+            let sock = "${r.dir}/plant-$tag.sock"
+            write(cfg_path, "{\"upstream_dns\": \"127.0.0.2:${r.inet.dns}\", \"roots\": \"${r.dir}/internet-ca.pem\", \"admin_token\": \"$RIG_ADMIN_TOKEN\", \"test_jail_plant\": $flag}")
+            let out = sh("${quote_sh(r.bin)} serve --config $cfg_path --admin $sock 2>&1; echo \"exit $$?\"").stdout
+            check(mut f, out.contains("jail verification failed, refusing to serve") && out.contains(want) && out.contains("exit 1"), "planted $tag refused with $want: $out")
+        }
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}
