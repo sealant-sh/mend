@@ -44,6 +44,8 @@ export interface Fixtures {
   readonly keepsChanges: boolean;
   /** Whether the test's server answers terminals with its stand-in shell: set with `test.use`. */
   readonly terminals: boolean;
+  /** Whether the test's server accepts sessions of several repositories (`MEND_SERVER_TEST_SEVERAL_REPOSITORIES`): set with `test.use`. */
+  readonly severalRepositories: boolean;
   /** Whether the test has a stand-in forge its server may ask: set with `test.use`. */
   readonly withForge: boolean;
   readonly forge: Forge | null;
@@ -122,6 +124,7 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   withForge: [false, { option: true }],
   keepsChanges: [false, { option: true }],
   terminals: [false, { option: true }],
+  severalRepositories: [false, { option: true }],
   forge: async ({ scratch, withForge }, use) => {
     if (!withForge) return await use(null);
     const forge = await startForge(scratch);
@@ -132,13 +135,13 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
     }
   },
   // `watched` too: it is torn down after the server, so it still judges what the stop brought.
-  server: async ({ pg, scratch, keepsLogins, keepsChanges, terminals, forge, page, watched }, use, info) => {
+  server: async ({ pg, scratch, keepsLogins, keepsChanges, terminals, severalRepositories, forge, page, watched }, use, info) => {
     const db = pg.database(info.title.toLowerCase().slice(0, 30));
     // Before any stop, the page's files still loading finish, so no test fails on a font the stop refused.
     const settle = async () => {
       await page.evaluate(() => document.fonts.ready.then(() => undefined)).catch(() => undefined);
     };
-    const server = await startServer(db, BUILD_A, scratch, { keepsLogins, keepsChanges, terminals, settle, ...(forge === null ? {} : { forge }) });
+    const server = await startServer(db, BUILD_A, scratch, { keepsLogins, keepsChanges, terminals, severalRepositories, settle, ...(forge === null ? {} : { forge }) });
     try {
       await use(server);
     } finally {

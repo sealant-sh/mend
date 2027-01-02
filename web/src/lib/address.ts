@@ -64,3 +64,65 @@ export const takeAdded = (project: string): AddressCheck | undefined => {
   notes.delete(project);
   return c;
 };
+
+/** Path segments of a Git URL or filesystem path, without trailing slashes or `.git`. */
+const repoSegments = (url: string): ReadonlyArray<string> => {
+  const trimmed = url.trim().replace(/\/+$/, "").replace(/\.git$/i, "");
+  if (trimmed === "") return [];
+  // Split on `/` and on `:` for short SSH addresses (`git@host:owner/repo`).
+  const path = trimmed.includes("://")
+    ? (() => {
+        try {
+          return new URL(trimmed).pathname;
+        } catch {
+          return trimmed;
+        }
+      })()
+    : sshShort(trimmed)
+      ? trimmed.slice(trimmed.indexOf(":") + 1)
+      : trimmed;
+  return path.split("/").filter((s) => s !== "");
+};
+
+/** A repository's short name from its URL or path (`https://github.com/acme/api.git` -> `api`). */
+export const repoShortName = (url: string): string => {
+  const segs = repoSegments(url);
+  return segs.at(-1) ?? url.trim();
+};
+
+/**
+ * Labels for a project's repositories, in order: each repository's short name (`api`, `web`),
+ * disambiguating duplicate basenames with `owner/repo` and falling back to the full address if
+ * those also match.
+ */
+export const repoLabels = (urls: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const shorts = urls.map(repoShortName);
+  const shortCounts = new Map<string, number>();
+  for (const s of shorts) shortCounts.set(s, (shortCounts.get(s) ?? 0) + 1);
+  const two = urls.map((u, i) => {
+    const s = shorts[i] ?? "";
+    if ((shortCounts.get(s) ?? 0) <= 1) return s;
+    const segs = repoSegments(u);
+    return segs.length >= 2 ? `${segs[segs.length - 2]}/${segs[segs.length - 1]}` : u.trim();
+  });
+  const twoCounts = new Map<string, number>();
+  for (const t of two) twoCounts.set(t, (twoCounts.get(t) ?? 0) + 1);
+  return urls.map((u, i) => ((twoCounts.get(two[i] ?? "") ?? 0) > 1 ? u.trim() : (two[i] ?? u.trim())));
+};
+
+/**
+ * A project's repositories as a short summary: the single address when there is one, or the first
+ * repository's short name and how many more (`api` and `2` -> "api and 2 more").
+ */
+export const repositoriesSummary = (urls: ReadonlyArray<string>): { readonly first: string; readonly more: number } => {
+  const [first, ...rest] = urls;
+  if (first === undefined) return { first: "No repository", more: 0 };
+  if (rest.length === 0) return { first, more: 0 };
+  return { first: repoShortName(first), more: rest.length };
+};
+
+/** A project's repositories as one plain string (`https://…` for one, `api and 2 more` for several). */
+export const repositoriesText = (urls: ReadonlyArray<string>): string => {
+  const { first, more } = repositoriesSummary(urls);
+  return more === 0 ? first : `${first} and ${more} more`;
+};

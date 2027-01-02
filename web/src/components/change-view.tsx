@@ -7,9 +7,9 @@ import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import type { Failure } from "#/api/client.ts";
 import type { ChangeList } from "#/api/generated.ts";
-import { LandingPanel } from "#/components/landing.tsx";
-import { CopyableShown, MARKS_DRAWN_IN_LIST, Shown } from "#/components/marked.tsx";
-import { checkpointChange, columnsOf, type DiffLine, parseDiff, ReadQueue, readChange, readDiff, retryable, turnChange, type Which } from "#/lib/change.ts";
+import { type BesideInfo, LandingPanel, type LandingRepoSummary } from "#/components/landing.tsx";
+import { CopyableShown, MARKS_DRAWN_IN_LIST, Shown, ShownText } from "#/components/marked.tsx";
+import { besideMoreWords, type ChangeFile, checkpointChange, columnsOf, type DiffLine, groupChangeFiles, parseDiff, ReadQueue, readChange, readDiff, retryable, stripRepoPrefix, turnChange, type Which } from "#/lib/change.ts";
 import type { Conversation } from "#/lib/conversation.ts";
 import { lineParts, type Part, pathParts, pathShown, textParts } from "#/lib/marks.ts";
 import { savedAt } from "#/lib/publish.ts";
@@ -108,8 +108,6 @@ function FailedAlert({ failure, onRetry }: { readonly failure: Failed; readonly 
   );
 }
 
-type ChangeFile = ChangeList["files"][number];
-
 const STATUS: Readonly<Record<string, { readonly mark: string; readonly words: string }>> = {
   added: { mark: "A", words: "added" },
   modified: { mark: "M", words: "changed" },
@@ -141,6 +139,8 @@ export const changeWords = (f: Failure): Words => {
         return { title: "This file's name isn't text.", detail: "Its diff is in the whole change: mend diff shows it." };
       case "no_file":
         return { title: "This file isn't in the change any more.", detail: "The change moved on; open it again from the list." };
+      case "no_repository":
+        return { title: "That repository isn't in this session.", detail: sentence(f.message) };
       case "no_store":
         return { title: "This server keeps no saves.", detail: "So it has no checkpoints, diffs or landings to show. Whoever runs it can start it with a store to keep them." };
     }
@@ -157,10 +157,16 @@ export function ChangeView({ session, conversation, projectId, mine, landing, as
   const queue = useMemo(() => new ReadQueue(2), []);
   // Which change: the whole session's, at first, or the one an ask to publish showed.
   const [turn, setTurn] = useState<Which>(asked === null ? "" : checkpointChange(asked.checkpoint));
-  // The last list read, and the last failure, each for the turn it was read for: a list read again
-  // replaces the one shown only when it comes, and a failure then shows above what is kept.
-  const [list, setList] = useState<{ readonly turn: Which; readonly list: ChangeList } | null>(null);
-  const [failure, setFailure] = useState<{ readonly turn: Which; readonly failure: Failed } | null>(null);
+  const [repoFilter, setRepoFilter] = useState("");
+  // Remember all repository names, counts, and beside files from unfiltered reads so the filter
+  // select and the Land box keep the whole session in view while a single repository is filtered.
+  const [allRepos, setAllRepos] = useState<ReadonlyArray<LandingRepoSummary>>([]);
+  const [allBeside, setAllBeside] = useState<BesideInfo | null>(null);
+  // The last list read, and the last failure, each for the (turn, repo) it was read for: a list
+  // read again replaces the one shown only when it comes, and a failure then shows above what is kept.
+  const readKey = `${turn}|${repoFilter}`;
+  const [list, setList] = useState<{ readonly key: string; readonly list: ChangeList } | null>(null);
+  const [failure, setFailure] = useState<{ readonly key: string; readonly failure: Failed } | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const turns = [...conversation.turns.values()].filter((t) => t.phase === "settled").sort((a, b) => a.ordinal - b.ordinal);
@@ -171,54 +177,179 @@ export function ChangeView({ session, conversation, projectId, mine, landing, as
     let live = true;
     void queue
       .run(
-        () => readChange(session, turn),
+        () => readChange(session, turn, repoFilter),
         () => live && setWaiting(true),
       )
       .then((r) => {
         if (!live) return;
         setWaiting(false);
         if (r.ok) {
-          setList({ turn, list: r.data });
+          setList({ key: readKey, list: r.data });
           setFailure(null);
-        } else setFailure({ turn, failure: failed(r.failure) });
+          if (repoFilter === "") {
+            const grouped = groupChangeFiles(r.data);
+            setAllRepos(grouped === null ? [] : grouped.map((g) => ({ repository: g.repository, state: g.state, files: g.files.length })));
+            const b = r.data.beside ?? [];
+            setAllBeside(b.length === 0 ? null : { files: b, more: r.data.beside_more, cut: r.data.beside_cut });
+          }
+        } else setFailure({ key: readKey, failure: failed(r.failure) });
       });
     return () => {
       live = false;
     };
-  }, [queue, session, turn, ended, attempt]);
+  }, [queue, session, turn, repoFilter, readKey, ended, attempt]);
 
-  const shown = list !== null && list.turn === turn ? list.list : null;
-  const failing = failure !== null && failure.turn === turn ? failure.failure : null;
+  const shown = list !== null && list.key === readKey ? list.list : null;
+  const failing = failure !== null && failure.key === readKey ? failure.failure : null;
   const files = shown === null ? [] : shown.files;
+  const groups = useMemo(() => (shown === null ? null : groupChangeFiles(shown)), [shown]);
   const [drawn, drawRest] = useDrawn(files.length, FIRST_FILES, MORE_FILES);
   const added = files.reduce((n, f) => n + f.added, 0);
   const removed = files.reduce((n, f) => n + f.removed, 0);
+  const beside = shown?.beside ?? [];
+  const besideMore = besideMoreWords(shown?.beside_more, shown?.beside_cut);
+
+  // Allocate the `drawn` row budget across repository groups in order.
+  const drawnGroups = useMemo(() => {
+    if (groups === null) return null;
+    let remaining = drawn;
+    return groups.map((g) => {
+      const take = Math.min(g.files.length, remaining);
+      remaining -= take;
+      return { ...g, take };
+    });
+  }, [groups, drawn]);
+
+  const summary =
+    shown === null
+      ? failing !== null
+        ? ""
+        : waiting
+          ? "The server is busy; reading the change when it can…"
+          : "Reading the change…"
+      : `${files.length === 1 ? "1 file" : `${files.length} files`}${groups === null ? "" : repoFilter === "" ? ` across ${groups.length} ${groups.length === 1 ? "repository" : "repositories"}` : ` in ${repoFilter}`}, +${added} −${removed}${shown.cut === true ? " (the first 10,000)" : ""}`;
 
   return (
     <div className="grid gap-4">
       {/* Read again on a landing's or a pull request's event, or when the session's landing moves on. */}
-      <LandingPanel session={session} projectId={projectId} mine={mine} refresh={`${conversation.landingSeq}:${landing}`} ownerName={ownerName} onConversation={onConversation} />
+      <LandingPanel session={session} projectId={projectId} mine={mine} refresh={`${conversation.landingSeq}:${landing}`} ownerName={ownerName} repositories={allRepos} beside={allBeside} onConversation={onConversation} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-row text-foreground-2" aria-live="polite">
-          {shown === null ? (failing !== null ? "" : waiting ? "The server is busy; reading the change when it can…" : "Reading the change…") : `${files.length === 1 ? "1 file" : `${files.length} files`}, +${added} −${removed}${shown.cut === true ? " (the first 10,000)" : ""}`}
+          {summary}
         </p>
-        {/* Always there, so the first turn to end moves nothing on the page. */}
-        <label className="flex items-center gap-2 text-row text-foreground-2">
-          Show
-          <NativeSelect value={turn} onChange={(e) => setTurn(e.target.value as Which)} aria-label="Which change">
-            <NativeSelectOption value="">The whole session</NativeSelectOption>
-            {turns.map((t) => (
-              <NativeSelectOption key={t.id} value={turnChange(t.ordinal)}>
-                Turn {t.ordinal}
-              </NativeSelectOption>
-            ))}
-            {asked === null ? null : <NativeSelectOption value={checkpointChange(asked.checkpoint)}>{savedAt(asked.savedAt) === "" ? "As asked to publish" : `As asked to publish, saved at ${savedAt(asked.savedAt)}`}</NativeSelectOption>}
-          </NativeSelect>
-        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          {allRepos.length > 1 ? (
+            <label className="flex items-center gap-2 text-row text-foreground-2">
+              Repository
+              <NativeSelect value={repoFilter} onChange={(e) => setRepoFilter(e.target.value)} aria-label="Which repository">
+                <NativeSelectOption value="">All repositories</NativeSelectOption>
+                {allRepos.map((r) => (
+                  <NativeSelectOption key={r.repository} value={r.repository}>
+                    {r.repository}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </label>
+          ) : null}
+          {/* Always there, so the first turn to end moves nothing on the page. */}
+          <label className="flex items-center gap-2 text-row text-foreground-2">
+            Show
+            <NativeSelect value={turn} onChange={(e) => setTurn(e.target.value as Which)} aria-label="Which change">
+              <NativeSelectOption value="">The whole session</NativeSelectOption>
+              {turns.map((t) => (
+                <NativeSelectOption key={t.id} value={turnChange(t.ordinal)}>
+                  Turn {t.ordinal}
+                </NativeSelectOption>
+              ))}
+              {asked === null ? null : <NativeSelectOption value={checkpointChange(asked.checkpoint)}>{savedAt(asked.savedAt) === "" ? "As asked to publish" : `As asked to publish, saved at ${savedAt(asked.savedAt)}`}</NativeSelectOption>}
+            </NativeSelect>
+          </label>
+        </div>
       </div>
       {shown !== null && shown.behind !== undefined && shown.behind !== "" ? <p className="text-meta text-foreground-2">{sentence(shown.behind)}</p> : null}
       {failing === null ? null : <FailedAlert failure={failing} onRetry={() => setAttempt((a) => a + 1)} />}
-      {shown === null ? null : files.length === 0 ? (
+      {shown === null ? null : drawnGroups !== null ? (
+        <>
+          <div className="grid gap-5">
+            {drawnGroups.map((g) => {
+              const headingId = `${session}-repo-${g.repository}`;
+              return (
+                <section key={g.repository} aria-labelledby={headingId} className="grid min-w-0 gap-2">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <h3 id={headingId} className="font-mono text-row font-semibold text-foreground">
+                      {g.repository}
+                    </h3>
+                    {g.state === "made" ? (
+                      g.files.length === 0 ? (
+                        <span className="text-meta text-foreground-2">No files changed</span>
+                      ) : (
+                        <span className="font-mono text-meta text-foreground-2">
+                          {g.files.length === 1 ? "1 file" : `${g.files.length} files`}, <span className="text-success">+{g.added}</span> <span className="text-destructive">−{g.removed}</span>
+                        </span>
+                      )
+                    ) : g.state === "making" ? (
+                      <span className="text-meta text-foreground-2">Checkpoint being made…</span>
+                    ) : g.state === "gone" ? (
+                      <span className="text-meta text-foreground-2">Removed from workspace</span>
+                    ) : g.state === "refused" ? (
+                      <span className="text-meta text-destructive">Checkpoint refused</span>
+                    ) : (
+                      <span className="text-meta text-foreground-2">{sentence(g.state)}</span>
+                    )}
+                  </div>
+                  {g.state === "gone" && g.why !== "" ? <p className="text-meta text-foreground-2">{sentence(g.why)}</p> : null}
+                  {g.state === "refused" ? (
+                    <InlineAlert tone="info" title={`Mend can't show ${g.repository}'s change.`}>
+                      {g.why === "" ? "Its checkpoint could not be made." : sentence(g.why)}
+                    </InlineAlert>
+                  ) : null}
+                  {g.state === "made" && g.files.length > 0 ? (
+                    g.take === 0 ? (
+                      <p className="text-meta text-foreground-2">Files shown once you open the rest below.</p>
+                    ) : (
+                      <div className="min-w-0 overflow-clip rounded-xl border [&>div:first-child>section:first-child]:border-t-0">
+                        {Array.from({ length: Math.ceil(g.take / PART) }, (_, n) => (
+                          <FilePart
+                            key={n}
+                            files={g.files}
+                            from={n * PART}
+                            to={Math.min((n + 1) * PART, g.take)}
+                            session={session}
+                            turn={turn}
+                            repository={repoFilter}
+                            displayPrefix={repoFilter === "" ? g.repository : ""}
+                            checkpoint={shown.checkpoint}
+                            queue={queue}
+                          />
+                        ))}
+                      </div>
+                    )
+                  ) : null}
+                </section>
+              );
+            })}
+          </div>
+          <DrawnSoFar drawn={drawn} total={files.length} noun="files" onRest={drawRest} />
+          {beside.length > 0 ? (
+            <section aria-labelledby={`${session}-beside`} className="grid gap-1 border-t pt-3">
+              <h3 id={`${session}-beside`} className="text-row font-semibold text-foreground">
+                Not in any repository
+              </h3>
+              <p className="text-meta text-foreground-2">These files are saved, but they aren't in any repository, so no diff shows them and no landing takes them:</p>
+              <p className="font-mono text-meta break-words text-foreground">
+                {beside.map((b, i) => (
+                  // oxlint-disable-next-line react/no-array-index-key -- fixed list from one server response
+                  <span key={i}>
+                    {i === 0 ? null : ", "}
+                    <ShownText text={b} ltr limit={MARKS_DRAWN_IN_LIST} />
+                  </span>
+                ))}
+                {besideMore === "" ? null : <span className="font-sans text-foreground-2">{besideMore}</span>}
+              </p>
+            </section>
+          ) : null}
+        </>
+      ) : files.length === 0 ? (
         <p className="text-row text-foreground-2">No files changed.</p>
       ) : (
         <>
@@ -229,7 +360,7 @@ export function ChangeView({ session, conversation, projectId, mine, landing, as
               inset. */}
           <div className="min-w-0 overflow-clip rounded-xl border [&>div:first-child>section:first-child]:border-t-0">
             {Array.from({ length: Math.ceil(drawn / PART) }, (_, n) => (
-              <FilePart key={n} files={files} from={n * PART} to={Math.min((n + 1) * PART, drawn)} session={session} turn={turn} checkpoint={shown.checkpoint} queue={queue} />
+              <FilePart key={n} files={files} from={n * PART} to={Math.min((n + 1) * PART, drawn)} session={session} turn={turn} repository="" displayPrefix="" checkpoint={shown.checkpoint} queue={queue} />
             ))}
           </div>
           <DrawnSoFar drawn={drawn} total={files.length} noun="files" onRest={drawRest} />
@@ -240,20 +371,20 @@ export function ChangeView({ session, conversation, projectId, mine, landing, as
 }
 
 /** Files `from` to `to` of a list: drawn again only when the list, or what of it is drawn, changes. */
-const FilePart = memo(function FilePart({ files, from, to, session, turn, checkpoint, queue }: { readonly files: ReadonlyArray<ChangeFile>; readonly from: number; readonly to: number; readonly session: string; readonly turn: Which; readonly checkpoint: number; readonly queue: ReadQueue }) {
+const FilePart = memo(function FilePart({ files, from, to, session, turn, repository, displayPrefix, checkpoint, queue }: { readonly files: ReadonlyArray<ChangeFile>; readonly from: number; readonly to: number; readonly session: string; readonly turn: Which; readonly repository: string; readonly displayPrefix: string; readonly checkpoint: number; readonly queue: ReadQueue }) {
   // A part off the screen is neither laid out nor painted until it comes near (`content-visibility`),
   // sized meanwhile by its rows, about 41 px each, then by its last real size.
   return (
     <div className="[content-visibility:auto]" style={{ containIntrinsicBlockSize: `auto ${(to - from) * 41}px` }}>
       {files.slice(from, to).map((f) => (
         // By path, not checkpoint: a list read again keeps each file's state, open or not.
-        <FileDiff key={`${turn === "" ? "all" : turn}:${f.path}`} session={session} turn={turn} checkpoint={checkpoint} file={f} queue={queue} />
+        <FileDiff key={`${turn === "" ? "all" : turn}:${repository}:${f.path}`} session={session} turn={turn} repository={repository} displayPrefix={displayPrefix} checkpoint={checkpoint} file={f} queue={queue} />
       ))}
     </div>
   );
 });
 
-function FileDiff({ session, turn, checkpoint, file, queue }: { readonly session: string; readonly turn: Which; readonly checkpoint: number; readonly file: ChangeFile; readonly queue: ReadQueue }) {
+function FileDiff({ session, turn, repository, displayPrefix, checkpoint, file, queue }: { readonly session: string; readonly turn: Which; readonly repository: string; readonly displayPrefix: string; readonly checkpoint: number; readonly file: ChangeFile; readonly queue: ReadQueue }) {
   const [open, setOpen] = useState(false);
   // The diff last read, of the checkpoint it was read at: one of an earlier checkpoint stays shown
   // while the file is read again. A failure is of one try (`attempt`) at one checkpoint.
@@ -266,10 +397,12 @@ function FileDiff({ session, turn, checkpoint, file, queue }: { readonly session
   const failing = failure !== null && failure.key === key ? failure.failure : null;
   const bodyId = useId();
   const status = STATUS[file.status] ?? { mark: "?", words: file.status };
-  const { dir, name } = dirAndName(file.path);
+  const shownFilePath = stripRepoPrefix(file.path, displayPrefix);
+  const shownOldPath = file.old_path === undefined || file.old_path === "" ? undefined : stripRepoPrefix(file.old_path, displayPrefix);
+  const { dir, name } = dirAndName(shownFilePath);
   // Its name as a person is shown it: each hidden character marked, from its bytes when they aren't UTF-8.
-  const shownPath = pathShown(file.path, file.path_hex);
   const fromBytes = file.path_hex !== undefined && file.path_hex !== "";
+  const shownPath = fromBytes ? pathShown(file.path, file.path_hex) : pathShown(shownFilePath, undefined);
 
   // Read when open and not read at this checkpoint, nor failed at this try.
   const wanted = open && !current && failing === null;
@@ -278,7 +411,7 @@ function FileDiff({ session, turn, checkpoint, file, queue }: { readonly session
     let live = true;
     void queue
       .run(
-        () => readDiff(session, file.path, turn),
+        () => readDiff(session, file.path, turn, repository),
         () => live && setWaiting(true),
       )
       .then((r) => {
@@ -292,7 +425,7 @@ function FileDiff({ session, turn, checkpoint, file, queue }: { readonly session
     return () => {
       live = false;
     };
-  }, [wanted, key, checkpoint, queue, session, file.path, turn]);
+  }, [wanted, key, checkpoint, queue, session, file.path, turn, repository]);
 
   const toggle = () => {
     // A file opened again after a failure is read again.
@@ -309,9 +442,9 @@ function FileDiff({ session, turn, checkpoint, file, queue }: { readonly session
             {status.mark}
           </span>
           <span className="min-w-0 truncate font-mono text-meta">
-            {file.old_path === undefined || file.old_path === "" ? null : (
+            {shownOldPath === undefined ? null : (
               <span className="text-foreground-2">
-                <Shown parts={pathParts(file.old_path, file.old_path_hex)} ltr limit={MARKS_DRAWN_IN_LIST} /> →{" "}
+                <Shown parts={file.old_path_hex !== undefined && file.old_path_hex !== "" ? pathParts(file.old_path ?? "", file.old_path_hex) : textParts(shownOldPath)} ltr limit={MARKS_DRAWN_IN_LIST} /> →{" "}
               </span>
             )}
             {fromBytes ? (

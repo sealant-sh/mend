@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { answerGit, exportWork, listSaves } from "#/api/routes.ts";
 import { DiscardControl, RecoverChoices } from "#/components/saves-actions.tsx";
+import { repositoriesText } from "#/lib/address.ts";
 import { failureOf, projectsQuery, read } from "#/lib/queries.ts";
 import { anyExporting, bytes, chainName, type ExportRefusal, exporting, exportRefusal, exportWords, headline, idleWords, kindWords, keptBehind, leftBehind, discardableOf, machineOf, machineWords, placeOf, type Stale, secsAgo, tellAgent } from "#/lib/saves.ts";
 import { focusAfterGone, focusLost } from "#/lib/focus.ts";
@@ -46,7 +47,8 @@ const savesQuery = (session: string, refresh: string) =>
 export function SavesView({ session, projectId, mine, owner, refresh, onTell }: { readonly session: string; readonly projectId: string; readonly mine: boolean; readonly owner: string; readonly refresh: string; readonly onTell: (text: string) => void }) {
   const saves = useQuery(savesQuery(session, refresh));
   const projects = useQuery(projectsQuery());
-  const repository = projects.data?.projects.find((p) => p.id === projectId)?.repositories[0] ?? "";
+  const repositories = projects.data?.projects.find((p) => p.id === projectId)?.repositories ?? [];
+  const repository = repositories.length === 0 ? "" : repositoriesText(repositories);
   const queryClient = useQueryClient();
   const reread = () => void queryClient.invalidateQueries({ queryKey: ["saves", session] });
   // Once a discard or a choice takes away the control that opened it, focus goes where it is still
@@ -171,7 +173,7 @@ export function SavesView({ session, projectId, mine, owner, refresh, onTell }: 
             <ul className="grid gap-1">
               {chains.map((c) => (
                 <li key={c.chain} className="flex flex-wrap items-baseline justify-between gap-x-3 text-row">
-                  <span className="text-foreground">{chainName(c.chain)}</span>
+                  <span className="text-foreground">{chainName(c.chain, repositories)}</span>
                   <span className="text-meta text-foreground-2">{c.secs >= 0 ? `saved ${secsAgo(c.secs)}, ${kindWords(c.kind)}` : `saved ${kindWords(c.kind)}`}</span>
                 </li>
               ))}

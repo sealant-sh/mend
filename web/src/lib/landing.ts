@@ -40,7 +40,7 @@ export const landRefusal = (f: Failure): Refusal => {
     if (git !== null) return git;
     switch (f.code) {
       case "no_repository":
-        return plain("This project has no repository to land into.", "");
+        return f.status === 404 && f.message !== "" ? plain("That repository isn't in this session.", sentence(f.message)) : plain("This project has no repository to land into.", "");
       case "no_change":
         return plain("Nothing to land yet.", sentence(f.message));
       case "branch":
@@ -65,6 +65,10 @@ export const pullRefusal = (f: Failure): Refusal => {
     const git = gitRefusal(f.code);
     if (git !== null) return git;
     switch (f.code) {
+      case "several":
+        return plain("Choose a repository first.", sentence(f.message));
+      case "no_repository":
+        return plain("That repository isn't in this session.", sentence(f.message));
       case "no_landing":
         return plain("No landing has pushed yet.", "Land the change first: a pull request is made from the branch a landing pushed.");
       case "not_github":
@@ -83,11 +87,63 @@ export const going = (l: Landing): boolean => l.state === "marking" || l.state =
 /** A pull request still there on its forge, being asked for, or being merged: the one there for its landing. */
 export const live = (p: PullRequest): boolean => p.state === "asked" || p.state === "open" || p.state === "merging";
 
+export type LandingPart = NonNullable<Landing["parts"]>[number];
+
+/** A landing part still going: waiting, ready to push, or pushing now. */
+export const partGoing = (p: LandingPart): boolean => p.state === "pending" || p.state === "ready" || p.state === "pushing";
+
+/** A landing part's state in plain words. */
+export const PART_STATE: Readonly<Record<string, string>> = {
+  pending: "Pending",
+  ready: "Ready",
+  pushing: "Pushing",
+  pushed: "Pushed",
+  nothing: "Nothing new",
+  gone: "Removed",
+  refused: "Not landed",
+  declined: "Declined",
+  failed: "Failed",
+};
+
+export const partState = (p: LandingPart): string => PART_STATE[p.state] ?? sentence(p.words);
+
 /**
  * Whether a pull request may be asked from landing `l`: one that pushed to a repository on a forge
  * (by URL; a repository on the server's own disk has none), with none live for it already.
+ * Multi-repository landings (`parts` non-empty) ask per pushed part instead (`partPullable`).
  */
-export const pullable = (l: Landing, pulls: ReadonlyArray<PullRequest>): boolean => l.state === "pushed" && /^https?:\/\//.test(l.repository ?? "") && !pulls.some((p) => p.landing === l.id && live(p));
+export const pullable = (l: Landing, pulls: ReadonlyArray<PullRequest>): boolean => (l.parts ?? []).length === 0 && l.state === "pushed" && /^https?:\/\//.test(l.repository ?? "") && !pulls.some((p) => p.landing === l.id && live(p));
+
+/**
+ * Whether a pull request may be asked for one pushed repository part of a multi-repository landing:
+ * works on both `pushed` and `partial` landings, once that part pushed to a forge URL with no live
+ * pull request for `(landing, repository)`.
+ */
+export const partPullable = (l: Landing, part: LandingPart, pulls: ReadonlyArray<PullRequest>): boolean =>
+  (l.state === "pushed" || l.state === "partial") &&
+  part.state === "pushed" &&
+  /^https?:\/\//.test(part.url ?? "") &&
+  !pulls.some((p) => p.landing === l.id && (p.repository_name ?? "") === part.repository && live(p));
+
+/**
+ * Groups pull requests by `repository_name`, in `order` (from the session's repositories) followed
+ * by any other repository names in appearance order. Returns `null` when no pull request names a
+ * repository (single-repository sessions stay flat).
+ */
+export const groupPullRequests = (pulls: ReadonlyArray<PullRequest>, order: ReadonlyArray<string> = []): ReadonlyArray<{ readonly repository: string; readonly pulls: ReadonlyArray<PullRequest> }> | null => {
+  if (!pulls.some((p) => (p.repository_name ?? "") !== "")) return null;
+  const byRepo = new Map<string, PullRequest[]>();
+  for (const p of pulls) {
+    const name = p.repository_name ?? "";
+    const list = byRepo.get(name) ?? [];
+    list.push(p);
+    byRepo.set(name, list);
+  }
+  const names: string[] = [];
+  for (const name of order) if (byRepo.has(name) && !names.includes(name)) names.push(name);
+  for (const name of byRepo.keys()) if (!names.includes(name)) names.push(name);
+  return names.map((repository) => ({ repository, pulls: byRepo.get(repository) ?? [] }));
+};
 
 /** A commit's short name, as git shows it. */
 export const shortCommit = (commit: string): string => commit.slice(0, 7);
@@ -110,9 +166,10 @@ const resolve = (ref: string) => SCHEMAS[ref.replace("#/components/schemas/", ""
  * "mend"`), into `base` or the repository's default branch. An ask with no title or body sends
  * exactly these.
  */
-export const readPreview = (session: string, landing: string, base: string): Promise<Result<PullRequestPreview>> => {
+export const readPreview = (session: string, landing: string, base: string, repository = ""): Promise<Result<PullRequestPreview>> => {
   const schema = SCHEMAS["PullRequestPreview"];
-  const query = `?landing=${encodeURIComponent(landing)}&base=${encodeURIComponent(base)}`;
+  const params = [`landing=${encodeURIComponent(landing)}`, `base=${encodeURIComponent(base)}`, ...(repository === "" ? [] : [`repository=${encodeURIComponent(repository)}`])];
+  const query = `?${params.join("&")}`;
   return call<PullRequestPreview>(`/sessions/${encodeURIComponent(session)}/pull-requests/preview${query}`, (v) => (schema === undefined ? "no schema" : conforms(v, schema, resolve)));
 };
 

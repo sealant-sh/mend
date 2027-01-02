@@ -111,6 +111,28 @@ export interface PublishAskOf {
   readonly notifies_count?: number;
   readonly links?: ReadonlyArray<{ words: string; address: string; image?: boolean }>;
   readonly links_count?: number;
+  readonly parts?: ReadonlyArray<{
+    readonly name: string;
+    readonly repository: string;
+    readonly login?: string;
+    readonly commit?: string;
+    readonly files?: ReadonlyArray<{ path: string; path_hex?: string; old_path?: string; status: string; added: number; removed: number; binary: boolean }>;
+    readonly cut?: boolean;
+    readonly files_count?: number;
+    readonly forge_runs?: ReadonlyArray<{ path: string; path_hex?: string; status: string; added: number; removed: number; binary: boolean }>;
+    readonly forge_runs_cut?: boolean;
+    readonly forge_runs_count?: number;
+    readonly forge_runs_unknown?: boolean;
+    readonly commits?: number;
+    readonly earlier?: ReadonlyArray<string>;
+    readonly earlier_cut?: boolean;
+    readonly notifies?: ReadonlyArray<string>;
+    readonly notifies_count?: number;
+  }>;
+  readonly skipped?: ReadonlyArray<string>;
+  readonly beside?: ReadonlyArray<string>;
+  readonly beside_more?: number | null;
+  readonly beside_cut?: boolean | null;
 }
 
 /**

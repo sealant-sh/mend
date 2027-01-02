@@ -1,0 +1,121 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- status
+- button "To review 1" [expanded]
+- list "To review":
+  - listitem:
+    - link "Update checkout across repos Partially landed · storefront · +4 −2 , Idle":
+      - /url: /s/UUID
+    - 'button "Update checkout across repos: more"'
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Update checkout across repos" [level=1]
+  - button "Rename the session"
+  - paragraph: storefront · Codex · Partially landed
+  - status
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change · 3 files" [selected]
+    - tab "Saves"
+    - tab "Terminal"
+  - tabpanel "Change · 3 files":
+    - region "Land this change":
+      - heading "Land this change" [level=2]
+      - form "Land this change":
+        - group:
+          - text: Branch
+          - textbox "Branch":
+            - /placeholder: s-ID
+          - combobox "Which repositories to land":
+            - option "All with changes" [selected]
+            - option "api"
+            - option "web"
+            - option "docs"
+          - button "Land"
+          - paragraph: Pushed as mend/ and this name to each changed repository. Left empty, it goes to mend/s-ID. Work left uncommitted is committed as “Update checkout across repos”. To change that, rename the session first.
+          - paragraph: "Repositories: api (2 files), web (1 file), docs (no changes). Unchanged repositories are skipped and need no Git login."
+          - paragraph: "Not landed (in no repository): scratch.txt, and 2 more."
+        - status
+      - heading "Pull requests" [level=3]
+      - heading "api" [level=4]
+      - list:
+        - listitem:
+          - link "#14 Update checkout across repos (opens GitHub in a new tab)":
+            - /url: https://github.com/acme/api/pull/14
+          - text: Open just now
+          - paragraph: mend/checkout-fix into main
+          - paragraph: How to merge it
+          - radiogroup "How to merge it":
+            - radio "With a merge commit"
+            - text: With a merge commit
+            - radio "Squashed into one commit"
+            - text: Squashed into one commit
+          - 'button "Merge #14…" [disabled]'
+          - text: Choose how first.
+          - group: What it says
+      - heading "Landings" [level=3]
+      - list:
+        - listitem:
+          - text: mend/checkout-fix Partially landed just now
+          - paragraph: Some repositories pushed and others didn't. Land again to push only the rest.
+          - list "Repositories in this landing":
+            - listitem: api Pushed Commit 08694e4 (Mend commit)
+            - listitem:
+              - text: web Failed
+              - paragraph: Branch mend/checkout-fix diverged on origin.
+            - listitem: docs Nothing new
+          - paragraph: "Not landed (in no repository): scratch.txt, and 2 more."
+    - paragraph: 3 files across 3 repositories, +4 −2
+    - text: Repository
+    - combobox "Which repository":
+      - option "All repositories" [selected]
+      - option "api"
+      - option "web"
+      - option "docs"
+    - text: Show
+    - combobox "Which change":
+      - option "The whole session" [selected]
+    - region "api":
+      - heading "api" [level=3]
+      - text: 2 files, +3 −1
+      - region "src/total.test.ts":
+        - button "src/total.test.ts , added"
+        - text: +2 −0
+      - region "src/total.ts":
+        - button "src/total.ts , changed"
+        - text: +1 −1
+    - region "web":
+      - heading "web" [level=3]
+      - text: 1 file, +1 −1
+      - region "src/cart.tsx":
+        - button "src/cart.tsx , changed"
+        - text: +1 −1
+    - region "docs":
+      - heading "docs" [level=3]
+      - text: No files changed
+    - region "Not in any repository":
+      - heading "Not in any repository" [level=3]
+      - paragraph: "These files are saved, but they aren't in any repository, so no diff shows them and no landing takes them:"
+      - paragraph: scratch.txt, and 2 more

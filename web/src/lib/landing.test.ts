@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Failure } from "#/api/client.ts";
 import type { Landing, PullRequest } from "#/api/generated.ts";
 
-import { bodyNote, draftBody, emptyWords, going, LANDED, landingState, landRefusal, live, mergeRefusal, movedWords, numbered, wayChoice, waysOf, PULLED, pullable, pullRefusal, pullState } from "./landing.ts";
+import { bodyNote, draftBody, emptyWords, going, groupPullRequests, LANDED, landingState, landRefusal, live, mergeRefusal, movedWords, numbered, PART_STATE, partGoing, partPullable, partState, PULLED, pullable, pullRefusal, pullState, wayChoice, waysOf } from "./landing.ts";
 
 const refused = (status: number, code: string, message: string): Failure => ({ kind: "refused", status, code, message, retryAfter: null });
 
@@ -134,5 +134,47 @@ describe("a merge's refusals and what changed", () => {
     expect(numbered("gitlab", 12)).toBe("!12");
     expect(numbered("github", 12)).toBe("#12");
     expect(pullState(pull({ forge: "gitlab", state: "asked" }))).toBe("Asked of GitLab");
+  });
+});
+
+describe("multi-repository landings and pull requests", () => {
+  const apiPart = { repository: "api", url: "https://github.com/acme/api.git", state: "pushed", words: "pushed", commit: "1111111" };
+  const localPart = { repository: "tools", url: "/srv/repos/tools", state: "pushed", words: "pushed", commit: "2222222" };
+  const failedPart = { repository: "web", url: "https://github.com/acme/web.git", state: "failed", words: "failed", why: "branch diverged" };
+  const partialLanding = landing({ state: "partial", parts: [apiPart, failedPart, localPart] });
+
+  it("offers per-part pull requests on pushed and partial landings for forge URLs without a live PR", () => {
+    expect(pullable(partialLanding, [])).toBe(false);
+    expect(partPullable(partialLanding, apiPart, [])).toBe(true);
+    expect(partPullable(partialLanding, failedPart, [])).toBe(false);
+    expect(partPullable(partialLanding, localPart, [])).toBe(false);
+    // A live PR for api blocks only api, not web if web also pushed.
+    const apiPr = pull({ landing: partialLanding.id, repository_name: "api", state: "open" });
+    expect(partPullable(partialLanding, apiPart, [apiPr])).toBe(false);
+    const webPushed = { ...failedPart, state: "pushed" };
+    expect(partPullable(landing({ state: "pushed", parts: [apiPart, webPushed] }), webPushed, [apiPr])).toBe(true);
+    // A merged PR lets another be asked.
+    expect(partPullable(partialLanding, apiPart, [{ ...apiPr, state: "merged" }])).toBe(true);
+  });
+
+  it("names every LandingPart state and groups pull requests under their repository name", () => {
+    for (const s of ["pending", "ready", "pushing", "pushed", "nothing", "gone", "refused", "declined", "failed"]) {
+      expect(PART_STATE[s], s).toBeDefined();
+    }
+    expect(partGoing({ ...apiPart, state: "pushing" })).toBe(true);
+    expect(partGoing(apiPart)).toBe(false);
+    expect(partState({ ...apiPart, state: "gone" })).toBe("Removed");
+    expect(groupPullRequests([pull()])).toBeNull();
+    const pWeb = pull({ id: "p1", repository_name: "web" });
+    const pApi = pull({ id: "p2", repository_name: "api" });
+    const grouped = groupPullRequests([pWeb, pApi], ["api", "web"]);
+    expect(grouped?.map((g) => g.repository)).toEqual(["api", "web"]);
+    expect(grouped?.[0]?.pulls).toEqual([pApi]);
+  });
+
+  it("explains multi-repository refusals for landings and pull requests", () => {
+    expect(landRefusal(refused(404, "no_repository", "the session has no repository of that name")).title).toBe("That repository isn't in this session.");
+    expect(pullRefusal(refused(409, "several", "name a repository to open a pull request in")).title).toBe("Choose a repository first.");
+    expect(pullRefusal(refused(404, "no_repository", "the session has no repository of that name")).title).toBe("That repository isn't in this session.");
   });
 });
