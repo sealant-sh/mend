@@ -75,6 +75,25 @@ describe("the live session list", () => {
     expect(s.status).toBe("live");
   });
 
+  it("a rename changes only the title of the row it holds now: a newer row that came while it was out keeps its state", async () => {
+    const { fetcher } = serve([() => json(200, { sessions: [summary("a", "first")], next: "", cursor: "c0" })]);
+    const inbox = new LiveInbox(fetcher, async () => {});
+    inbox.start();
+    await settle(inbox, () => inbox.snapshot().sessions.has("a"));
+    const pressed = inbox.snapshot().sessions.get("a");
+    expect(pressed?.state).toBe("running");
+    // While the rename is out, the feed brings the turn's end.
+    inbox.apply({ ...summary("a", "first"), state: "completed", last_outcome: "completed" });
+    inbox.retitle("a", "Cart rounding");
+    const now = inbox.snapshot().sessions.get("a");
+    expect(now?.title).toBe("Cart rounding");
+    expect(now?.state).toBe("completed");
+    expect(now?.last_outcome).toBe("completed");
+    // A row that is gone stays gone.
+    inbox.retitle("gone", "anything");
+    expect(inbox.snapshot().sessions.has("gone")).toBe(false);
+  });
+
   it("reads the list again when the cursor is stale, and when the server ends the feed", async () => {
     const { fetcher, asked } = serve([
       () => json(200, { sessions: [], next: "", cursor: "c0" }),

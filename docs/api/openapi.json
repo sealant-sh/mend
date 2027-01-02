@@ -5520,6 +5520,142 @@
         ]
       }
     },
+    "/projects/check-address": {
+      "post": {
+        "operationId": "CheckAddress",
+        "parameters": [
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddressCheckDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressCheck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/projects/{id}/take-over": {
       "post": {
         "operationId": "TakeOver",
@@ -13977,6 +14113,38 @@
           "result"
         ],
         "description": "What an address change did: `changed` or `unchanged`, and the rules of the project's network\npolicy that open the old address's repository or the new one's and nothing wider, with the\ncommand that removes each, offered as a choice: the repository is fetched through its own\nbinding now. A rule for the whole host is not named."
+      },
+      "AddressCheckDraft": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "description": "`POST /projects/check-address`: an address looked at before a project is added with it."
+      },
+      "AddressCheck": {
+        "type": "object",
+        "properties": {
+          "reach": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string",
+            "default": ""
+          },
+          "words": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "reach"
+        ],
+        "description": "What the look found. `reach`: `readable` (git answered, with the person's Git login for its\nhost when they have one), `private` (it needs a login, and they have none for the host: a\nforge answers a private repository and a missing one alike), `not_found` (their Git login for\nthe host reads nothing there), `unreachable` (no answer: no address for the name, no\nconnection, a certificate that does not verify, an address the server may not reach),\n`unclear` (no answer in time, or one that is not git's), `local` (a path on a machine: nothing\nto look at), `unchecked` (an address this server does not look at, or a server that keeps no\nlogins). `host` is the address's host, and `words` say what was found, for a person."
       },
       "KeyList": {
         "type": "object",

@@ -2,7 +2,9 @@
   - link "Back to Inbox":
     - /url: /
   - heading "Fix the cart total" [level=1]
+  - button "Rename the session"
   - paragraph: checkout · Codex
+  - status
   - text: Idle
   - tablist "What to show":
     - tab "Conversation"

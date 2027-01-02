@@ -81,6 +81,7 @@ mend.mend shell is parsed with its session, and a terminal only with --attach
 mend.only plain http to this machine is taken as a server
 mend.plain text, newlines, tabs and Unicode pass through
 mend.private files are written whole with mode 0600, and a secret once made is kept
+mend.project add says what the look at an address found, with the command that connects a login for a private one, and nothing for one it reads
 mend.project git takes an answer, a project and perhaps one repository
 mend.project share, take-over and network reach the access commands, before project's own
 mend.random bytes in random pieces come out safe and the same as in one piece

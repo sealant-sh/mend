@@ -8,6 +8,7 @@
   - group "Which sessions":
     - button "All projects" [pressed]
     - button "Mine"
+  - status
   - button "Waiting on you 4" [expanded]
   - list "Waiting on you":
     - listitem:

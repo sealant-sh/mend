@@ -112,3 +112,47 @@ pub fn plan(f: RepoFacts) -> GitPlan {
         .Private | .Unclear => .Ask,
     }
 }
+
+/// What one look at a repository's advertisement came to, before a project is added with it.
+@derive(Eq, Show)
+pub enum Look {
+    /// git's advertisement.
+    Git
+    /// 401, 403 or 404: not readable with what the look carried.
+    Refused
+    /// No answer at all: `why` says which (no address for the name, no connection, a certificate
+    /// that does not verify, an address the server may not reach).
+    NoAnswer { why: str }
+    /// No answer in time.
+    Slow
+    /// An answer, not git's: `why` says what it was.
+    Other { why: str }
+}
+
+/// What a look means for a person adding a project, as `api.AddressCheck.reach` says it: with
+/// their own Git login for the host a refusal means nothing they may read is there; without one,
+/// only that a login is needed, since a forge answers a private repository and a missing one alike.
+pub fn check_reach(l: Look, with_login: bool) -> str {
+    match l {
+        .Git => "readable",
+        .Refused => if with_login { "not_found" } else { "private" },
+        .NoAnswer { .. } => "unreachable",
+        .Slow | .Other { .. } => "unclear",
+    }
+}
+
+/// The same, in words for the person, about `u`; `secs` is how long the look waited.
+pub fn check_words(l: Look, with_login: bool, u: RepoUrl, secs: u64) -> str {
+    let host = u.authority()
+    match l {
+        .Git => "",
+        .Refused => if with_login {
+            "your Git login for $host reads no repository at ${u.path}: check the address, and that the login may read it"
+        } else {
+            "$host needs a login to read it: it is private, or no repository is there, which it answers alike. Connect a Git login for $host, and Mend reads it with yours"
+        },
+        .NoAnswer { why } => "Mend couldn't reach $host: $why",
+        .Slow => "Mend couldn't tell whether it can read it: $host didn't answer within $secs s",
+        .Other { why } => "Mend couldn't tell whether it can read it: $host answered $why",
+    }
+}

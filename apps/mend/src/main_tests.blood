@@ -50,3 +50,13 @@ test "an error answer becomes trouble with its message" {
         == Trouble.Status { status: 404, code: "not_found", message: "no such resource" }
     assert trouble_of(Reply { status: 500, body: "<html>" }) == Trouble.Status { status: 500, code: "", message: "" }
 }
+
+test "project add says what the look at an address found, with the command that connects a login for a private one, and nothing for one it reads" {
+    assert address_words(api.AddressCheck { reach: "readable", host: "github.com" }) == ""
+    assert address_words(api.AddressCheck { reach: "local" }) == ""
+    let private = address_words(api.AddressCheck { reach: "private", host: "forge.test:8443", words: "forge.test:8443 needs a login to read it" })
+    assert private.starts_with("forge.test:8443 needs a login to read it.")
+    assert private.contains("mend connect github --host forge.test:8443")
+    assert address_words(api.AddressCheck { reach: "private", host: "gitlab.com", words: "gitlab.com needs a login to read it" }).contains("mend connect gitlab")
+    assert address_words(api.AddressCheck { reach: "unreachable", host: "nowhere.test", words: "Mend couldn't reach nowhere.test: its name has no address" }) == "Mend couldn't reach nowhere.test: its name has no address."
+}

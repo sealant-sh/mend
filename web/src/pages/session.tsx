@@ -2,6 +2,7 @@ import { InlineAlert } from "@mend/ui/components/banner";
 import { Lump } from "@mend/ui/components/lump";
 import { PromptInput } from "@mend/ui/components/prompt-input";
 import { Button } from "@mend/ui/components/ui/button";
+import { cn } from "@mend/ui/lib/utils";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -17,12 +18,13 @@ import { GitConsent } from "#/components/git-consent.tsx";
 import { useInbox } from "#/components/inbox-provider.tsx";
 import { PhoneBack, PhoneBackBar } from "#/components/phone-tabs.tsx";
 import { NotFoundScreen, QueryError, QueryPending } from "#/components/route-screens.tsx";
+import { SessionTitle } from "#/components/session-name.tsx";
 import { lumpOf } from "#/components/sidebar-inbox.tsx";
 import { busy, type Conversation, oldestOpen, type Turn } from "#/lib/conversation.ts";
 import { loadDraft, saveDraft } from "#/lib/drafts.ts";
 import { failureOf, read } from "#/lib/queries.ts";
 import { startedOf } from "#/lib/started.ts";
-import { landingOf, type Reader, saveOf, stateWord, titleOf } from "#/lib/inbox.ts";
+import { landingOf, type Reader, saveOf, stateWord } from "#/lib/inbox.ts";
 import { useLiveSession } from "#/lib/use-live-session.ts";
 import { useWide } from "#/lib/wide.ts";
 import { failureWords, type Words } from "#/lib/words.ts";
@@ -152,6 +154,8 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
   const machineWait = s.state === "waiting" && MACHINE_WAITS.has(s.waiting_reason ?? "");
   const end = useRef<HTMLDivElement>(null);
   const [settled, setSettled] = useState("");
+  // While its name is renamed in the header, the field has the header's row.
+  const [renaming, setRenaming] = useState(false);
 
   // A turn that ends is said once to a screen reader: not every piece of streaming text.
   const last = lastTurn(c);
@@ -197,25 +201,28 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex h-header shrink-0 items-center gap-2 border-b px-4 lg:px-6">
+      <header className={cn("flex shrink-0 items-center gap-2 border-b px-4 lg:px-6", renaming ? "min-h-header py-1.5" : "h-header")}>
         <PhoneBack to="/" label="Inbox" />
         <Lump status={lumpOf(s, me)} />
-        <div className="min-w-0">
-          <h1 tabIndex={-1} data-page-title className="truncate text-lead font-semibold text-foreground outline-none">
-            {titleOf(s)}
-          </h1>
-          <p className="truncate text-meta text-foreground-2">
-            {s.project_name} · {AGENT_NAMES[s.agent] ?? s.agent}
-            {mine ? "" : ` · ${s.owner_name}`}
-            {landing === null ? null : (
-              <>
-                {" · "}
-                <span>{landing.words}</span>
-              </>
-            )}
-          </p>
-        </div>
-        {saveOf(s) === "not_saved" ? (
+        <SessionTitle
+          key={s.id}
+          s={s}
+          mine={mine}
+          onEditing={setRenaming}
+          meta={
+            <>
+              {s.project_name} · {AGENT_NAMES[s.agent] ?? s.agent}
+              {mine ? "" : ` · ${s.owner_name}`}
+              {landing === null ? null : (
+                <>
+                  {" · "}
+                  <span>{landing.words}</span>
+                </>
+              )}
+            </>
+          }
+        />
+        {renaming ? null : saveOf(s) === "not_saved" ? (
           // Work at risk: one press away from what is and isn't saved.
           <button type="button" onClick={() => show("saves")} className="ml-auto rounded-md text-row whitespace-nowrap text-warning underline underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-lg:min-h-11">
             Work not saved

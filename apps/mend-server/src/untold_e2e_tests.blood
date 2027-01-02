@@ -1,0 +1,81 @@
+namespace mend.server
+
+// A node checks each message with the server's own check before it goes (`nodeproto.told`): an
+// entry the server would refuse goes at its own position as a notice the person reads, the turn
+// goes on, and the machine is never cut off. The node's own clips would never make such an entry,
+// so the test's switch (`MEND_NODE_TEST_UNTOLD_ITEMS`) makes every item one the server refuses,
+// as it goes. Tagged `db`.
+
+/// Each notice's id in `record` (`mend-untold-<pos>`), as many times as it is there.
+priv fn untold_ids(record: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while (try record.find_from("mend-untold-", from)) is .Ok(at) {
+        let end = at + "mend-untold-".len()
+        while end < record.len() && record.byte(end) >= '0' && record.byte(end) <= '9' { end += 1 }
+        out.push(record[at..end].clone())
+        from = end
+    }
+    out
+}
+
+@tag("db")
+@timeout(ms: 1_200_000)
+test "an entry the server would refuse goes in its place as a notice the person reads, the turn and the machine's other session go on, and a node started again says it once" {
+    provide { linux.Sys, std.sys.Host } {
+        let name = "an entry the server would refuse goes in its place as a notice the person reads"
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let r = new_rig(kit)?
+        let failures: Vec<str> = []
+        let repo = rig_path(r, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        make_repo(repo, "normal", 4)?
+        let port = free_port(r)?
+        let server_log = rig_path(r, "server.log")
+        let srv = start_bg([r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone()], [], server_log)?
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server listens")
+        let untold: Vec<str> = ["MEND_NODE_TEST_UNTOLD_ITEMS=1"]
+        let node = try bg_node_with(r, port, rig_path(r, "node1.log"), [], untold)
+        let again: Option<Bg> = .None
+        let ran = try {
+            let s1 = session_on(port, r.key, repo, mut failures)?
+            let t1 = prompt(port, r.key, s1, "first", mut failures)?
+            let (_, o1) = turn_text(read_until_settled(port, r.key, s1, t1, 600_000)?.view_of(), t1)
+            check(mut failures, o1 == "completed", "the turn went on past what could not be told, and completed: $o1")
+            let rec1 = call(port, "GET", "/sessions/$s1/record", r.key, "")?
+            let ids1 = untold_ids(rec1.body)
+            check(mut failures, !ids1.is_empty() && rec1.body.contains(nodeproto.UNTOLD_WORDS), "the person reads, where each item was, that Mend couldn't show it: ${ids1.len()} of them")
+            // The machine's other session goes on.
+            let p = call(port, "POST", "/projects", r.key, "{\"name\":\"other\",\"repositories\":[${std.json.encode(repo)}]}")?
+            let o = call(port, "POST", "/sessions", r.key, "{\"project_id\":\"${json_field(p.body, "id")}\",\"agent\":\"${test_agent()}\"}")?
+            let s2 = json_field(o.body, "id")
+            let t2 = prompt(port, r.key, s2, "other", mut failures)?
+            let (_, o2) = turn_text(read_until_settled(port, r.key, s2, t2, 600_000)?.view_of(), t2)
+            check(mut failures, o2 == "completed", "the machine's other session completed a turn: $o2")
+            let said = std.sys.Fs.read_text(server_log) ?? ""
+            check(mut failures, !said.contains("disconnected") && !said.contains("a message with a bad"), "the machine was never cut off")
+            // The node started again: what it tells in place of each entry is the same, once.
+            if node is .Ok(n) { kill_bg(n) }
+            again = .Some(bg_node_with(r, port, rig_path(r, "node2.log"), [], untold)?)
+            let t3 = prompt(port, r.key, s1, "second", mut failures)?
+            let (_, o3) = turn_text(read_until_settled(port, r.key, s1, t3, 600_000)?.view_of(), t3)
+            check(mut failures, o3 == "completed", "a turn after the node started again completed: $o3")
+            let ids3 = untold_ids(call(port, "GET", "/sessions/$s1/record", r.key, "")?.body)
+            let seen: Set<str> = Set.new()
+            let twice: Vec<str> = []
+            for i in ids3 { if !seen.insert(i.clone()) { twice.push(i.clone()) } }
+            check(mut failures, twice.is_empty() && ids1.all({ i => seen.contains(i) }), "each notice is there once, at its own position: ${std.text.show(twice)}")
+            let n1 = std.sys.Fs.read_text(rig_path(r, "node1.log")) ?? ""
+            check(mut failures, n1.contains("went as another the server takes"), "the node said so in a record")
+        }
+        check(mut failures, ran.is_ok() && node.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+        if again is .Some(n) { kill_bg(n) }
+        kill_bg(srv)
+        if !failures.is_empty() { std.sys.Stdio.eprintln("the node said:\n${std.sys.Fs.read_text(rig_path(r, "node1.log")) ?? ""}\nthe server said:\n${std.sys.Fs.read_text(server_log) ?? ""}") }
+        end_rig(r)
+        assert report(failures)
+    }
+}

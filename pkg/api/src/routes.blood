@@ -79,6 +79,7 @@ pub enum Route {
     ShareProject
     RenameProject
     ChangeAddress
+    CheckAddress
     ProjectDeletion
     DeleteProject
     /// An owner takes over a private project of someone who left.
@@ -186,7 +187,7 @@ pub enum Route {
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
-     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .RenameProject, .ProjectDeletion, .DeleteProject, .ChangeAddress, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .OperatorEnable, .ServerReports, .OperatorReports, .SetReports, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
+     .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .RenameProject, .ProjectDeletion, .DeleteProject, .ChangeAddress, .CheckAddress, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorPeople, .OperatorReset, .OperatorDisable, .OperatorEnable, .ServerReports, .OperatorReports, .SetReports, .AnswerRequest, .ListLogins, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
      .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest, .NetworkPolicy, .SetNetwork, .ProjectEnv, .SetEnv, .OpenTerminal, .ListTerminals, .CloseTerminal, .RenameSession]
 }
 
@@ -194,7 +195,7 @@ pub fn Route.all() -> Vec<Route> {
 pub fn Route.method(r: Route) -> str {
     match r {
         .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard | .DeleteSession | .Recover | .Land => "POST",
-        .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .RenameProject | .DeleteProject | .ChangeAddress | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable | .SetReports => "POST",
+        .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .RenameProject | .DeleteProject | .ChangeAddress | .CheckAddress | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable | .SetReports => "POST",
         .AnswerRequest | .ConnectLogin | .RemoveLogin => "POST",
         .ChangeMachine | .EvictMachine | .MarkSession => "POST",
         .ConnectGitLogin | .RemoveGitLogin | .AnswerGit | .AskPullRequest | .MergePullRequest | .SetNetwork | .SetEnv | .OpenTerminal | .CloseTerminal | .RenameSession => "POST",
@@ -243,6 +244,7 @@ pub fn Route.pattern(r: Route) -> str {
         .ShareProject => "/projects/{id}/share",
         .RenameProject => "/projects/{id}/name",
         .ChangeAddress => "/projects/{id}/address",
+        .CheckAddress => "/projects/check-address",
         .ProjectDeletion | .DeleteProject => "/projects/{id}/deletion",
         .TakeOver => "/projects/{id}/take-over",
         .ListKeys | .CreateKey => "/keys",
@@ -350,6 +352,7 @@ pub fn Route.id(r: Route) -> u32 {
         .ServerReports => 95,
         .OperatorReports => 96,
         .SetReports => 97,
+        .CheckAddress => 99,
         .AnswerRequest => 55,
         .ListLogins => 56,
         .ConnectLogin => 57,

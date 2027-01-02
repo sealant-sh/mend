@@ -477,6 +477,59 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "session-rename",
+    says: "A session's owner renames it in its header: the name in place, Enter saves, Escape leaves it",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      const s = await startedSession(op, id, "Fix the cart total");
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${s}`);
+      await page.getByRole("button", { name: "Rename the session" }).click();
+      await page.getByLabel("Session name").fill("Fix the cart total, and its rounding");
+      await expect(page.getByRole("form", { name: "Rename the session" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-rename-refused",
+    says: "A rename the server refused: what was typed stays, and the header says why",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      const s = await startedSession(op, id, "Fix the cart total");
+      await refuse(page, `/sessions/${s}/title`, 400, "invalid", "name is longer than 200 bytes");
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${s}`);
+      await page.getByRole("button", { name: "Rename the session" }).click();
+      await page.getByLabel("Session name").fill("Fix the cart total, and its rounding");
+      await page.getByLabel("Session name").press("Enter");
+      await expect(page.getByRole("alert")).toContainText("That name can't be used.");
+    },
+  },
+  {
+    name: "session-rename-inbox",
+    says: "Rename… from a session's row in the inbox: the same name, in a dialog",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      await startedSession(op, id, "Fix the cart total");
+      await signIn(page, server, ada);
+      const bar = page.locator("[data-sidebar=sidebar]").first();
+      const running = bar.getByRole("button", { name: /^Running/ });
+      if ((await running.getAttribute("aria-expanded")) !== "true") await running.click();
+      const row = bar.getByRole("listitem").filter({ hasText: "Fix the cart total" });
+      await row.hover();
+      await row.getByRole("button", { name: /more$/ }).click();
+      await page.getByRole("menuitem", { name: "Rename…" }).click();
+      await expect(page.getByRole("dialog", { name: "Rename the session" })).toBeVisible();
+    },
+    // The desk's sidebar, and its dialog, go at a phone's width: Inbox is home's page there.
+    onPhone: async (page) => {
+      await openSidebar(page);
+      const row = page.getByRole("listitem").filter({ hasText: "Fix the cart total" });
+      await row.getByRole("button", { name: /more$/ }).click();
+      await page.getByRole("menuitem", { name: "Rename…" }).click();
+      await expect(page.getByRole("dialog", { name: "Rename the session" })).toBeVisible();
+    },
+  },
+  {
     name: "session-starting",
     says: "A session just started, before the session list has it: its title and Starting",
     reach: async ({ page, server, ada }) => {

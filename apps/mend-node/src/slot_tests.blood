@@ -113,3 +113,10 @@ test "each repository of a session of several tells the server the commit it cam
     for b in told { assert nodeproto.Body.Base { commit: b.commit.clone(), repository: b.name.clone() }.problem() is .None }
     assert bases_to_say(bases, ["api $c", "lib $d"]).is_empty()
 }
+
+test "what a proxy is given again, as it was, is said once; a change in it is said" {
+    let first = broker_said(0, 0, 0, 1)
+    assert broker_said(0, 0, 0, 1) == first
+    assert broker_said(1, 2, 7, 1) != first && broker_said(1, 2, 8, 1) != broker_said(1, 2, 7, 1)
+    assert broker_said(0, 0, 0, 2) != first
+}

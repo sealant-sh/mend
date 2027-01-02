@@ -9,6 +9,7 @@
     - button "All projects" [pressed]
     - button "Mine"
   - status: Reconnecting. The list shows what it had.
+  - status
   - button "Running 1"
   - navigation "Tabs":
     - link "Inbox":
