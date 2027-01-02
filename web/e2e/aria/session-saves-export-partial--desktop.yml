@@ -1,0 +1,66 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- status
+- button "To review 1" [expanded]
+- list "To review":
+  - listitem:
+    - link "Update checkout across repos Idle · storefront · +3 −1 , Idle":
+      - /url: /s/UUID
+    - 'button "Update checkout across repos: more"'
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Update checkout across repos" [level=1]
+  - button "Rename the session"
+  - paragraph: storefront · Codex
+  - status
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation"
+    - tab "Change · 2 files"
+    - tab "Saves" [selected]
+    - tab "Terminal"
+  - tabpanel "Saves":
+    - paragraph: Saved 2 minutes ago, but earlier work is only on mac-mini.
+    - region "Work left on other machines":
+      - heading "Work left on other machines" [level=2]
+      - list:
+        - listitem:
+          - text: Work left on mac-mini 15 minutes ago
+          - paragraph: "Another workspace took this session over 15 minutes ago. What this one did after its last save isn't in Mend's store: it's kept on mac-mini, as it was."
+          - paragraph: Partially exported to mend/export/1a2b3c4d-1. Some repositories exported and others didn't. Exporting again tries a new branch.
+          - list "Repositories in this export":
+            - listitem: api Exported Commit 4f1c2d9
+            - listitem: docs Not in the workspace
+            - listitem:
+              - text: web Failed
+              - paragraph: GitHub refused the push.
+          - paragraph: Export puts each repository's work on a new branch named mend/export/ and a number. Files outside every repository aren't exported. Nothing on mac-mini is removed.
+          - button "Export as a branch"
+          - button "Discard…"
+          - status
+    - group:
+      - text: What is saved
+      - list:
+        - listitem: The code (api and 2 more) saved 2 minutes ago, at a turn's end
+        - listitem: The agent's home saved 7 minutes ago, as it went

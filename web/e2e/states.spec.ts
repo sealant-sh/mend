@@ -1448,6 +1448,33 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "machines-standbys",
+    says: "Machines with hot standbys configured: ready and warming counts, hidden when 0, and the Standbys form open",
+    reach: async ({ page, server, ada }) => {
+      await page.route(
+        (url) => url.pathname === "/machines",
+        (r) =>
+          r.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              server_version: "0.2.0",
+              machines: [
+                { id: "a", name: "studio", whose: "organization", owner: "", state: "connected", seen_secs: 4, slots: 4, sessions: 1, running: 1, standby_target: 2, standbys_ready: 1, standbys_warming: 1, free_memory_mib: 12_288, free_disk_mib: 81_920, reported_secs: 20, version: "0.2.0", platform: "linux/amd64" },
+                { id: "b", name: "worker", whose: "organization", owner: "", state: "connected", seen_secs: 2, slots: 4, sessions: 0, running: 0, standby_target: 2, standbys_ready: 2, standbys_warming: 0, free_memory_mib: 16_384, free_disk_mib: 102_400, reported_secs: 10, version: "0.2.0", platform: "linux/amd64" },
+                { id: "c", name: "spare", whose: "person", owner: "Ada Lovelace", state: "connected", seen_secs: 6, slots: 2, sessions: 0, running: 0, standby_target: 0, standbys_ready: 0, standbys_warming: 0, version: "0.2.0", platform: "linux/amd64" },
+              ],
+            }),
+          }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/m`);
+      await expect(page.getByText("Standbys: 1 of 2 ready, 1 warming.")).toBeVisible();
+      await page.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "studio", exact: true }) }).getByRole("button", { name: "Standbys…" }).click();
+      await expect(page.getByLabel("Standbys", { exact: true })).toBeVisible();
+    },
+  },
+  {
     name: "session-waits-for-machine",
     says: "A session that waits for a machine, saying why on its page",
     reach: async ({ page, server, ada }) => {
@@ -2410,6 +2437,55 @@ const STATES: ReadonlyArray<State> = [
       await expect(page.getByText("Saved 2 minutes ago. It saves as it goes.")).toBeVisible();
       await page.getByText("What is saved").click();
       await expect(page.getByText("The code (api and 2 more)")).toBeVisible();
+    },
+  },
+  {
+    name: "session-saves-export-partial",
+    says: "Saves tab of a multi-repository session with a partially exported stale workspace and per-repository export parts",
+    keepsChanges: true,
+    severalRepositories: true,
+    reach: async ({ page, server, ada, pg, scratch }) => {
+      const { sid } = await severalSession(server, ada, pg, scratch);
+      await page.route(
+        (url) => url.pathname === `/sessions/${sid}/saves`,
+        (r) =>
+          r.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              state: "live",
+              label: "saving as it goes",
+              last_secs: 130,
+              chains: [
+                { chain: "repo", n: 12, kind: "mark", secs: 130 },
+                { chain: "home", n: 5, kind: "auto", secs: 400 },
+              ],
+              stale: [
+                {
+                  workspace: "s-stale-1",
+                  node: "7a2c4e6f-1b3d-4f5a-8c9e-0d1f2a3b4c5d",
+                  machine: "mac-mini",
+                  label: "not saved · another workspace took over · workspace kept",
+                  unsaved: 2,
+                  since_secs: 900,
+                  can: ["export", "discard"],
+                  export: "partial",
+                  branch: "mend/export/1a2b3c4d-1",
+                  export_why: "web failed",
+                  export_parts: [
+                    { repository: "api", state: "exported", commit: "4f1c2d9e8b7a" },
+                    { repository: "docs", state: "gone" },
+                    { repository: "web", state: "failed", why: "GitHub refused the push" },
+                  ],
+                },
+              ],
+            }),
+          }),
+      );
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("tab", { name: "Saves" }).click();
+      await expect(page.getByText("Partially exported to mend/export/1a2b3c4d-1. Some repositories exported and others didn't. Exporting again tries a new branch.")).toBeVisible();
     },
   },
   {

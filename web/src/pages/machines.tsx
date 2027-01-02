@@ -3,7 +3,7 @@ import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescript
 import { CopyField } from "@mend/ui/components/copy-field";
 import { Button } from "@mend/ui/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@mend/ui/components/ui/empty";
-import { Field, FieldDescription, FieldLabel } from "@mend/ui/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@mend/ui/components/ui/field";
 import { Input } from "@mend/ui/components/ui/input";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ServerIcon } from "lucide-react";
@@ -13,7 +13,7 @@ import type { Me, MachineChanged } from "#/api/generated.ts";
 import { changeMachine, listMachines, removeMachine, serverReports } from "#/api/routes.ts";
 import { useFocusAfterChange } from "#/components/focus-back.ts";
 import { QueryError, QueryPending } from "#/components/route-screens.tsx";
-import { changeRefusal, elsewhereFor, facts, isIn, type Machine, ordered, stateSentence, whoseWords } from "#/lib/machines.ts";
+import { changeRefusal, elsewhereFor, facts, isIn, type Machine, ordered, standbysMoving, stateSentence, whoseWords } from "#/lib/machines.ts";
 import { failureOf, read } from "#/lib/queries.ts";
 import { memberLine } from "#/lib/reports.ts";
 import { sentence, type Words } from "#/lib/words.ts";
@@ -26,6 +26,8 @@ import { sentence, type Words } from "#/lib/words.ts";
  */
 
 const READ_MS = 30_000;
+/** Read again this soon while standbys are warming or turning off so counts settle live. */
+const WARMING_MS = 5_000;
 /**
  * Read again this soon while a machine is being removed with nothing on it: the server's next pass
  * (each second) cuts it off, so the page shows it gone, not "Being removed" for half a minute.
@@ -37,7 +39,12 @@ const machinesQuery = () =>
     queryKey: ["machines"],
     queryFn: () => read(listMachines()),
     retry: false,
-    refetchInterval: (q) => ((q.state.data?.machines ?? []).some((m) => isIn(m, "removing") && (m.sessions ?? 0) === 0) ? GOING_MS : READ_MS),
+    refetchInterval: (q) => {
+      const list = q.state.data?.machines ?? [];
+      if (list.some((m) => isIn(m, "removing") && (m.sessions ?? 0) === 0)) return GOING_MS;
+      if (list.some(standbysMoving)) return WARMING_MS;
+      return READ_MS;
+    },
   });
 
 function PageHeader({ action }: { readonly action?: ReactNode }) {
@@ -193,6 +200,7 @@ function MachineItem({ m, me, seen, onForgotten }: { readonly m: Machine; readon
   const [failure, setFailure] = useState<Words | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [limiting, setLimiting] = useState(false);
+  const [standbys, setStandbys] = useState(false);
   const head = stateSentence(m, seen);
   const manage = mayManage(m, me);
   const id = useId();
@@ -260,6 +268,11 @@ function MachineItem({ m, me, seen, onForgotten }: { readonly m: Machine; readon
             <Button variant="outline" size="sm" className="max-lg:h-11" onClick={() => setLimiting(!limiting)} aria-expanded={limiting}>
               Sessions at once…
             </Button>
+            {!isIn(m, "removing") ? (
+              <Button variant="outline" size="sm" className="max-lg:h-11" onClick={() => setStandbys(!standbys)} aria-expanded={standbys}>
+                Standbys…
+              </Button>
+            ) : null}
             <RemoveControl m={m} elsewhere={seen.elsewhere} onDone={done} onFailure={setFailure} />
             {isIn(m, "away") || isIn(m, "never") ? <ForgetControl m={m} onDone={done} onForgotten={onForgotten} /> : null}
           </div>
@@ -273,7 +286,8 @@ function MachineItem({ m, me, seen, onForgotten }: { readonly m: Machine; readon
             </p>
           ) : null}
           {renaming ? <RenameForm m={m} onSave={async (name) => (await change({ action: "rename", name })) && setRenaming(false)} /> : null}
-          {limiting ? <LimitForm m={m} onSave={async (sessions) => (await change({ action: "limit", sessions, memory_mib: -1, disk_mib: -1 })) && setLimiting(false)} /> : null}
+          {limiting ? <LimitForm m={m} onSave={async (sessions) => (await change({ action: "limit", sessions, memory_mib: -1, disk_mib: -1, standbys: -1 })) && setLimiting(false)} /> : null}
+          {standbys && !isIn(m, "removing") ? <StandbysForm m={m} onSave={async (count) => (await change({ action: "limit", sessions: -1, memory_mib: -1, disk_mib: -1, standbys: count })) && setStandbys(false)} /> : null}
         </div>
       ) : null}
       <p role="status" className="text-meta text-foreground-2">
@@ -326,6 +340,54 @@ function LimitForm({ m, onSave }: { readonly m: Machine; readonly onSave: (sessi
       <Button type="submit" size="sm" className="max-lg:h-11">
         Save
       </Button>
+    </form>
+  );
+}
+
+const MAX_STANDBYS = 16;
+
+function StandbysForm({ m, onSave }: { readonly m: Machine; readonly onSave: (count: number) => Promise<unknown> }) {
+  const [n, setN] = useState(String(m.standby_target ?? 0));
+  const [problem, setProblem] = useState<string | null>(null);
+  const id = useId();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = n.trim();
+    const v = trimmed === "" ? 0 : Number(trimmed);
+    if (!Number.isInteger(v) || v < 0 || v > MAX_STANDBYS) {
+      setProblem(`Enter a whole number from 0 to ${MAX_STANDBYS}.`);
+      return;
+    }
+    setProblem(null);
+    void onSave(v);
+  };
+  return (
+    <form onSubmit={submit} noValidate className="grid max-w-80 gap-2" aria-label={`Hot standbys on ${m.name}`}>
+      <Field>
+        <FieldLabel htmlFor={id}>Standbys</FieldLabel>
+        <div className="flex items-center gap-2">
+          <Input
+            id={id}
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={MAX_STANDBYS}
+            value={n}
+            onChange={(e) => {
+              setN(e.target.value);
+              if (problem !== null) setProblem(null);
+            }}
+            aria-invalid={problem === null ? undefined : true}
+            aria-describedby={problem === null ? `${id}-hint` : `${id}-problem ${id}-hint`}
+            className="max-w-28 max-lg:h-11"
+          />
+          <Button type="submit" size="sm" className="max-lg:h-11">
+            Save
+          </Button>
+        </div>
+        {problem === null ? null : <FieldError id={`${id}-problem`}>{problem}</FieldError>}
+        <FieldDescription id={`${id}-hint`}>0 to {MAX_STANDBYS} empty workspaces kept started ahead of time so new sessions start faster. 0 turns standbys off.</FieldDescription>
+      </Field>
     </form>
   );
 }

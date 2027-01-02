@@ -39,6 +39,7 @@
       - button "Rename…"
       - button "Drain"
       - button "Sessions at once…"
+      - button "Standbys…"
       - button "Remove…"
       - paragraph: "Drain: it takes nothing new; each session on it is saved and stopped, and goes on on another machine at its next prompt."
       - status
@@ -53,6 +54,7 @@
       - button "Rename…"
       - button "Undrain"
       - button "Sessions at once…"
+      - button "Standbys…"
       - button "Remove…"
       - button "Forget…"
       - paragraph: "Undrain: it takes sessions again."
@@ -68,6 +70,7 @@
       - button "Rename…"
       - button "Drain…"
       - button "Sessions at once…"
+      - button "Standbys…"
       - button "Remove…"
       - paragraph: "Drain: it takes nothing new; each session on it is saved and stopped, and goes on on another machine at its next prompt."
       - status
@@ -82,6 +85,7 @@
       - button "Rename…"
       - button "Drain"
       - button "Sessions at once…"
+      - button "Standbys…"
       - button "Remove…"
       - paragraph: "Drain: it takes nothing new; each session on it is saved and stopped, and goes on on another machine at its next prompt."
       - status
@@ -106,6 +110,7 @@
       - button "Rename…"
       - button "Drain…"
       - button "Sessions at once…"
+      - button "Standbys…"
       - button "Remove…"
       - paragraph: "Drain: it takes nothing new; each session on it is saved and stopped, and goes on when a machine may take it at its next prompt."
       - status

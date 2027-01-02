@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { elsewhereFor, facts, isIn, limitOf, type Machine, ordered, REASONS, reasons, stateSentence, TROUBLE, whoseWords } from "./machines.ts";
+import { elsewhereFor, facts, isIn, limitOf, type Machine, ordered, REASONS, reasons, standbyLine, standbysMoving, stateSentence, TROUBLE, whoseWords } from "./machines.ts";
 
 const machine = (over: Partial<Machine> = {}): Machine => ({ id: "m1", name: "mac-mini", whose: "person", owner: "Ada Lovelace", state: "connected", seen_secs: 5, slots: 4, sessions: 1, running: 0, free_memory_mib: 12_288, free_disk_mib: 81_920, reported_secs: 20, ...over }) as Machine;
 
@@ -111,5 +111,35 @@ describe("drained and full aren't trouble", () => {
     expect(stateSentence(machine({ sessions: 4 }), seen).trouble).toBe(false);
     const list = [machine({ id: "a", name: "alpha" }), machine({ id: "b", name: "beta", state: "drained" }), machine({ id: "c", name: "gamma", state: "away" })];
     expect(ordered(list).map((m) => m.name)).toEqual(["gamma", "beta", "alpha"]);
+  });
+});
+
+describe("hot standbys on a machine", () => {
+  it("hides standbys when off and none remain, and shows ready, warming, and turning off", () => {
+    expect(standbyLine(machine())).toBeNull();
+    expect(facts(machine(), seen).join(" ")).not.toContain("Standbys");
+    expect(standbysMoving(machine())).toBe(false);
+
+    const warming = machine({ standby_target: 2, standbys_ready: 1, standbys_warming: 1 });
+    expect(standbyLine(warming)).toBe("Standbys: 1 of 2 ready, 1 warming.");
+    expect(facts(warming, seen)).toContain("Standbys: 1 of 2 ready, 1 warming.");
+    expect(standbysMoving(warming)).toBe(true);
+
+    const full = machine({ standby_target: 2, standbys_ready: 2, standbys_warming: 0 });
+    expect(standbyLine(full)).toBe("Standbys: 2 of 2 ready.");
+    expect(standbysMoving(full)).toBe(false);
+
+    const noneReady = machine({ standby_target: 2, standbys_ready: 0, standbys_warming: 0 });
+    expect(standbyLine(noneReady)).toBe("Standbys: 0 of 2 ready.");
+    expect(standbysMoving(noneReady)).toBe(false);
+
+    const turningOff = machine({ standby_target: 0, standbys_ready: 1, standbys_warming: 0 });
+    expect(standbyLine(turningOff)).toBe("Standbys: turning off (1 still on the machine).");
+    expect(standbysMoving(turningOff)).toBe(true);
+
+    // Limited or never heard from: never shown.
+    expect(standbyLine(machine({ limited: true, standby_target: 2, standbys_ready: 1 }))).toBeNull();
+    expect(standbysMoving(machine({ limited: true, standby_target: 2, standbys_warming: 1 }))).toBe(false);
+    expect(standbyLine(machine({ state: "never", seen_secs: -1, standby_target: 2 }))).toBeNull();
   });
 });

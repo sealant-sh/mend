@@ -285,3 +285,69 @@ test("Projects list, Project detail disambiguation, and Saves tab show 'api and 
   expect(dimsS.sw).toBeLessThanOrEqual(dimsS.cw);
   await expectAccessible(page);
 });
+
+test("Saves tab shows per-repository export_parts and partial outcome on a stale multi-repository workspace", async ({ page, server, ada, pg, scratch }) => {
+  const { sid } = await severalSession(server, ada, pg, scratch);
+  const exportsAsked: unknown[] = [];
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/saves`,
+    (r) =>
+      r.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          state: "live",
+          label: "saving as it goes",
+          last_secs: 120,
+          chains: [{ chain: "repo", n: 4, kind: "mark", secs: 120 }],
+          stale: [
+            {
+              workspace: "s-stale-1",
+              node: "7a2c4e6f-1b3d-4f5a-8c9e-0d1f2a3b4c5d",
+              machine: "mac-mini",
+              label: "not saved · another workspace took over · workspace kept",
+              unsaved: 2,
+              since_secs: 900,
+              can: ["export", "discard"],
+              export: "partial",
+              branch: "mend/export/1a2b3c4d-1",
+              export_why: "web failed",
+              export_parts: [
+                { repository: "api", state: "exported", commit: "4f1c2d9e8b7a" },
+                { repository: "docs", state: "gone" },
+                { repository: "web", state: "failed", why: "GitHub refused the push" },
+              ],
+            },
+          ],
+        }),
+      }),
+  );
+  await page.route(
+    (url) => url.pathname === `/sessions/${sid}/export`,
+    (r) => {
+      exportsAsked.push(r.request().postDataJSON() as unknown);
+      return r.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ ask: 2, branch: "mend/export/1a2b3c4d-2" }) });
+    },
+  );
+
+  await signIn(page, server, ada);
+  await page.goto(`${server.url}/s/${sid}`);
+  await page.getByRole("tab", { name: "Saves" }).click();
+  await expect(page.getByText("Saved 2 minutes ago, but earlier work is only on mac-mini.")).toBeVisible();
+  await expect(page.getByText("Partially exported to mend/export/1a2b3c4d-1. Some repositories exported and others didn't. Exporting again tries a new branch.")).toBeVisible();
+  const list = page.getByRole("list", { name: "Repositories in this export" });
+  await expect(list).toContainText("api");
+  await expect(list).toContainText("Exported");
+  await expect(list).toContainText("4f1c2d9");
+  await expect(list).toContainText("docs");
+  await expect(list).toContainText("Not in the workspace");
+  await expect(list).toContainText("web");
+  await expect(list).toContainText("Failed");
+  await expect(list).toContainText("GitHub refused the push.");
+  await expect(page.getByText(/Files outside every repository aren't exported/)).toBeVisible();
+  await expectAccessible(page);
+
+  await page.getByRole("button", { name: "Export as a branch" }).click();
+  await expect.poll(() => exportsAsked.length).toBe(1);
+  expect(exportsAsked[0]).toEqual({ workspace: "s-stale-1" });
+});

@@ -336,7 +336,12 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
       const d = e.data;
       const saves = { ...c, savesSeq: e.seq };
       // A machine by its name, never its id; one with none, or an older event, is "another machine".
-      if (d.state === "exported") return note(saves, e.seq, e.kind, `The work left on ${d.machine === undefined || d.machine === "" ? "another machine" : d.machine} was exported as the branch ${d.branch ?? ""}.`);
+      const on = d.machine === undefined || d.machine === "" ? "another machine" : d.machine;
+      if (d.state === "exported") return note(saves, e.seq, e.kind, `The work left on ${on} was exported as the branch ${d.branch ?? ""}.`);
+      if (d.state === "partial") {
+        const detail = d.reason === undefined || d.reason === "" ? "See Saves for each repository." : sentence(d.reason);
+        return note(saves, e.seq, e.kind, `Part of the work left on ${on} was exported as the branch ${d.branch ?? ""}. ${detail}`, "warning");
+      }
       if (d.state === "refused" || d.state === "failed") return note(saves, e.seq, e.kind, d.reason === undefined || d.reason === "" ? "The export did not happen." : sentence(d.reason), "warning");
       return saves;
     }
