@@ -42,8 +42,11 @@ priv fn start_of(id: str, position: i64) -> str needs { sql.Db } fails { sql.Err
 }
 
 /// The ends of session `c`'s change the request names (`?turn=`, `?checkpoint=`,
-/// `?repository=`), or the answer that says why there is none.
-priv fn several_ends(c: store.ChangeOf, req: http.Request, r: Repos) -> Result<SeveralEnds, http.Outcome> needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+/// `?repository=`), or the answer that says why there is none. With none named, a patch
+/// (`settled` false) is of the newest checkpoint whose every row is made or gone, so it is whole;
+/// a list of files (`settled`) is of the newest with no row still to derive, whatever each came
+/// to, so one repository refused at every later turn never keeps the others' files old.
+priv fn several_ends(c: store.ChangeOf, req: http.Request, r: Repos, settled: bool = false) -> Result<SeveralEnds, http.Outcome> needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
     let names = store.session_repo_names(c.id)?
     let only = query_param(req, "repository")
     let positions: Vec<i64> = []
@@ -78,8 +81,14 @@ priv fn several_ends(c: store.ChangeOf, req: http.Request, r: Repos) -> Result<S
     } else {
         let (newest, whole) = store.newest_whole(c.id, positions)?
         if newest == 0 { return .Err(error_reply(404, "no_checkpoint", "the session has no checkpoint yet: the end of its first turn makes one")) }
-        n = if whole == 0 { newest } else { whole }
-        if whole > 0 && newest != whole { behind = "checkpoint $newest ${not_whole_words(c.id, newest, positions)?}; this is checkpoint $whole" }
+        if settled {
+            let done = store.newest_settled(c.id, positions)?
+            n = if done == 0 { newest } else { done }
+            if done > 0 && newest != done { behind = "checkpoint $newest is still being made; this is checkpoint $done" }
+        } else {
+            n = if whole == 0 { newest } else { whole }
+            if whole > 0 && newest != whole { behind = "checkpoint $newest ${not_whole_words(c.id, newest, positions)?}; this is checkpoint $whole" }
+        }
     }
     let parts: Vec<Part> = []
     let beside = store.Beside {}
@@ -124,7 +133,11 @@ priv fn several_ends(c: store.ChangeOf, req: http.Request, r: Repos) -> Result<S
         let base = if start.is_empty() { gitdata.hex(gitdata.object_id(algo, .Tree, []).view_of()) } else { start.clone() }
         if !start.is_empty() {
             let has = gitrepo.run(r.git, dir, ["cat-file", "-e", "--end-of-options", "$base^{commit}"], "", 4_096, [])
-            if !has.ok() { return .Err(error_reply(409, "no_base", "the commit $name started from (${base[0..std.num.min(base.len(), 12)]}) is not in its repository any more")) }
+            // That repository's alone: the others go on.
+            if !has.ok() {
+                parts.push(Part { name: name.clone(), state: "refused", why: "the commit $name started from (${base[0..std.num.min(base.len(), 12)]}) is not in its repository any more" })
+                continue
+            }
         }
         parts.push(Part { name, state: "made", dir, base, row: .Some(row.clone()) })
     }
@@ -154,9 +167,11 @@ priv fn opening_lines(e: SeveralEnds) -> str {
 }
 
 /// The refusal of a patch of several with a repository refused or still being made, by name, with
-/// the command for each of the others; `None` when every part is made or gone.
-priv fn not_whole(c: store.ChangeOf, e: SeveralEnds) -> Option<http.Outcome> {
+/// the command for each of the others; `None` when every part is made or gone. With `only`, of
+/// that repository alone: one file's diff is never refused for another repository's fault.
+priv fn not_whole(c: store.ChangeOf, e: SeveralEnds, only: str = "") -> Option<http.Outcome> {
     for p in e.parts {
+        if !only.is_empty() && p.name != only { continue }
         if p.state != "refused" && p.state != "making" { continue }
         let others: Vec<str> = []
         for q in e.parts { if q.state == "made" { others.push("`${api.diff_repository_command(c.id, q.name)}` reads ${q.name}'s alone") } }
@@ -180,20 +195,18 @@ pub fn several_diff(git: gitrepo.Git, c: store.ChangeOf, r: Repos, req: http.Req
         .Ok(x) => x,
         .Err(refusal) => return refusal,
     }
-    if not_whole(c, e) is .Some(refusal) { return refusal }
     let g = git
     if query_bytes(req, "path") is .Some(path) {
-        // The repository is the path's first name, unless one was asked for.
-        let (name, rest) = if e.alone { (e.parts[0].name.clone(), path.clone()) } else {
-            let cut = path.index_of('/') ?? path.len()
-            (std.text.from_utf8_lossy(path[0..cut]), if cut < path.len() { path[cut + 1..].to_vec() } else { [] })
-        }
+        let (name, rest) = path_part(e, path)
+        // Only the path's repository matters.
+        if not_whole(c, e, name) is .Some(refusal) { return refusal }
         let .Some(p) = e.parts.find { p => p.name == name && p.state == "made" } else { return error_reply(404, "no_file", "the change does not touch that file") }
         let .Some(row) = p.row else { return error_reply(404, "no_file", "the change does not touch that file") }
         g.timeout_ms = DIFF_TIMEOUT_MS
         let one = Ends { dir: p.dir.clone(), base: p.base.clone(), to: row.clone(), behind: e.behind.clone() }
         return file_diff(g, one, rest, if e.alone { "" } else { "${p.name}/" })
     }
+    if not_whole(c, e) is .Some(refusal) { return refusal }
     let out = std.bytes.Bytes.new()
     out.push_str(opening_lines(e))
     let deadline = now_ms() + DIFF_TIMEOUT_MS
@@ -220,6 +233,14 @@ pub fn several_diff(git: gitrepo.Git, c: store.ChangeOf, r: Repos, req: http.Req
     several_reply(http.Response.bytes(200, out.into_vec()).with_content_type("text/x-diff"), e)
 }
 
+/// The repository a file's path is in, and the path in it: the path's first name, unless one
+/// repository was asked for.
+priv fn path_part(e: SeveralEnds, path: Vec<u8>) -> (str, Vec<u8>) {
+    if e.alone { return (if e.parts.is_empty() { "" } else { e.parts[0].name.clone() }, path.clone()) }
+    let cut = path.index_of('/') ?? path.len()
+    (std.text.from_utf8_lossy(path[0..cut]), if cut < path.len() { path[cut + 1..].to_vec() } else { [] })
+}
+
 /// `path` under repository `name`'s directory, as the workspace lays it out.
 priv fn under(name: str, path: str) -> str { if path.is_empty() { "" } else { "$name/$path" } }
 
@@ -228,7 +249,7 @@ priv fn under_hex(name: str, hex: str) -> str { if hex.is_empty() { "" } else { 
 /// `GET /sessions/{id}/change` of a session of several: the files of each repository made, each
 /// with its repository, and every repository's state; never a refusal for one that is not made.
 pub fn several_change(git: gitrepo.Git, c: store.ChangeOf, r: Repos, req: http.Request) -> http.Outcome needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
-    let e = match move several_ends(c, req, r)? {
+    let e = match move several_ends(c, req, r, true)? {
         .Ok(x) => x,
         .Err(refusal) => return refusal,
     }

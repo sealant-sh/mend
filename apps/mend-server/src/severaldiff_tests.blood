@@ -32,3 +32,24 @@ test "a patch of several opens with each repository that has no changes and what
     // Never what git apply would take as a patch.
     for l in opening_lines(e).lines() { assert !l.starts_with("diff ") && !l.starts_with("--- ") && !l.starts_with("+++ ") && !l.starts_with("@@") }
 }
+
+test "one file's diff is refused only for its own repository's fault, and a whole patch for any" {
+    let c = store.ChangeOf { id: "0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b", owner_id: "", owner_name: "", project_id: "", worktree_id: "", base_commit: "", repo: "", busy: false, save_state: "", several: true }
+    let e = SeveralEnds { n: 5, parts: [Part { name: "api", state: "made" }, Part { name: "web", state: "refused", why: "its save is gone" }, Part { name: "docs", state: "gone", why: gone_words("docs", true) }], beside: store.Beside {}, behind: "", alone: false }
+    // A file of api: its path's first name, and api is made.
+    let (name, rest) = path_part(e, std.bytes.of_str("api/src/main.rs"))
+    assert name == "api" && rest == std.bytes.of_str("src/main.rs")
+    assert not_whole(c, e, name) is .None
+    assert not_whole(c, e, "docs") is .None
+    // web's own, or the whole patch: refused.
+    assert not_whole(c, e, "web") is .Some(_)
+    assert not_whole(c, e) is .Some(_)
+    // With one repository asked for, the path is its own.
+    let alone = SeveralEnds { n: 5, parts: [Part { name: "api", state: "made" }], beside: store.Beside {}, behind: "", alone: true }
+    let (n2, r2) = path_part(alone, std.bytes.of_str("src/main.rs"))
+    assert n2 == "api" && r2 == std.bytes.of_str("src/main.rs")
+    // A path with no repository's name in it names none.
+    let (n3, r3) = path_part(e, std.bytes.of_str("plan.txt"))
+    assert n3 == "plan.txt" && r3.is_empty()
+    assert not_whole(c, e, n3) is .None
+}

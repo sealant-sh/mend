@@ -379,15 +379,20 @@ the machine, 2b, or two at a time, is worth building then.
   repository gone, and what is in no repository. The 16 MiB and 60 s bound the whole, not each
   repository's. `?repository=NAME` is that repository's alone, with its own paths; a name the
   session has none of is `404 no_repository`, with its names. `?path=` takes the path the change
-  lists. With none named, it is the newest checkpoint whose every row is made or gone
-  (`X-Mend-Behind` says when a newer one is not).
+  lists, and only that path's repository matters to it: the console opens api's files while
+  web is refused. With none named, the patch is of the newest checkpoint whose every row is made
+  or gone (`X-Mend-Behind` says when a newer one is not, and `mend diff` says which repository's
+  is refused or still being made).
 - **A row really refused** refuses the whole diff, by name, with the command for each of the
   others: "web's checkpoint 4 could not be made: …; `mend diff 0b1e2f3a --repository api` reads
   api's alone". A patch someone pipes into `git apply` must be whole. One still being made is
   `503 making`, as for one repository.
-- **`GET /sessions/{id}/change`** gives what there is: each repository's files under its name,
-  each with `repository`, every repository's state in `repositories` (`made`, `gone`, `refused`
-  with why, `making`), and `beside`, `beside_more` and `beside_cut`.
+- **`GET /sessions/{id}/change`** gives what there is, of the newest checkpoint with no row still
+  to derive, whatever each came to: a repository refused at every later turn never keeps the
+  others' files old. Each repository's files come under its name, each with `repository`, every
+  repository's state in `repositories` (`made`, `gone`, `refused` with why, `making`), and
+  `beside`, `beside_more` and `beside_cut`. A repository whose start is no longer in its server
+  repository is `refused` with that why, and the others go on.
 - **The session's "+N −N"** is the sum over its repositories of each one's newest checkpoint made
   or gone, against its own start: a repository the person removed counts nothing, never its work
   before, which is no longer there. Whether there is work since the last landing reads the first
@@ -405,7 +410,9 @@ the machine, 2b, or two at a time, is worth building then.
 - **Tests.** Plain: `capture.git`'s `several_tests` (a repository only ever a real directory, what
   is beside and never Mend's own, the words), `severaldiff_tests` (the names of the server's
   repositories and whose each is, the cache's scope, a patch's opening lines), the node's
-  `bases_to_say`, the protocol's checks, the old client's reading. Store, db: a row for each
+  `bases_to_say`, the protocol's checks, the old client's reading, one file's diff refused only
+  for its own repository (`severaldiff_tests`), `mend diff`'s words naming each repository
+  (`behind_tests`). Store, db: a row for each
   repository, the capture kept until the last is done, one gone counting nothing, the counts
   summed, each repository's start. CI, `resume`: `several_saves_e2e_tests` after the move, with a
   repository removed, and once with the first removed: each row made or gone in words, each start

@@ -104,6 +104,7 @@ mend.server.git cut short at the bound is a cut list; output git does not write 
 mend.server.git's list of a real change past a small bound comes back as 413, not as no files
 mend.server.health says the server's version and the node that is connected
 mend.server.mend shell's own terminal is read from the line of what it opened, not from a detached one it names first
+mend.server.one file's diff is refused only for its own repository's fault, and a whole patch for any
 mend.server.one person has at most DIFF_EACH diffs made at once, and everyone together DIFF_SLOTS
 mend.server.readyz is ready only when the database answers and the lease is held
 mend.server.records the feeder could not write go back before later ones, within the bound

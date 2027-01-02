@@ -675,14 +675,36 @@ priv fn diff(mut io: Io, at: Endpoint, wanted: str, turn: str, checkpoint: str =
         if turn.is_empty() && checkpoint.is_empty() {
             // Whose and when: the newest checkpoint made, and one that is not yet.
             let list = (try call_json<api.CheckpointList>(mut io, at, .Get, api.Route.Checkpoints.path_for(session.id), "", 200)).ok()
-            if list is .Some(l) && l.checkpoints.len() > 0 {
-                let newest = l.checkpoints[l.checkpoints.len() - 1]
-                if newest.state != "made" && newest.state != "gone" { say("checkpoint ${newest.n} is ${if newest.state == "refused" { "refused (${clean_text(newest.why)})" } else { "still being made" }}: this is the change as of the one before it") }
+            if list is .Some(l) {
+                let behind = behind_words(l, repository)
+                if !behind.is_empty() { say(behind) }
             }
         }
         return 0
     }
     fail trouble_of(Reply { status, body: std.text.from_utf8_lossy(bytes.view_of()) })
+}
+
+/// What `mend diff` says after the change when the newest checkpoint of `l` is not made (of
+/// repository `repository` alone, when it names one): each row of it that is not made or gone, by
+/// its repository's name for a session of several; "" when there is none.
+pub fn behind_words(l: api.CheckpointList, repository: str) -> str {
+    if l.checkpoints.is_empty() { return "" }
+    let n = l.checkpoints[l.checkpoints.len() - 1].n
+    let said: Vec<str> = []
+    let several = false
+    for c in l.checkpoints {
+        if c.n != n || c.state == "made" || c.state == "gone" { continue }
+        if !repository.is_empty() && c.repository != repository { continue }
+        let what = if c.state == "refused" { "refused (${clean_text(c.why)})" } else { "still being made" }
+        if c.repository.is_empty() { said.push(what) } else {
+            several = true
+            said.push("${clean_text(c.repository)}'s is $what")
+        }
+    }
+    if said.is_empty() { return "" }
+    if !several { return "checkpoint $n is ${said[0]}: this is the change as of the one before it" }
+    "checkpoint $n is not whole: ${std.text.join(said, "; ")}. This is the change as of an earlier one"
 }
 
 /// How long `mend diff` waits for a checkpoint on its way.

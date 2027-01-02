@@ -1,0 +1,19 @@
+namespace mend
+
+// What `mend diff` says when the newest checkpoint is not the one it printed.
+
+test "mend diff says which repository's checkpoint is refused or still being made, of a session of one as before" {
+    let one = api.CheckpointList { base: "", checkpoints: [api.Checkpoint { n: 1, state: "made", made_by: "turn" }, api.Checkpoint { n: 2, state: "refused", why: "a name git's fsck refuses", made_by: "turn" }] }
+    assert behind_words(one, "") == "checkpoint 2 is refused (a name git's fsck refuses): this is the change as of the one before it"
+    let rows: Vec<api.Checkpoint> = []
+    for (name, state) in [("api", "made"), ("web", "made"), ("docs", "made")] { rows.push(api.Checkpoint { n: 4, state: state.clone(), made_by: "turn", repository: name.clone() }) }
+    // api refused and the last repository made: still said, by name.
+    for (name, state) in [("api", "refused"), ("web", "making"), ("docs", "made")] { rows.push(api.Checkpoint { n: 5, state: state.clone(), why: if state == "refused" { "its save is gone" } else { "" }, made_by: "turn", repository: name.clone() }) }
+    let several = api.CheckpointList { base: "", checkpoints: rows }
+    assert behind_words(several, "") == "checkpoint 5 is not whole: api's is refused (its save is gone); web's is still being made. This is the change as of an earlier one"
+    assert behind_words(several, "docs") == ""
+    assert behind_words(several, "web") == "checkpoint 5 is not whole: web's is still being made. This is the change as of an earlier one"
+    // Gone is no checkpoint behind.
+    let gone = api.CheckpointList { base: "", checkpoints: [api.Checkpoint { n: 3, state: "gone", why: "docs is not in the workspace, so it has no changes here", made_by: "turn", repository: "docs" }] }
+    assert behind_words(gone, "") == ""
+}
