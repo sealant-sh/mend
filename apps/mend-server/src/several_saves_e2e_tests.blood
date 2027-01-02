@@ -119,6 +119,33 @@ priv fn several_checkpoints_checked(r: Rig, s: Saving, first: str, mut failures:
     check(mut failures, t2.status == 200 && t2.body.contains("b/web/work.txt") && !t2.body.contains("b/web/after.txt"), "the second turn's diff is its own: ${t2.status} ${t2.body[0..std.num.min(t2.body.len(), 400)]}")
 }
 
+/// A fifth turn whose checkpoint is refused for web, which holds a name git's fsck refuses
+/// (`git~1`), and made for api, which gained a file: the list of files reads that checkpoint,
+/// and one of api's files opens from it; the whole patch stays at the one before, whole, and says
+/// so; web's own file is refused.
+priv fn several_refused_checked(r: Rig, b: NodeB, s: Saving, mut failures: Vec<str>) needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let port = s.port
+    let did = in_workspace_b(r, b, s.sid, "agent", "set -e; cd /workspace/repo; printf 'bad\\n' > 'web/git~1'; printf 'five\\n' > api/five.txt")?
+    check(mut failures, did.status == (std.sys.Exit.Code { code: 0 }), "the fifth turn's work is made: ${did.stderr}")
+    check(mut failures, turn(s, "fifth", mut failures)? == "completed", "a fifth turn completed")
+    let l = wait_whole(port, r.key, s.sid, 5, 3, 300_000)
+    let web: Option<api.Checkpoint> = if l is .Some(list) { several_row_of(list, 5, "web") } else { .None }
+    check(mut failures, web is .Some(c) && c.state == "refused", "the fifth turn's checkpoint is refused for web: ${std.text.show(web)}")
+    // The list of files reads the fifth, with web refused and api's new file.
+    let ch = call(port, "GET", "/sessions/${s.sid}/change", r.key, "")?
+    let cl: Option<api.ChangeList> = (try std.json.decode<api.ChangeList>(ch.body)).ok()
+    let listed = cl is .Some(c) && c.files.any({ f => f.path == "api/five.txt" }) && c.repositories.any({ x => x.repository == "web" && x.state == "refused" })
+    check(mut failures, ch.status == 200 && listed, "the list reads the fifth, api's new file in it and web refused: ${ch.status} ${ch.body}")
+    // That file opens, from the same checkpoint.
+    let one = call(port, "GET", "/sessions/${s.sid}/diff?path=api/five.txt", r.key, "")?
+    check(mut failures, one.status == 200 && one.body.contains("b/api/five.txt") && one.body.contains("+five"), "api's new file opens from the checkpoint the list read: ${one.status} ${one.body}")
+    // web's own is refused, in words; the whole patch is the one before, whole.
+    let own = call(port, "GET", "/sessions/${s.sid}/diff?path=web/work.txt", r.key, "")?
+    check(mut failures, own.status == 409 && own.body.contains("web's checkpoint"), "web's own file is refused: ${own.status} ${own.body}")
+    let whole = call(port, "GET", "/sessions/${s.sid}/diff", r.key, "")?
+    check(mut failures, whole.status == 200 && !whole.body.contains("five.txt") && whole.body.contains("b/web/work.txt"), "the whole patch is the one before, whole: ${whole.status} ${whole.body[0..std.num.min(whole.body.len(), 400)]}")
+}
+
 /// Node B of a test of several repositories, its stand-in agents run from repository `first` (as
 /// `bg_node_several` runs node A's), saying to `log`.
 priv fn bg_node_b_several(r: Rig, b: NodeB, port: u16, first: str, log: str) -> Bg needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
@@ -243,6 +270,7 @@ priv fn several_moved(name: str, first: str) -> bool needs { linux.Sys, std.sys.
         check(mut failures, !said_b2.contains("the repository's code came in") && count_of(said_b2, words) == 0, "and brought nothing in, or said the restore's words again")
         // A checkpoint of each repository, and their diffs.
         several_checkpoints_checked(r, s, first, mut failures)?
+        if first == "unborn" { several_refused_checked(r, b, s, mut failures)? }
         if first == "unborn" {
             // A landing ends refused within seconds, in words.
             let t0 = now_ns()

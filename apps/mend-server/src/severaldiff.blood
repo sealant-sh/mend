@@ -191,7 +191,9 @@ priv fn several_reply(move resp: http.Response, e: SeveralEnds) -> http.Outcome 
 /// `GET /sessions/{id}/diff` of a session of several: every repository's, or with `?path=` one
 /// file's (`<name>/<path>`, or its own path with `?repository=`).
 pub fn several_diff(git: gitrepo.Git, c: store.ChangeOf, r: Repos, req: http.Request) -> http.Outcome needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
-    let e = match move several_ends(c, req, r)? {
+    // One file's diff reads the checkpoint the list of files does, so a file it lists opens.
+    let one_file = query_bytes(req, "path").is_some()
+    let e = match move several_ends(c, req, r, one_file)? {
         .Ok(x) => x,
         .Err(refusal) => return refusal,
     }
