@@ -737,6 +737,7 @@ jobs:
           blood --frozen build proxy.main -o out/mend-egress
           blood --frozen build guest.main --target x86_64-linux-musl -o out/mend-guest-static
           docker build -t mend-base:ci images/base
+          docker build --build-arg BASE=mend-base:ci -t mend-nettest:ci apps/mend-runner/testdata
       - name: Checkpoints, diffs and landing
         shell: bash
         env:
@@ -773,13 +774,16 @@ jobs:
           MEND_NODE_TEST_IMAGE: mend-base:ci
           MEND_WEB_DIST: ${{ github.workspace }}/web/dist
           MEND_WEB_DIR: ${{ github.workspace }}/web
+          MEND_NODE_NET_TEST_IMAGE: mend-nettest:ci
         run: python3 -I tooling/gates/gates.py run console-node
       - name: Keep the terminal's pictures
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: console-terminal-node
-          path: web/e2e/.out/node
+          path: |
+            web/e2e/.out/node
+            web/e2e/.out/walk
           retention-days: 3
           if-no-files-found: warn
   # People, organizations and access on the real server: every route as two organizations'

@@ -65,7 +65,7 @@ test "the console's terminal on a real node: typed in a real shell and read back
             let signals = rig_path(r, "browser")
             std.sys.Fs.make_dir_all(signals)?
             let exit_file = std.path.join(signals, "exit")
-            let line = "cd ${quote(web)} && pnpm exec playwright test --config e2e/node/playwright.config.ts > ${quote(browser_log)} 2>&1; echo $$? > ${quote(exit_file)}"
+            let line = "cd ${quote(web)} && pnpm exec playwright test --config e2e/node/playwright.config.ts terminal.spec.ts > ${quote(browser_log)} 2>&1; echo $$? > ${quote(exit_file)}"
             let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? ""}", "HOME=${std.sys.Env.var("HOME") ?? ""}", "MEND_E2E_NODE_URL=http://127.0.0.1:$port", "MEND_E2E_NODE_LOGIN=ada", "MEND_E2E_NODE_PASSWORD=$password", "MEND_E2E_NODE_SESSION=$sid", "MEND_E2E_NODE_SIGNALS=$signals"]
             let browser = start_bg(["sh", "-c", line], env, rig_path(r, "browser.err"))?
             // Asked while its terminal is open: the server stopped and started again, on its port
