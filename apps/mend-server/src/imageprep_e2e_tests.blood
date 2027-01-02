@@ -429,7 +429,6 @@ test "a workspace image that fails with a long log leaves its machine connected,
             for a in c.args { argv.push(if a == r.kit.image { "mend-test-long-log:fails" } else { a.clone() }) }
             let env: Vec<str> = []
             for e in c.env ?? [] { env.push(if e.starts_with("MEND_NODE_DOCKER=") { "MEND_NODE_DOCKER=$docker" } else { e.clone() }) }
-            let cuts_before = count_of(std.sys.Fs.read_text(server_log) ?? "", "disconnected")
             second = .Some(start_bg(argv, env, rig_path(r, "node2.log"))?)
             // The machine says its image failed, with the log's last lines.
             let deadline = now_ns() + 300_000_000_000
@@ -439,6 +438,9 @@ test "a workspace image that fails with a long log leaves its machine connected,
                 sleep_ms(500)
             }
             check(mut failures, listed.contains("\"image_state\":\"failed\"") && listed.contains("exit code: 100") && listed.contains("…"), "the machine's image failed, and the person reads the build's last lines, cut where the middle went: $listed")
+            // Counted from here: the first node, which this test stopped, has said its goodbye by
+            // now, and a refused image state would cut the new one off every second from here on.
+            let cuts_before = count_of(std.sys.Fs.read_text(server_log) ?? "", "disconnected")
             // Its session goes on, on the workspace that is here, over the seconds the node says so.
             let t2 = prompt(port, r.key, old, "again", mut failures)?
             let (_, o2) = turn_text(read_until_settled(port, r.key, old, t2, 300_000)?.view_of(), t2)

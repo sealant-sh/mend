@@ -89,8 +89,12 @@ pub fn run_build(program: str, args: Vec<str>, cancel: str) -> (bool, str) needs
     }
     child.close_stdin()
     let deadline = std.sys.Clock.now() / 1_000_000 + BUILD_MS
+    // Its words read as they come, and kept by their head and their end (`KeepEnds`): a build's
+    // cause is in its last lines, after however much progress, and memory stays bounded.
+    let said = KeepEnds.new()
     loop {
-        match try child.wait_within(500_000_000) {
+        drain(mut child, mut said, 200_000_000)
+        match try child.try_wait() {
             .Ok(.Some(_)) => break,
             .Ok(.None) => {},
             .Err(_) => break,
@@ -101,8 +105,64 @@ pub fn run_build(program: str, args: Vec<str>, cancel: str) -> (bool, str) needs
             return (false, if stop { "the build was ended: the node is stopping" } else { "the build took more than ${BUILD_MS / 60_000} minutes" })
         }
     }
+    // What it wrote last, before it ended.
+    drain(mut child, mut said, 100_000_000)
     let out = (try child.close()).ok() ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
-    (out.status == (std.sys.Exit.Code { code: 0 }), out.stderr.trim())
+    said.push(std.bytes.of_str(out.stderr).view_of())
+    (out.status == (std.sys.Exit.Code { code: 0 }), said.text().trim())
+}
+
+/// Reads what `child` wrote to its standard error into `said`, for up to `ns`, and lets go of its
+/// standard output, so neither pipe fills and holds it.
+priv fn drain(mut child: std.sys.IoChild, mut said: KeepEnds, ns: u64) {
+    let err = std.bytes.Bytes.new()
+    let _ = try child.read_stderr_within(mut err, ns) // discard: what could not be read is not there to keep
+    said.push(err.view_of())
+    let out = std.bytes.Bytes.new()
+    let _ = try child.read_stdout_within(mut out, 1_000_000) // discard: a build's standard output is not kept
+}
+
+/// What a long output keeps of itself: its first `KEEP_HEAD` bytes and its last `KEEP_TAIL`, in
+/// a ring, so memory stays bounded and a cause at its end is never lost.
+pub struct KeepEnds {
+    pub head: std.bytes.Bytes
+    pub tail: std.bytes.Bytes
+    pub cut: bool
+}
+
+pub const KEEP_HEAD: u64 = 512
+pub const KEEP_TAIL: u64 = 8_192
+
+pub fn KeepEnds.new() -> KeepEnds { KeepEnds { head: std.bytes.Bytes.new(), tail: std.bytes.Bytes.new(), cut: false } }
+
+/// `bytes` after what `k` has. Pure.
+pub fn KeepEnds.push(mut k: KeepEnds, bytes: [u8]) {
+    let from: u64 = 0
+    if k.head.len() < KEEP_HEAD {
+        let take = std.num.min(KEEP_HEAD - k.head.len(), bytes.len())
+        k.head.push_bytes(bytes[0..take])
+        from = take
+    }
+    if from >= bytes.len() { return }
+    k.tail.push_bytes(bytes[from..bytes.len()])
+    // Trimmed once it holds twice its room, so each byte is moved a few times at most.
+    if k.tail.len() > 2 * KEEP_TAIL {
+        let keep = std.bytes.Bytes.new()
+        keep.push_bytes(k.tail.view_of()[k.tail.len() - KEEP_TAIL..k.tail.len()])
+        k.tail = keep
+        k.cut = true
+    }
+}
+
+/// What `k` kept, in words: its head, " … " where bytes went, and its end. Any bytes, read as
+/// they are (`from_utf8_lossy`), never as nothing. Pure.
+pub fn KeepEnds.text(k: KeepEnds) -> str {
+    let cut = k.cut || k.tail.len() > KEEP_TAIL
+    let t = k.tail.view_of()
+    let end = if k.tail.len() > KEEP_TAIL { t[k.tail.len() - KEEP_TAIL..k.tail.len()] } else { t }
+    let head = std.text.from_utf8_lossy(k.head.view_of())
+    let tail = std.text.from_utf8_lossy(end)
+    if cut { "$head … $tail" } else { "$head$tail" }
 }
 
 /// Removes what is in `dir` (a runtime's `build/`) older than `BUILD_MS`: a younger one may be a
