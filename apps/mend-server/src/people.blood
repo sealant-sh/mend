@@ -8,10 +8,10 @@ namespace mend.server
 pub fn is_people_route(r: api.Route) -> bool {
     match r {
         .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .AccountDeletion | .DeleteAccount | .UseReset | .LookInvitation | .AcceptInvitation
-        | .GetOrg | .RenameOrg | .OrgDeletion | .DeleteOrg | .FirstRun | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
+        | .GetOrg | .GetBudget | .RenameOrg | .OrgDeletion | .DeleteOrg | .FirstRun | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .SetMemberBudget | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .RenameProject | .TakeOver | .NetworkPolicy | .SetNetwork | .ListKeys | .CreateKey | .RevokeKey
         | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
-        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorOrgDeletion | .OperatorDeleteOrg | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorPersonDeletion | .OperatorDeletePerson => true,
+        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorOrgBudget | .OperatorSetOrgBudget | .OperatorInviteOwner | .OperatorOrgDeletion | .OperatorDeleteOrg | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorPersonDeletion | .OperatorDeletePerson => true,
         _ => false,
     }
 }
@@ -45,7 +45,7 @@ pub fn people_access(r: api.Route) -> RouteAccess {
         .SignIn | .UseReset | .LookInvitation | .AcceptInvitation | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm => RouteAccess.Secret,
         .SignOut => .Asks { action: .SignOut, subject: .Caller },
         .FirstRun => RouteAccess.Open,
-        .Me | .GetOrg => .Asks { action: .ReadOrg, subject: .Caller },
+        .Me | .GetOrg | .GetBudget => .Asks { action: .ReadOrg, subject: .Caller },
         .RenameOrg => .Asks { action: .RenameOrg, subject: .Caller },
         .OrgDeletion | .DeleteOrg => .Asks { action: .DeleteOrg, subject: .Caller },
         .SwitchOrg => .Asks { action: .SwitchOrg, subject: .Caller },
@@ -55,6 +55,7 @@ pub fn people_access(r: api.Route) -> RouteAccess {
         .ListInvitations => .Asks { action: .ListInvites, subject: .Caller },
         .RevokeInvitation => .Asks { action: .RevokeInvite, subject: .Caller },
         .ChangeRole => .Asks { action: .ChangeRole, subject: .Path },
+        .SetMemberBudget => .Asks { action: .ManageBudget, subject: .Path },
         .RemoveMember => .Asks { action: .RemoveMember, subject: .Path },
         .Leave => .Asks { action: .Leave, subject: .Caller },
         .ResetLink => .Asks { action: .ResetLink, subject: .Path },
@@ -68,8 +69,8 @@ pub fn people_access(r: api.Route) -> RouteAccess {
         .ListKeys => .Asks { action: .ListKeys, subject: .Caller },
         .CreateKey => .Asks { action: .CreateKey, subject: .Caller },
         .RevokeKey => .Asks { action: .RevokeKey, subject: .Caller },
-        .OperatorOrgs | .OperatorPeople | .OperatorPersonDeletion | .OperatorOrgDeletion => .Asks { action: .OperatorRead, subject: .Caller },
-        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorDeleteOrg | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson => .Asks { action: .OperatorWrite, subject: .Caller },
+        .OperatorOrgs | .OperatorPeople | .OperatorPersonDeletion | .OperatorOrgDeletion | .OperatorOrgBudget => .Asks { action: .OperatorRead, subject: .Caller },
+        .OperatorCreateOrg | .OperatorLimit | .OperatorSetOrgBudget | .OperatorInviteOwner | .OperatorDeleteOrg | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson => .Asks { action: .OperatorWrite, subject: .Caller },
         _ => RouteAccess.Open,
     }
 }
@@ -348,6 +349,31 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
             let oid = req.param(0) ?? ""
             let d = match move read_body<api.LimitDraft>(req) { .Ok(d) => d, .Err(r) => return r }
             if !api.is_uuid(oid) || !store.set_org_limit(g, oid, d.max_open_sessions)? { return not_found() }
+            done("set")
+        },
+        .GetBudget => {
+            let .Some(b) = store.org_budget_view(g)? else { return not_found() }
+            json_reply(200, budget_view_of(b))
+        },
+        .SetMemberBudget => {
+            let d = match move read_body<api.BudgetDraft>(req) { .Ok(d) => d, .Err(r) => return r }
+            let problem = d.problem()
+            if !problem.is_empty() { return error_reply(400, "invalid", problem) }
+            if !store.set_member_budget(g, budget_patch_of(d))? { return not_found() }
+            done("set")
+        },
+        .OperatorOrgBudget => {
+            let oid = req.param(0) ?? ""
+            if !api.is_uuid(oid) { return not_found() }
+            let .Some(b) = store.operator_org_budget_view(g, oid)? else { return not_found() }
+            json_reply(200, budget_view_of(b))
+        },
+        .OperatorSetOrgBudget => {
+            let oid = req.param(0) ?? ""
+            let d = match move read_body<api.BudgetDraft>(req) { .Ok(d) => d, .Err(r) => return r }
+            let problem = d.problem()
+            if !problem.is_empty() { return error_reply(400, "invalid", problem) }
+            if !api.is_uuid(oid) || !store.set_org_budget(g, oid, budget_patch_of(d))? { return not_found() }
             done("set")
         },
         .OperatorInviteOwner => {
@@ -709,5 +735,58 @@ priv fn answer_secret(route: api.Route, req: http.Request) -> http.Outcome needs
             json_reply(200, api.ApprovalState { state })
         },
         _ => not_found(),
+    }
+}
+
+priv fn budget_limits_api(l: budget.Limits) -> api.BudgetLimits {
+    api.BudgetLimits {
+        max_open_sessions: l.open_sessions,
+        max_turns_per_day: l.turns_per_day,
+        max_tokens_per_month: l.tokens_per_month,
+        max_store_bytes: l.store_bytes,
+    }
+}
+
+priv fn nonneg_u64(v: i64) -> u64 { if v < 0 { 0 } else { v.to_u64() } }
+
+priv fn budget_usage_api(u: budget.Snapshot) -> api.BudgetUsage {
+    api.BudgetUsage {
+        open_sessions: nonneg_u64(u.open_sessions),
+        turns_today: nonneg_u64(u.turns_today),
+        tokens_this_month: nonneg_u64(u.tokens_this_month),
+        store_bytes: nonneg_u64(u.store_bytes),
+    }
+}
+
+priv fn budget_view_of(b: store.OrgBudgetData) -> api.BudgetView {
+    let members: Vec<api.MemberBudgetView> = []
+    for m in b.members {
+        members.push(api.MemberBudgetView {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            role: m.role.clone(),
+            limits: budget_limits_api(m.limits),
+            usage: budget_usage_api(m.usage),
+        })
+    }
+    api.BudgetView {
+        organization_id: b.org_id.clone(),
+        organization_name: b.org_name.clone(),
+        organization_limits: budget_limits_api(b.org_limits),
+        organization_usage: budget_usage_api(b.org_usage),
+        member_limits: budget_limits_api(b.member_limits),
+        member_usage: budget_usage_api(b.member_usage),
+        members,
+        day_resets_at: b.day_resets_at.clone(),
+        month_resets_at: b.month_resets_at.clone(),
+    }
+}
+
+priv fn budget_patch_of(d: api.BudgetDraft) -> store.BudgetPatch {
+    store.BudgetPatch {
+        open_sessions: d.max_open_sessions,
+        turns_per_day: d.max_turns_per_day,
+        tokens_per_month: d.max_tokens_per_month,
+        store_bytes: d.max_store_bytes,
     }
 }

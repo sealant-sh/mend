@@ -10,6 +10,10 @@ pub enum AuditAction {
     OrganizationCreated
     /// The operator set how many sessions an organization may have open at once.
     OrganizationLimitSet
+    /// The operator changed an organization's resource budget ceilings.
+    OrganizationBudgetSet
+    /// An owner changed a member's resource budget ceilings.
+    MemberBudgetSet
     /// An owner (or the operator) made an invitation.
     InvitationCreated
     /// An owner revoked an invitation.
@@ -96,7 +100,7 @@ pub enum AuditAction {
 }
 
 pub fn AuditAction.all() -> Vec<AuditAction> {
-    [.OrganizationCreated, .OrganizationLimitSet, .OrganizationRenamed, .OrganizationDeleted, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccountEnabled, .AccountDeleted, .ServerErrorReportingChanged, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectRenamed, .ProjectTakenOver, .ProjectRepositoryChanged, .ProjectDeleted, .ProjectNetworkChanged, .ProjectEnvChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff, .TerminalOpened, .TerminalClosed, .SshOpened, .SshClosed, .AgentToolCalled]
+    [.OrganizationCreated, .OrganizationLimitSet, .OrganizationBudgetSet, .OrganizationRenamed, .OrganizationDeleted, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberBudgetSet, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccountEnabled, .AccountDeleted, .ServerErrorReportingChanged, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectRenamed, .ProjectTakenOver, .ProjectRepositoryChanged, .ProjectDeleted, .ProjectNetworkChanged, .ProjectEnvChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff, .TerminalOpened, .TerminalClosed, .SshOpened, .SshClosed, .AgentToolCalled]
 }
 
 /// The code an audit row holds, and `AuditEvent.action` says.
@@ -104,6 +108,8 @@ pub fn AuditAction.code(a: AuditAction) -> str {
     match a {
         .OrganizationCreated => "organization.created",
         .OrganizationLimitSet => "organization.limit_set",
+        .OrganizationBudgetSet => "organization.budget_set",
+        .MemberBudgetSet => "member.budget_set",
         .InvitationCreated => "invitation.created",
         .InvitationRevoked => "invitation.revoked",
         .InvitationAccepted => "invitation.accepted",
@@ -165,9 +171,9 @@ pub enum AuditSubject {
 
 pub fn AuditAction.subject(a: AuditAction) -> AuditSubject {
     match a {
-        .OrganizationCreated | .OrganizationLimitSet | .OrganizationRenamed | .OrganizationDeleted => .Organization,
+        .OrganizationCreated | .OrganizationLimitSet | .OrganizationBudgetSet | .OrganizationRenamed | .OrganizationDeleted => .Organization,
         .InvitationCreated | .InvitationRevoked | .InvitationAccepted => .Invitation,
-        .MemberAdded | .MemberRoleChanged | .MemberRemoved | .MemberLeft | .MemberPasswordResetIssued | .RecoveryPasswordResetIssued | .AccountPasswordChanged | .AccountDisabled | .AccountEnabled | .AccountDeleted => .Person,
+        .MemberAdded | .MemberRoleChanged | .MemberBudgetSet | .MemberRemoved | .MemberLeft | .MemberPasswordResetIssued | .RecoveryPasswordResetIssued | .AccountPasswordChanged | .AccountDisabled | .AccountEnabled | .AccountDeleted => .Person,
         .AccessKeyCreated | .AccessKeyRevoked => .Key,
         .ProjectVisibilityChanged | .ProjectRenamed | .ProjectTakenOver | .ProjectRepositoryChanged | .ProjectDeleted | .ProjectNetworkChanged | .ProjectEnvChanged | .GitLoginConsented => .Project,
         .SessionStoppedNoAccess | .TerminalOpened | .TerminalClosed | .SshOpened | .SshClosed | .AgentToolCalled => .SessionOwner,

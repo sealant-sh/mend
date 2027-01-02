@@ -1,0 +1,93 @@
+namespace mend.server
+
+// End-to-end HTTP tests for Phase 4.4 budgets: GET /org/budget, POST /org/members/{id}/budget,
+// GET/POST /operator/organizations/{id}/budget, access enforcement, audit entries, and HTTP
+// `429 budget_exceeded` on POST /sessions and POST /sessions/{id}/prompts.
+
+@tag("db")
+@tag("access")
+test "budgets over HTTP enforce roles, return 429 budget_exceeded on ceilings, and audit changes" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "budgets over HTTP enforce roles, return 429 budget_exceeded on ceilings, and audit changes"
+        let .Some((url, bin)) = needs_server(name) else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let failures: Vec<str> = []
+        let seeded: Option<(str, str)> = try seed_ada(bin, db_url, pool, mut failures)
+        let started: Result<Server, std.sys.IoError> = if seeded.is_some() { try start_server(bin, db_url, []) } else { .Err(std.sys.IoError { kind: .NotFound, path: "first person" }) }
+        let srv = match move started {
+            .Ok(s) => s,
+            .Err(e) => {
+                provide { tls.Disabled } { pool.close() }
+                store.drop_scratch(base, db)?
+                fail e
+            },
+        }
+        let (ada_key, ada_id) = seeded ?? ("", "")
+        let ran = try {
+            let w = build_world(srv.port, ada_key, ada_id, mut failures)?
+            let ada = w.people[0].clone()
+            let bob = w.people[2].clone()
+            let dan = w.people[3].clone()
+            let org_b = w.orgs[1].clone()
+            let shared_b = w.projects[3].clone()
+            // 1. Plain member (Dan) sees org + own budget via GET /org/budget with empty members list;
+            //    owner (Bob) sees both members in Bee.
+            let dg = send(w.port, "GET", "/org/budget", dan.key, "", "", "")?
+            check(mut failures, dg.status == 200, "member GET /org/budget: ${dg.status} ${dg.body}")
+            let dv = (try std.json.decode<api.BudgetView>(dg.body)).ok()
+            check(mut failures, dv is .Some(v) && v.members.is_empty(), "member budget hides peer list: ${dg.body}")
+            let bg = send(w.port, "GET", "/org/budget", bob.key, "", "", "")?
+            let bv = (try std.json.decode<api.BudgetView>(bg.body)).ok()
+            check(mut failures, bg.status == 200 && bv is .Some(v) && v.members.len() == 2, "owner budget includes both members: ${bg.status} ${bg.body}")
+            // 2. Access control: member Dan is hidden (404) from POST /org/members/{id}/budget;
+            //    owner Bob by access key is refused (403); non-operator Bob is hidden (404) from operator budget routes.
+            let dan_set = send(w.port, "POST", "/org/members/${dan.id}/budget", "", dan.cookie, w.origin, r#"{"max_turns_per_day":1}"#)?
+            check(mut failures, dan_set.status == 404, "member hidden from set member budget: ${dan_set.status}")
+            let bob_key_set = send(w.port, "POST", "/org/members/${dan.id}/budget", bob.key, "", "", r#"{"max_turns_per_day":1}"#)?
+            check(mut failures, bob_key_set.status == 403, "owner key refused on set member budget: ${bob_key_set.status}")
+            let bob_op = send(w.port, "GET", "/operator/organizations/$org_b/budget", "", bob.cookie, w.origin, "")?
+            check(mut failures, bob_op.status == 404, "non-operator hidden from operator org budget: ${bob_op.status}")
+            // 3. Operator Ada sets Bee's org budget (`max_turns_per_day = 5`), and Bob sets Dan's member budget
+            //    (`max_open_sessions = 1`, `max_turns_per_day = 1`).
+            let op_set = send(w.port, "POST", "/operator/organizations/$org_b/budget", "", ada.cookie, w.origin, r#"{"max_turns_per_day":5}"#)?
+            check(mut failures, op_set.status == 200, "operator set org budget: ${op_set.status} ${op_set.body}")
+            let op_get = send(w.port, "GET", "/operator/organizations/$org_b/budget", "", ada.cookie, w.origin, "")?
+            let ov = (try std.json.decode<api.BudgetView>(op_get.body)).ok()
+            check(mut failures, op_get.status == 200 && ov is .Some(v) && v.organization_limits.max_turns_per_day == 5 && v.members.len() == 2, "operator get org budget reflects ceiling: ${op_get.status} ${op_get.body}")
+            let mem_set = send(w.port, "POST", "/org/members/${dan.id}/budget", "", bob.cookie, w.origin, r#"{"max_open_sessions":1,"max_turns_per_day":1}"#)?
+            check(mut failures, mem_set.status == 200, "owner set Dan budget: ${mem_set.status} ${mem_set.body}")
+            // 4. Dan already has 1 open session in Bee (from build_world): POST /sessions returns 429 budget_exceeded.
+            let over_sess = send(w.port, "POST", "/sessions", dan.key, "", "", "{\"project_id\":\"${shared_b.id}\"}")?
+            check(mut failures, over_sess.status == 429 && over_sess.body.contains("\"budget_exceeded\""), "POST /sessions returns 429 budget_exceeded: ${over_sess.status} ${over_sess.body}")
+            // Find Dan's existing session in Bee and queue 1 allowed prompt, then hit 429 budget_exceeded on the 2nd.
+            let dan_sid = ""
+            for s in w.sessions { if s.owner == dan.id { dan_sid = s.id.clone() } }
+            let p1 = send(w.port, "POST", "/sessions/$dan_sid/prompts", dan.key, "", "", r#"{"text":"first allowed"}"#)?
+            check(mut failures, p1.status == 202, "first prompt under daily limit accepted: ${p1.status} ${p1.body}")
+            let p2 = send(w.port, "POST", "/sessions/$dan_sid/prompts", dan.key, "", "", r#"{"text":"second blocked"}"#)?
+            check(mut failures, p2.status == 429 && p2.body.contains("\"budget_exceeded\"") && p2.body.contains("resets at"), "second prompt returns 429 budget_exceeded with reset time: ${p2.status} ${p2.body}")
+            // 5. Clearing Dan's ceilings back to -1 unblocks both POST /sessions and POST /prompts immediately.
+            let clear = send(w.port, "POST", "/org/members/${dan.id}/budget", "", bob.cookie, w.origin, r#"{"max_open_sessions":-1,"max_turns_per_day":-1}"#)?
+            check(mut failures, clear.status == 200, "owner clears Dan budget: ${clear.status} ${clear.body}")
+            let p3 = send(w.port, "POST", "/sessions/$dan_sid/prompts", dan.key, "", "", r#"{"text":"unblocked"}"#)?
+            check(mut failures, p3.status == 202, "prompt after clearing budget accepted: ${p3.status} ${p3.body}")
+            // 6. Audit log in Bee records both organization.budget_set and member.budget_set.
+            let aud = send(w.port, "GET", "/org/audit", bob.key, "", "", "")?
+            check(mut failures, aud.status == 200 && aud.body.contains("organization.budget_set") && aud.body.contains("member.budget_set"), "audit log records budget changes: ${aud.status} ${aud.body}")
+        }
+        let stopped = try stop_server(move srv)
+        provide { tls.Disabled } { pool.close() }
+        let log = match stopped { .Ok((_, l)) => l, .Err(_) => "" }
+        check(mut failures, ran.is_ok(), "budgets HTTP test ran without IO error: ${std.text.show(ran.err())}")
+        check(mut failures, !log.contains("long password") && !log.contains("mend_session="), "the server's log holds no password and no cookie")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}

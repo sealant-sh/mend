@@ -72,6 +72,8 @@ pub enum Body {
     OrgDraft
     OrgMade
     LimitDraft
+    BudgetView
+    BudgetDraft
     OperatorPeople
     ReportsView
     OperatorReports
@@ -119,7 +121,7 @@ pub enum Body {
 }
 
 pub fn Body.all() -> Vec<Body> {
-    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .RenameDraft, .ProjectDeletion, .DeletionDraft, .ProjectDeleted, .AccountDeletion, .AccountDeletionDraft, .AccountDeleted, .OrgDeletion, .OrgDeletionDraft, .OrgDeleted, .AddressDraft, .AddressAnswer, .AddressCheckDraft, .AddressCheck, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ReportsView, .OperatorReports, .ReportsDraft, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .AgentModels, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .ProjectEnv, .EnvDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .TerminalDraft, .TerminalTicket, .TerminalView, .TerminalList, .SshDraft, .SshTicket, .RecordPage, .ChangeList, .ErrorBody]
+    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .RenameDraft, .ProjectDeletion, .DeletionDraft, .ProjectDeleted, .AccountDeletion, .AccountDeletionDraft, .AccountDeleted, .OrgDeletion, .OrgDeletionDraft, .OrgDeleted, .AddressDraft, .AddressAnswer, .AddressCheckDraft, .AddressCheck, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .BudgetView, .BudgetDraft, .OperatorPeople, .ReportsView, .OperatorReports, .ReportsDraft, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .AgentModels, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .ProjectEnv, .EnvDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .TerminalDraft, .TerminalTicket, .TerminalView, .TerminalList, .SshDraft, .SshTicket, .RecordPage, .ChangeList, .ErrorBody]
 }
 
 /// The body's name, as the API document's `components.schemas` holds it.
@@ -192,6 +194,8 @@ pub fn Body.name(b: Body) -> str {
         .OrgDraft => "OrgDraft",
         .OrgMade => "OrgMade",
         .LimitDraft => "LimitDraft",
+        .BudgetView => "BudgetView",
+        .BudgetDraft => "BudgetDraft",
         .OperatorPeople => "OperatorPeople",
         .ReportsView => "ReportsView",
         .OperatorReports => "OperatorReports",
@@ -309,6 +313,8 @@ pub fn Body.schema(b: Body) -> std.json.Value {
         .OrgDraft => std.JsonSchema.json_schema<OrgDraft>(),
         .OrgMade => std.JsonSchema.json_schema<OrgMade>(),
         .LimitDraft => std.JsonSchema.json_schema<LimitDraft>(),
+        .BudgetView => std.JsonSchema.json_schema<BudgetView>(),
+        .BudgetDraft => std.JsonSchema.json_schema<BudgetDraft>(),
         .OperatorPeople => std.JsonSchema.json_schema<OperatorPeople>(),
         .ReportsView => std.JsonSchema.json_schema<ReportsView>(),
         .OperatorReports => std.JsonSchema.json_schema<OperatorReports>(),
@@ -428,6 +434,8 @@ pub fn Body.reads(b: Body, text: str) -> bool {
         .OrgDraft => reads_as<OrgDraft>(text),
         .OrgMade => reads_as<OrgMade>(text),
         .LimitDraft => reads_as<LimitDraft>(text),
+        .BudgetView => reads_as<BudgetView>(text),
+        .BudgetDraft => reads_as<BudgetDraft>(text),
         .OperatorPeople => reads_as<OperatorPeople>(text),
         .ReportsView => reads_as<ReportsView>(text),
         .OperatorReports => reads_as<OperatorReports>(text),

@@ -500,6 +500,75 @@ pub struct LimitDraft {
     pub max_open_sessions: i64
 }
 
+/// Resource budget ceilings for one organization or member. `-1` means unlimited; `0` blocks new
+/// work for that resource.
+@derive(Copy, std.Json, std.JsonSchema, Eq, Show)
+pub struct BudgetLimits {
+    pub max_open_sessions: i64 = -1
+    pub max_turns_per_day: i64 = -1
+    pub max_tokens_per_month: i64 = -1
+    pub max_store_bytes: i64 = -1
+}
+
+/// Current resource consumption for one organization or member.
+@derive(Copy, std.Json, std.JsonSchema, Eq, Show)
+pub struct BudgetUsage {
+    pub open_sessions: u64 = 0
+    pub turns_today: u64 = 0
+    pub tokens_this_month: u64 = 0
+    pub store_bytes: u64 = 0
+}
+
+/// One member's budget ceilings and current consumption within an organization.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct MemberBudgetView {
+    pub id: str
+    pub name: str
+    pub role: str
+    pub limits: BudgetLimits
+    pub usage: BudgetUsage
+}
+
+/// `GET /org/budget` and `GET /operator/organizations/{id}/budget`: organization ceilings and
+/// consumption, the caller's own ceilings and consumption (for `/org/budget`), per-member rows
+/// (for organization owners and the operator), and UTC reset timestamps.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct BudgetView {
+    pub organization_id: str
+    pub organization_name: str
+    pub organization_limits: BudgetLimits
+    pub organization_usage: BudgetUsage
+    pub member_limits: BudgetLimits = BudgetLimits {}
+    pub member_usage: BudgetUsage = BudgetUsage {}
+    pub members: Vec<MemberBudgetView> = []
+    pub day_resets_at: str
+    pub month_resets_at: str
+}
+
+/// `POST /org/members/{id}/budget` and `POST /operator/organizations/{id}/budget`. Each field
+/// defaults to `-2` (leave unchanged); `-1` clears to unlimited; `0` blocks new work; positive
+/// values set the ceiling.
+@derive(Copy, std.Json, std.JsonSchema, Eq, Show)
+pub struct BudgetDraft {
+    pub max_open_sessions: i64 = -2
+    pub max_turns_per_day: i64 = -2
+    pub max_tokens_per_month: i64 = -2
+    pub max_store_bytes: i64 = -2
+}
+
+/// What is wrong with `d`, or "" when valid.
+pub fn BudgetDraft.problem(d: BudgetDraft) -> str {
+    let max32: i64 = 2_147_483_647
+    if d.max_open_sessions < -2 || d.max_open_sessions > max32 { return "max_open_sessions must be -1 (unlimited) or between 0 and $max32" }
+    if d.max_turns_per_day < -2 || d.max_turns_per_day > max32 { return "max_turns_per_day must be -1 (unlimited) or between 0 and $max32" }
+    if d.max_tokens_per_month < -2 { return "max_tokens_per_month must be -1 (unlimited) or 0 or more" }
+    if d.max_store_bytes < -2 { return "max_store_bytes must be -1 (unlimited) or 0 or more" }
+    if d.max_open_sessions == -2 && d.max_turns_per_day == -2 && d.max_tokens_per_month == -2 && d.max_store_bytes == -2 {
+        return "set at least one ceiling (max_open_sessions, max_turns_per_day, max_tokens_per_month, or max_store_bytes)"
+    }
+    ""
+}
+
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct OperatorPerson {
     pub id: str

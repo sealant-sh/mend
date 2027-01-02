@@ -77,10 +77,10 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .ProjectEnv => .Asks { action: .ReadEnv, subject: .Path },
         .SetEnv => .Asks { action: .ChangeEnv, subject: .Path },
         .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .AccountDeletion | .DeleteAccount | .UseReset | .LookInvitation | .AcceptInvitation
-        | .GetOrg | .RenameOrg | .OrgDeletion | .DeleteOrg | .FirstRun | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
+        | .GetOrg | .GetBudget | .RenameOrg | .OrgDeletion | .DeleteOrg | .FirstRun | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .SetMemberBudget | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .RenameProject | .TakeOver | .NetworkPolicy | .SetNetwork | .ListKeys | .CreateKey | .RevokeKey
         | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
-        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorOrgDeletion | .OperatorDeleteOrg | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorPersonDeletion | .OperatorDeletePerson => people_access(r),
+        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorOrgBudget | .OperatorSetOrgBudget | .OperatorInviteOwner | .OperatorOrgDeletion | .OperatorDeleteOrg | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorPersonDeletion | .OperatorDeletePerson => people_access(r),
         .ListMachines => .Asks { action: .ListMachines, subject: .Caller },
         .ChangeMachine => .Asks { action: .ManageMachine, subject: .Path },
         .EvictMachine => .Asks { action: .EvictMachine, subject: .Path },

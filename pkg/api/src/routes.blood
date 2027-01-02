@@ -207,19 +207,28 @@ pub enum Route {
     OpenSsh
     /// The owner gives the session a title: what lists and its page show.
     RenameSession
+    /// Current organization and caller resource budgets and consumption (plus all members for owners).
+    GetBudget
+    /// Set or clear a member's resource budget ceilings: organization owner, signed in.
+    SetMemberBudget
+    /// Operator read of an organization's budgets, consumption, and per-member breakdown.
+    OperatorOrgBudget
+    /// Operator update of an organization's resource budget ceilings.
+    OperatorSetOrgBudget
 }
 
 pub fn Route.all() -> Vec<Route> {
     [.Health, .ListProjects, .CreateProject, .ListSessions, .CreateSession, .GetSession, .SendPrompt, .Interrupt, .Events, .Diff, .StopSession, .Saves, .Export, .Discard, .DeleteSession, .Recover, .ProjectStore, .Checkpoints, .Land, .Landings,
      .SignIn, .SignOut, .Me, .SwitchOrg, .ChangePassword, .AccountDeletion, .DeleteAccount, .UseReset, .LookInvitation, .AcceptInvitation, .GetOrg, .RenameOrg, .OrgDeletion, .DeleteOrg, .FirstRun, .CreateInvitation, .ListInvitations, .RevokeInvitation, .ChangeRole, .RemoveMember, .Leave, .ResetLink, .Audit, .Departed, .ShareProject, .RenameProject, .ProjectDeletion, .DeleteProject, .ChangeAddress, .CheckAddress, .TakeOver, .ListKeys, .CreateKey, .RevokeKey, .StartApproval, .PollApproval, .ApprovePage, .ApproveForm, .OperatorOrgs, .OperatorCreateOrg, .OperatorLimit, .OperatorInviteOwner, .OperatorOrgDeletion, .OperatorDeleteOrg, .OperatorPeople, .OperatorReset, .OperatorDisable, .OperatorEnable, .OperatorPersonDeletion, .OperatorDeletePerson, .ServerReports, .OperatorReports, .SetReports, .AnswerRequest, .ListLogins, .AgentModels, .ConnectLogin, .RemoveLogin, .ListMachines, .ChangeMachine, .EvictMachine, .SessionMachines, .ListSummaries, .SummaryFeed, .MarkSession,
-     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest, .NetworkPolicy, .SetNetwork, .ProjectEnv, .SetEnv, .OpenTerminal, .ListTerminals, .CloseTerminal, .OpenSsh, .RenameSession]
+     .ListGitLogins, .ConnectGitLogin, .RemoveGitLogin, .AnswerGit, .Record, .Change, .AskPullRequest, .PullRequests, .PullRequestPreview, .MergePullRequest, .NetworkPolicy, .SetNetwork, .ProjectEnv, .SetEnv, .OpenTerminal, .ListTerminals, .CloseTerminal, .OpenSsh, .RenameSession,
+     .GetBudget, .SetMemberBudget, .OperatorOrgBudget, .OperatorSetOrgBudget]
 }
 
 /// `GET` or `POST`.
 pub fn Route.method(r: Route) -> str {
     match r {
         .CreateProject | .CreateSession | .SendPrompt | .Interrupt | .StopSession | .Export | .Discard | .DeleteSession | .Recover | .Land => "POST",
-        .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .DeleteAccount | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink | .ShareProject | .RenameProject | .RenameOrg | .DeleteOrg | .DeleteProject | .ChangeAddress | .CheckAddress | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorDeleteOrg | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson | .SetReports => "POST",
+        .SignIn | .SignOut | .SwitchOrg | .ChangePassword | .DeleteAccount | .UseReset | .LookInvitation | .AcceptInvitation | .CreateInvitation | .RevokeInvitation | .ChangeRole | .SetMemberBudget | .RemoveMember | .Leave | .ResetLink | .ShareProject | .RenameProject | .RenameOrg | .DeleteOrg | .DeleteProject | .ChangeAddress | .CheckAddress | .TakeOver | .CreateKey | .RevokeKey | .StartApproval | .PollApproval | .ApproveForm | .OperatorCreateOrg | .OperatorLimit | .OperatorSetOrgBudget | .OperatorInviteOwner | .OperatorDeleteOrg | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson | .SetReports => "POST",
         .AnswerRequest | .ConnectLogin | .RemoveLogin => "POST",
         .ChangeMachine | .EvictMachine | .MarkSession => "POST",
         .ConnectGitLogin | .RemoveGitLogin | .AnswerGit | .AskPullRequest | .MergePullRequest | .SetNetwork | .SetEnv | .OpenTerminal | .CloseTerminal | .OpenSsh | .RenameSession => "POST",
@@ -258,12 +267,14 @@ pub fn Route.pattern(r: Route) -> str {
         .LookInvitation => "/invitations/look",
         .AcceptInvitation => "/invitations/accept",
         .GetOrg => "/org",
+        .GetBudget => "/org/budget",
         .RenameOrg => "/org/name",
         .OrgDeletion | .DeleteOrg => "/org/deletion",
         .FirstRun => "/auth/first-run",
         .CreateInvitation | .ListInvitations => "/org/invitations",
         .RevokeInvitation => "/org/invitations/{id}/revoke",
         .ChangeRole => "/org/members/{id}/role",
+        .SetMemberBudget => "/org/members/{id}/budget",
         .RemoveMember => "/org/members/{id}/remove",
         .Leave => "/org/leave",
         .ResetLink => "/org/members/{id}/reset",
@@ -282,6 +293,7 @@ pub fn Route.pattern(r: Route) -> str {
         .ApprovePage | .ApproveForm => "/approve",
         .OperatorOrgs | .OperatorCreateOrg => "/operator/organizations",
         .OperatorLimit => "/operator/organizations/{id}/limit",
+        .OperatorOrgBudget | .OperatorSetOrgBudget => "/operator/organizations/{id}/budget",
         .OperatorInviteOwner => "/operator/organizations/{id}/invite",
         .OperatorOrgDeletion | .OperatorDeleteOrg => "/operator/organizations/{id}/deletion",
         .OperatorPeople => "/operator/people",
@@ -390,6 +402,11 @@ pub fn Route.id(r: Route) -> u32 {
         .DeleteOrg => 205,
         .OperatorOrgDeletion => 206,
         .OperatorDeleteOrg => 207,
+        // Budgets (Phase 4.4): 208..211.
+        .GetBudget => 208,
+        .SetMemberBudget => 209,
+        .OperatorOrgBudget => 210,
+        .OperatorSetOrgBudget => 211,
         .ServerReports => 95,
         .OperatorReports => 96,
         .SetReports => 97,

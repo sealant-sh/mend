@@ -112,6 +112,7 @@ store.eight prompts sent at once under one operation id make one turn, and every
 store.error reporting is off until the operator turns it on, from the revision they read
 store.events appended at once from many tasks get every sequence number once
 store.every column a summary reads moves its session's key in the feed when written, however the write is built
+store.grant-guarded budget views and setters enforce partial patches, visibility, and audit logging
 store.landings of several repositories track parts, partial state, since_landing, session_unlanded, declined_in_turn_parts and per-repository pull requests
 store.machines: a node's word on its workspace image is kept, said only when it changed, and weighed for new sessions
 store.machines: a token is replaced without losing the machine, and one whose owner left is drained and cut off after the hour

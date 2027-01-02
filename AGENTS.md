@@ -110,6 +110,12 @@ rules describe `main` and do not apply here.
   `pkg/standby/model`: pure hot-standby pool state machine and exhaustive `verify` model, backed by
   `pkg/store/src/standby.blood` (migration 38). `docs/blood-standbys.md`. `docs/blood-capture.md` is Phase 3's design, and
   `docs/blood-capture-step3.md`, `-step4.md` and `-step5.md` what steps 3 to 5 built.
+- `pkg/budget` and `pkg/budget/model`: organization and per-member resource budgets (open sessions,
+  daily turns, monthly billable tokens, live capture storage bytes) and exact idempotent
+  `UsageDelta` rollups, pure, with an exhaustive `verify` model; `pkg/store/src/budgets.blood`
+  enforces ceilings atomically (`429 budget_exceeded`) with `usage_periods` rollups and canonical
+  lock ordering, and `docs/blood-budgets.md` documents the operator and owner API and CLI
+  (`mend budget`, `mend members budget`, `mend operator org budget`).
 - `pkg/access`: who may do what to which thing, one pure function (`decide`) with its table, and
   the `Grant` that every store function acting for a person takes, which only `check` makes.
   `pkg/store`: `actors.blood` reads who a key or a sign-in is, the facts a decision needs (`ask`),

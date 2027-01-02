@@ -300,3 +300,56 @@ test "zero budgets never block stop, session delete, account delete, or organiza
         checked?
     }
 }
+
+@tag("db")
+test "grant-guarded budget views and setters enforce partial patches, visibility, and audit logging" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("budgets grant-guarded views and setters") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, org, _) = budget_two_people()?
+                let _ = sql"UPDATE people SET operator = true WHERE id = $ada::uuid".exec()?
+                // Operator sets org open_sessions=5 and turns_per_day=20, then updates only tokens_per_month=50000:
+                // earlier ceilings must remain intact.
+                let op_w = grant_signed(ada, .OperatorWrite, "")? ?? fail sql.Error.NotFound
+                assert set_org_budget(op_w, org, BudgetPatch { open_sessions: 5, turns_per_day: 20 })?
+                assert set_org_budget(op_w, org, BudgetPatch { tokens_per_month: 50_000 })?
+                // Owner sets Carol's per-member turns_per_day=3 and store_bytes=4096 (signed in only: key grant fails).
+                assert grant_as(ada, .ManageBudget, carol)?.is_none()
+                let mg = grant_signed(ada, .ManageBudget, carol)? ?? fail sql.Error.NotFound
+                assert set_member_budget(mg, BudgetPatch { turns_per_day: 3, store_bytes: 4096 })?
+                // Plain member Carol cannot obtain ManageBudget.
+                assert grant_signed(carol, .ManageBudget, ada)?.is_none()
+                // Owner's org_budget_view includes all members; plain member's org_budget_view hides members list
+                // while showing org + own limits.
+                let ag = grant_as(ada, .ReadOrg, "")? ?? fail sql.Error.NotFound
+                let .Some(av) = org_budget_view(ag)? else { assert false; return }
+                assert av.org_limits == budget.Limits { open_sessions: 5, turns_per_day: 20, tokens_per_month: 50_000, store_bytes: -1 }
+                assert av.members.len() == 2
+                let cg = grant_as(carol, .ReadOrg, "")? ?? fail sql.Error.NotFound
+                let .Some(cv) = org_budget_view(cg)? else { assert false; return }
+                assert cv.members.is_empty()
+                assert cv.member_limits == budget.Limits { open_sessions: -1, turns_per_day: 3, tokens_per_month: -1, store_bytes: 4096 }
+                // Operator view returns org limits and both members.
+                let op_r = grant_signed(ada, .OperatorRead, "")? ?? fail sql.Error.NotFound
+                let .Some(ov) = operator_org_budget_view(op_r, org)? else { assert false; return }
+                assert ov.org_limits.tokens_per_month == 50_000 && ov.members.len() == 2
+                // Clearing a ceiling with -1 restores unlimited while leaving other ceilings unchanged.
+                assert set_member_budget(mg, BudgetPatch { turns_per_day: -1 })?
+                let .Some(cv2) = org_budget_view(cg)? else { assert false; return }
+                assert cv2.member_limits == budget.Limits { open_sessions: -1, turns_per_day: -1, tokens_per_month: -1, store_bytes: 4096 }
+                // Both actions are audited.
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE organization_id = $org::uuid AND action = 'organization.budget_set'".scalar<i64>()? == 2
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE organization_id = $org::uuid AND action = 'member.budget_set' AND subject = $carol".scalar<i64>()? == 2
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
