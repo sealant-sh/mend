@@ -189,7 +189,9 @@ test "a save and a restore of a session of 8 repositories of 30 MiB, timed" {
             lines.push("several checkpoints: from the second turn's end to its checkpoint made for each of the 8 repositories: ${(now_ns() - t_cp) / 1_000_000} ms")
             // Each row's own derive, as the server said it, every capture of the session.
             for l in (std.sys.Fs.read_text(s.server_log) ?? "").lines() {
-                if l.contains(", derived in ") || l.contains("held the project's slot") { lines.push("several checkpoints: ${cut_after(l, "checkpoint ")}") }
+                // With their times: when each save of the repository was registered, each row's
+                // derive, and the whole hold of the project's slot.
+                if l.contains(": derived in ") || l.contains("held the project's slot") || l.contains("registered repo ") { lines.push("several log: ${l[0..std.num.min(l.len(), 320)]}") }
             }
             check(mut failures, wait_shipped(r, s.sid, since, 1_200_000), "everything shipped")
             lines.push("several saves: that turn's start to everything shipped to the store: ${(now_ns() - t1) / 1_000_000} ms")
