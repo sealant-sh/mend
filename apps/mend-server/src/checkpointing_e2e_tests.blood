@@ -76,7 +76,7 @@ test "a turn's checkpoint waits for no build directory's save, and one that take
             check(mut failures, until_ms(300_000, { => holds_in(r, sid) >= 2 }), "the second turn is in its hold")
             let t0b = now_ns()
             check(mut failures, let_go(r, sid), "the second turn is let go")
-            let waiting = until_ms(60_000, { => match (try call(port, "GET", "/sessions", r.key, "")).ok() { .Some(x) => x.body.contains("\"waiting_reason\":\"${api.Waiting.Checkpointing.code()}\""), .None => false } })
+            let waiting = until_ms(60_000, { => match (try call(port, "GET", "/summaries", r.key, "")).ok() { .Some(x) => x.body.contains("\"waiting_reason\":\"${api.Waiting.Checkpointing.code()}\""), .None => false } })
             let said_at = (now_ns() - t0b) / 1_000_000
             check(mut failures, waiting, "the list says the session waits with checkpointing, after $said_at ms")
             check(mut failures, said_at >= 9_000, "not before the checkpoint had 10 s: $said_at ms")
@@ -84,8 +84,10 @@ test "a turn's checkpoint waits for no build directory's save, and one that take
             let took2 = (now_ns() - t0b) / 1_000_000
             check(mut failures, turn_text(s2.view_of(), t2).1 == "completed", "the second turn completed")
             check(mut failures, said_checkpointing(s2.view_of()), "its events say the agent has finished and its checkpoint is being saved")
-            let after = call(port, "GET", "/sessions", r.key, "")?
-            check(mut failures, !after.body.contains("\"waiting_reason\":\"${api.Waiting.Checkpointing.code()}\""), "the wait went with the turn's end")
+            // The list a person reads (`GET /summaries`, the only one that says a wait): the
+            // session's row is there, completed, and waits for no checkpoint.
+            let after = call(port, "GET", "/summaries", r.key, "")?
+            check(mut failures, after.status == 200 && after.body.contains("\"id\":\"$sid\"") && after.body.contains("\"state\":\"completed\"") && !after.body.contains("\"waiting_reason\":\"${api.Waiting.Checkpointing.code()}\""), "the wait went with the turn's end: ${after.body}")
             check(mut failures, !(std.sys.Fs.read_text(node_log) ?? "").contains("no checkpoint after turn $t2"), "and the turn has its checkpoint, saved again")
             std.sys.Stdio.eprintln("checkpointing: a checkpoint held once was said waiting after $said_at ms, and the turn ended after $took2 ms")
         }
