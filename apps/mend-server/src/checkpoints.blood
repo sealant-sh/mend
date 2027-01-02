@@ -410,38 +410,49 @@ pub fn checkpointer_once(k: Keeping, r: Repos) -> u64 needs { std.Log, sql.Db, H
         }
         let held = now_ms()
         let got = try make_checkpoints(k, r, rows.clone())
+        // Every outcome is written before the slot is let go: another worker that takes it then
+        // finds these rows done, never derives them again.
+        let wrote = try record_outcomes(rows, got)
         Hub.derive_end(d.project_id)
         // The whole hold: every other capture of the project waits this long for its own.
         if rows.len() > 1 { std.Log.log(.Info, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id}: its ${rows.len()} rows held the project's slot ${now_ms() - held} ms", [.Str(telemetry.WORKTREE_ID, d.worktree_id), .Uint(telemetry.DURATION_MS, now_ms() - held), .Uint(telemetry.COUNT, rows.len())]) }
-        let outcomes = got?
-        for i in 0u64..rows.len() {
-            let x = rows[i].clone()
-            if i >= outcomes.len() { continue }
-            let o = outcomes[i].clone()
-            let of = if x.name.is_empty() { "" } else { " (${x.name})" }
-            match o {
-                .Made(m) => {
-                    store.checkpoint_made(x.worktree_id, x.n, m.clone(), x.repository)?
-                    made += 1
-                },
-                .Gone(why, b) => {
-                    std.Log.log(.Info, "server.checkpoints", "checkpoint ${x.n}$of of worktree ${x.worktree_id}: $why", [.Str(telemetry.WORKTREE_ID, x.worktree_id)])
-                    store.checkpoint_gone(x.worktree_id, x.n, x.repository, why, b.clone())?
-                },
-                .Refused(why) => {
-                    std.Log.log(.Warn, "server.checkpoints", "checkpoint ${x.n}$of of worktree ${x.worktree_id} refused: $why", [.Str(telemetry.WORKTREE_ID, x.worktree_id)])
-                    store.checkpoint_failed(x.worktree_id, x.n, true, why, x.repository)?
-                },
-                .Again(why) => {
-                    std.Log.log(.Warn, "server.checkpoints", "checkpoint ${x.n}$of of worktree ${x.worktree_id} not made yet: $why", [.Str(telemetry.WORKTREE_ID, x.worktree_id)])
-                    store.checkpoint_failed(x.worktree_id, x.n, false, why, x.repository)?
-                },
-            }
-        }
+        made += wrote?
         Hub.changed(d.session_id)
         // One capture a look: the next look reads the rows again, as another worker may have made
         // some.
         return made
+    }
+    made
+}
+
+/// Writes the outcome of each of `rows` that has one (`got`, in order), and returns how many were
+/// made.
+priv fn record_outcomes(rows: Vec<store.DueRow>, move got: Result<Vec<Derived>, sql.Error>) -> u64 needs { std.Log, sql.Db } fails { sql.Error } {
+    let made: u64 = 0
+    let outcomes = got?
+    for i in 0u64..rows.len() {
+        let x = rows[i].clone()
+        if i >= outcomes.len() { continue }
+        let o = outcomes[i].clone()
+        let of = if x.name.is_empty() { "" } else { " (${x.name})" }
+        match o {
+            .Made(m) => {
+                store.checkpoint_made(x.worktree_id, x.n, m.clone(), x.repository)?
+                made += 1
+            },
+            .Gone(why, b) => {
+                std.Log.log(.Info, "server.checkpoints", "checkpoint ${x.n}$of of worktree ${x.worktree_id}: $why", [.Str(telemetry.WORKTREE_ID, x.worktree_id)])
+                store.checkpoint_gone(x.worktree_id, x.n, x.repository, why, b.clone())?
+            },
+            .Refused(why) => {
+                std.Log.log(.Warn, "server.checkpoints", "checkpoint ${x.n}$of of worktree ${x.worktree_id} refused: $why", [.Str(telemetry.WORKTREE_ID, x.worktree_id)])
+                store.checkpoint_failed(x.worktree_id, x.n, true, why, x.repository)?
+            },
+            .Again(why) => {
+                std.Log.log(.Warn, "server.checkpoints", "checkpoint ${x.n}$of of worktree ${x.worktree_id} not made yet: $why", [.Str(telemetry.WORKTREE_ID, x.worktree_id)])
+                store.checkpoint_failed(x.worktree_id, x.n, false, why, x.repository)?
+            },
+        }
     }
     made
 }

@@ -188,6 +188,16 @@ test "a save and a restore of a session of 8 repositories of 30 MiB, timed" {
             check(mut failures, whole is .Some(l) && l.checkpoints.all({ c => c.turn != 2 || c.state == "made" }), "the second turn's checkpoint is made for each of the 8 repositories: ${std.text.show(whole)}")
             lines.push("several checkpoints: from the second turn's end to its checkpoint made for each of the 8 repositories: ${(now_ns() - t_cp) / 1_000_000} ms")
             // Each row's own derive, as the server said it, every capture of the session.
+            // And no row derived twice: a worker that takes the slot next finds the rows written.
+            let derived: Vec<str> = []
+            let twice: Vec<str> = []
+            for l in (std.sys.Fs.read_text(s.server_log) ?? "").lines() {
+                if !l.contains(": derived in ") { continue }
+                let which = cut_after(l, "\"msg\":\"checkpoint ")
+                let key = which[0..(try which.find(": derived in ")).ok() ?? 0]
+                if derived.contains(key) { twice.push(key.clone()) } else { derived.push(key.clone()) }
+            }
+            check(mut failures, twice.is_empty(), "no checkpoint row is derived twice: ${std.text.join(twice, "; ")}")
             for l in (std.sys.Fs.read_text(s.server_log) ?? "").lines() {
                 // With their times: when each save of the repository was registered, each row's
                 // derive, and the whole hold of the project's slot.
