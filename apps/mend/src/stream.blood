@@ -229,6 +229,8 @@ pub enum Seen {
     /// an item no version of mend knows.
     Item { item: api.EventItem }
     Usage { usage: api.Usage }
+    /// What the turn runs on, as its agent says it: `--json` passes it on; the words say nothing.
+    Model { model: str, effort: str }
     /// The agent waits for the person.
     Request { request: api.EventRequest }
     /// An answer was taken: by the owner, or by the server when nobody answered in time.
@@ -317,6 +319,7 @@ pub fn Follow.take(mut f: Follow, e: SseEvent) -> Seen {
             .Item { item: i.item.clone() }
         },
         .TurnUsageOf(u) => .Usage { usage: u.usage },
+        .TurnModelOf(m) => .Model { model: m.ran_model.clone(), effort: m.ran_effort.clone() },
         .Request(r) => .Request { request: r.request.clone() },
         .Answer(a) => .Answer { by: a.by.clone(), decision: a.decision.clone(), reason: a.reason.clone() },
         .Answered(a) => .Answered { delivered: a.delivered, reason: a.reason.clone() },

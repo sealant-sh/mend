@@ -4,7 +4,7 @@ import { consentWords } from "#/components/git-consent.tsx";
 import { safeUrl } from "#/components/rich-text.tsx";
 import { answerWords, requestOutcome } from "#/components/request-card.tsx";
 
-import { busy, type Conversation, EMPTY, fold, modelWords, openRequest, prepend, type SessionEvent } from "./conversation.ts";
+import { busy, type Conversation, EMPTY, fold, modelWords, namesModel, openRequest, prepend, type SessionEvent } from "./conversation.ts";
 import { markdownBlocks } from "./markdown-blocks.ts";
 
 const all = (events: ReadonlyArray<SessionEvent>): Conversation => events.reduce(fold, EMPTY);
@@ -334,16 +334,26 @@ describe("a merge request on GitLab", () => {
 
 describe("what a turn ran on", () => {
   const t = (model: string, effort: string, ranModel: string, ranEffort: string) => ({ model, effort, ranModel, ranEffort });
-  it("says nothing before the agent says, what ran once it does, and what was asked for when that differs", () => {
+  it("says it on the first turn, and then only when it changes", () => {
     expect(modelWords(t("", "", "", ""))).toBe("");
     expect(modelWords(t("sonnet", "high", "", ""))).toBe("");
-    // The agent's default: what ran, alone.
-    expect(modelWords(t("", "", "gpt-5.4", "medium"))).toBe("Ran on gpt-5.4, medium effort.");
-    // Claude doesn't say its effort: the one chosen stands in.
+    const first = t("", "", "gpt-5.4", "medium");
+    expect(modelWords(first)).toBe("Ran on gpt-5.4, medium effort.");
+    // The same again: nothing under every turn.
+    expect(modelWords(t("", "", "gpt-5.4", "medium"), first)).toBe("");
+    expect(modelWords(t("", "high", "gpt-5.4", "high"), first)).toBe("Ran on gpt-5.4, high effort.");
+    // Claude doesn't say its effort where nothing was set: the chosen one stands in.
     expect(modelWords(t("claude-opus-5-6", "low", "claude-opus-5-6", ""))).toBe("Ran on claude-opus-5-6, low effort.");
-    // An alias the agent resolved, or a reroute: both.
-    expect(modelWords(t("sonnet", "", "claude-sonnet-5-6", ""))).toBe("Ran on claude-sonnet-5-6. Asked for sonnet.");
-    expect(modelWords(t("gpt-5.4", "high", "gpt-5.4-safe", "high"))).toBe("Ran on gpt-5.4-safe, high effort. Asked for gpt-5.4, high effort.");
-    expect(modelWords(t("gpt-5.4", "high", "gpt-5.4", "medium"))).toBe("Ran on gpt-5.4, medium effort. Asked for gpt-5.4, high effort.");
+  });
+  it("says what was asked for only when that isn't what ran: never for an alias the agent resolved", () => {
+    expect(modelWords(t("sonnet", "", "claude-sonnet-5-6", ""))).toBe("Ran on claude-sonnet-5-6.");
+    expect(modelWords(t("sonnet[1m]", "", "claude-sonnet-5-6[1m]", ""))).toBe("Ran on claude-sonnet-5-6[1m].");
+    expect(modelWords(t("default", "", "claude-opus-5-6", ""))).toBe("Ran on claude-opus-5-6.");
+    expect(modelWords(t("gpt-5.4", "high", "gpt-5.4-safe", "high"))).toBe("Ran on gpt-5.4-safe, high effort. Asked for gpt-5.4.");
+    expect(modelWords(t("gpt-5.4", "high", "gpt-5.4", "medium"))).toBe("Ran on gpt-5.4, medium effort. Asked for high effort.");
+    // A reroute says so even when the turn before ran the same.
+    const before = t("gpt-5.4", "", "gpt-5.4-safe", "");
+    expect(modelWords(t("gpt-5.4", "", "gpt-5.4-safe", ""), before)).toBe("Ran on gpt-5.4-safe. Asked for gpt-5.4.");
+    expect(namesModel("opus", "claude-opus-5-6") && !namesModel("gpt-5.4", "gpt-5.4-safe") && !namesModel("haiku", "claude-opus-5-6")).toBe(true);
   });
 });

@@ -1,0 +1,8 @@
+namespace api
+
+test "a model or effort name is the agent's default, or plain text the agent decides on: Claude Code's own brackets too" {
+    for ok in ["", "sonnet", "sonnet[1m]", "opus[1m]", "claude-opus-5-6", "gpt-5.4-mini", "openai/gpt-5.4", "high"] { assert model_problem("model", ok) == "" }
+    for bad in ["gpt 5", "a\u{7}b", "a\nb", "a{b}", "é", "x".repeat(101)] { assert model_problem("model", bad) != "" }
+    assert PromptDraft { text: "hi", model: .Some("sonnet[1m]") }.problem() == ""
+    assert PromptDraft { text: "hi", effort: .Some("hi gh") }.problem() != ""
+}

@@ -9,6 +9,8 @@ agent.codex.a model Codex refuses in turn/start is its own no, in its own words,
 agent.codex.a question is opened with its questions and answered by their ids
 agent.codex.a recorded Codex exchange yields the prompt, the streamed reply and a completion
 agent.codex.a refused login is told by Codex's error kind, not its words
+agent.codex.a resumed thread is ready only once the list has answered, and then names the list's default, never the thread's last model
+agent.codex.a resumed thread whose list failed is ready, and Codex's own default stands
 agent.codex.an early completion waits for the matching request reply
 agent.codex.an item no version knows is kept as Other with its type, never dropped
 agent.codex.another turn's notifications cannot acknowledge or settle an outgoing start
@@ -18,13 +20,13 @@ agent.codex.bad JSON, missing fields, wrong types and unknown replies are recove
 agent.codex.command approval transcript preserves the JSON RPC id and is answered once
 agent.codex.deep JSON and invalid UTF8 are protocol errors, not traps
 agent.codex.dispatch model catches the provisional notification binding bug
-agent.codex.each turn names its model and effort: a chosen one, its own default effort, and back to Codex's default
 agent.codex.every single byte can be delivered separately
 agent.codex.exhaustive dispatch model binds only its own reply and ends only its own turn
 agent.codex.failed transcript keeps Codex's reason
 agent.codex.interrupt transcript ends only on turn completion, not the interrupt reply
 agent.codex.normal transcript produces one acknowledgement, streamed text and a completion
 agent.codex.normal transcript split at every byte position, including inside UTF8, has identical events
+agent.codex.nothing chosen sends nothing; a choice names both; and back to what thread/start answered
 agent.codex.overlong lines discard through newline and the next valid line still parses
 agent.codex.pending request limits are typed failures and recover after their replies
 agent.codex.plans, usage, command titles and failed changes are typed

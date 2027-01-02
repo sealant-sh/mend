@@ -599,6 +599,30 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "session-model-ran",
+    says: "What each turn ran on: said on the first, not again while it stays the same, and with what was asked for when the provider moved the turn",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total" })).body.id;
+      const e = (turn: string, kind: string, data: unknown) => appendEvent(pg, server, sid, turn, kind, data);
+      const turn = async (text: string, reply: string, ran: { model?: string; effort?: string; ran_model: string; ran_effort: string }, body: Record<string, string> = {}) => {
+        const t = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text, ...body })).body.id;
+        e(t, "turn.running", { turn_id: t });
+        e(t, "turn.model", { turn_id: t, model: ran.model ?? "", effort: ran.effort ?? "", ran_model: ran.ran_model, ran_effort: ran.ran_effort });
+        e(t, "turn.text", { turn_id: t, text: reply });
+        e(t, "turn.settled", { turn_id: t, outcome: "completed" });
+      };
+      await turn("Why does the cart total skip the discount?", "The discount is taken after tax.", { ran_model: "gpt-5.4", ran_effort: "medium" });
+      await turn("Fix it.", "Fixed: the discount now comes off first.", { ran_model: "gpt-5.4", ran_effort: "medium" });
+      await turn("Check the security of the checkout form too.", "The form escapes every field.", { model: "gpt-5.4", effort: "high", ran_model: "gpt-5.4-safe", ran_effort: "high" }, { model: "gpt-5.4", effort: "high" });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("article", { name: "Turn 1" })).toContainText("Ran on gpt-5.4, medium effort.");
+      await expect(page.getByRole("article", { name: "Turn 2" })).not.toContainText("Ran on");
+      await expect(page.getByRole("article", { name: "Turn 3" })).toContainText("Ran on gpt-5.4-safe, high effort. Asked for gpt-5.4.");
+    },
+  },
+  {
     name: "session-request",
     says: "The agent asks to run a command: Approve once, Always allow in this session, Deny",
     reach: async ({ page, server, ada, pg }) => {

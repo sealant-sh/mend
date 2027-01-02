@@ -206,6 +206,8 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
                 // What the turn runs on, as the agent says it: kept, and on the record when it
                 // changes, beside what its prompt chose.
                 .Ran { model, effort } => {
+                    // An empty one stands in for a name the node couldn't show: nothing to keep.
+                    if model.is_empty() { continue }
                     let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
                     if !t.held || t.phase != session.Phase.Running { continue }
                     let changed = tx.scalar_opt<str>(sql"UPDATE turns SET ran_model = $model, ran_effort = $effort WHERE id = $turn_id::uuid AND (ran_model, ran_effort) IS DISTINCT FROM ($model, $effort) RETURNING id::text")?

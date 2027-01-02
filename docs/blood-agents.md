@@ -174,7 +174,7 @@ A session's model and effort are chosen at its start (`SessionDraft.model`, `.ef
 by a prompt for its turn and the ones after (`PromptDraft.model`, `.effort`; left out, the
 session's stay). "" each is the agent's default; `mend codex|claude|send --model M --effort E`,
 with `default` for "". A queued turn keeps what its prompt chose. Names are checked as text
-(`api.model_problem`: at most 100 bytes of letters, digits and `._:/@+-`) and never put on a
+(`api.model_problem`: at most 100 bytes of letters, digits and `._:/@+-[]`, as Claude Code's own `sonnet[1m]`) and never put on a
 command line; whether the agent has one is the agent's to say.
 
 What the pinned agents say of it, read with no real login (Codex's schema generated with an empty
@@ -197,23 +197,31 @@ What the pinned agents say of it, read with no real login (Codex's schema genera
 
 What Mend does with it:
 
-- Each agent process is told both before its first turn, and again only when they change: a new
-  process (restart, another machine, a resumed conversation) knows nothing of the last one's.
-  Codex is sent both in every `turn/start`: "" is the model its own `model/list` marks default,
-  with that model's default effort. Claude is sent `set_model` ("" as `default`) and
-  `apply_flag_settings` (`null` for "") before the prompt, and the prompt goes only once
-  `get_settings` applies what was chosen.
-- A choice an agent doesn't take never runs on another model: Claude's refusal, or an applied model
-  or effort other than the one chosen, or Codex's refusal in `turn/start`, fails the turn in the
-  agent's own words and its prompt is not sent. Codex asked for its default after another model,
-  with no list saying which is its default, fails the turn the same way. An effort the new model
-  lacks is the agent's to refuse, the same way. A provider's reroute is not a refusal: the turn goes
-  on, and what ran is shown.
-- What ran comes back as `Body.Ran` and `turn.model` (`model`, `effort`, `ran_model`, `ran_effort`),
-  each time it changes: Codex's thread settings and reroutes; Claude's applied settings when it
-  takes the turn, then the main agent's own messages. `ran_effort` is Claude's applied effort.
-  The console shows what ran under the turn, and what was asked for when it differs (an alias
-  the agent resolved, a reroute).
+- **Nothing chosen sends nothing.** With "" for both and nothing sent on this process, Claude is
+  sent the prompt alone and Codex a `turn/start` with neither, so a repository's own
+  `.claude/settings.json` or Codex config stands: `set_model "default"` was measured to override a
+  repository's `haiku` with `opus`.
+- **Each process is told again.** A new process (restart, another machine, a resumed conversation)
+  knows nothing of the last one's. Claude's first change on a process first reads what it applies
+  on its own (`get_settings`); "" later goes back to that model by name, and to `effortLevel: null`.
+  Codex names both in every `turn/start` once anything was chosen: "" is, on a thread this process
+  started, what `thread/start` answered; on a resumed thread, the model its `model/list` marks
+  default with that model's default effort. A resumed thread is ready only once the list answered
+  or failed, as resume may bring back the thread's last model (a rollout needs a real turn, so what
+  it does can't be seen offline); when the list fails, Codex's own default stands.
+- **A choice an agent doesn't take never runs on another model.** Claude's refusal, or an applied
+  model or effort other than the one chosen (the prompt goes only once `get_settings` agrees), or
+  Codex's refusal in `turn/start`, or Codex's default asked for when it is unknown, fails the turn in
+  the agent's own words, and its prompt is not sent. The choice stays the session's, so the words
+  end with the way out: `mend send <session> --model default --effort default`. An effort the new
+  model lacks is the agent's to refuse, the same way. A provider's reroute is not a refusal: the
+  turn goes on, and what ran is shown.
+- **What ran** comes back as `Body.Ran` and `turn.model` (`model`, `effort`, `ran_model`,
+  `ran_effort`), each time it changes: Codex's thread settings and reroutes; Claude's applied
+  settings when it takes a turn it set, then the main agent's own messages. `mend --json` passes
+  `turn.model` on. The console says what ran under the first turn that says it, and again only when
+  it changes; and what was asked for only when that isn't what ran (a reroute, another effort),
+  never for an alias the agent resolved (`sonnet` for `claude-sonnet-5-6`).
 
 Only a real login can show: whether either list changes with a subscription login rather than an
 API key; Codex's hidden models; and where each provider refuses a model it doesn't allow. The code

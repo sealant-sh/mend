@@ -31,31 +31,33 @@ priv fn ran(events: Vec<agent.Event>) -> Vec<(str, str)> {
     out
 }
 
-test "a new process sets both before its first prompt, then only what changes, and back to each default" {
+test "nothing chosen sends the prompt alone; a choice is set and checked; and back to what the process applied on its own" {
     let s = ready()?
+    // The repository's own settings name haiku: what this process applies before Mend sets anything.
     let c = stand()
+    c.model = "claude-haiku-5-5"
     let (w1, e1) = started(mut s, mut c, "one", "u1")?
-    // Its first turn sets both, to each default, and checks before the prompt.
-    assert w1.contains("\"subtype\":\"set_model\",\"model\":\"default\"") && w1.contains("\"effortLevel\":null") && w1.contains("\"subtype\":\"get_settings\"")
-    assert w1.contains("\"uuid\":\"u1\"") && refusals(e1).is_empty()
+    // Nothing chosen, nothing set on this process: the prompt alone, and no wait on Claude.
+    assert !w1.contains("control_request") && w1.contains("\"uuid\":\"u1\"") && refusals(e1).is_empty()
     let _ = feed_line(mut s, echo("u1"))
     let _ = feed_line(mut s, result_of("u1"))
-    // The same choice again: the prompt alone.
-    let (w2, _) = started(mut s, mut c, "two", "u2")?
-    assert !w2.contains("control_request") && w2.contains("\"uuid\":\"u2\"")
-    let _ = feed_line(mut s, echo("u2"))
+    // A choice: what it applies on its own first, then both set, and checked.
+    let (w2, _) = started(mut s, mut c, "two", "u2", "sonnet", "high")?
+    assert w2.contains("\"model\":\"sonnet\"") && w2.contains("\"effortLevel\":\"high\"") && w2.contains("\"uuid\":\"u2\"")
+    let t2 = feed_line(mut s, echo("u2"))
+    assert ran(t2.events) == [("claude-sonnet-5-6", "high")]
     let _ = feed_line(mut s, result_of("u2"))
-    // Another model and effort: both set, and checked.
+    // The same choice again: the prompt alone.
     let (w3, _) = started(mut s, mut c, "three", "u3", "sonnet", "high")?
-    assert w3.contains("\"model\":\"sonnet\"") && w3.contains("\"effortLevel\":\"high\"") && w3.contains("\"uuid\":\"u3\"")
-    let t3 = feed_line(mut s, echo("u3"))
-    assert ran(t3.events) == [("claude-sonnet-5-6", "high")]
+    assert !w3.contains("control_request") && w3.contains("\"uuid\":\"u3\"")
+    let _ = feed_line(mut s, echo("u3"))
     let _ = feed_line(mut s, result_of("u3"))
-    // Back to each default: said, never left out.
+    // Back to each default: the model it had on its own, by name (set_model "default" would
+    // override the repository's), and its own effort.
     let (w4, _) = started(mut s, mut c, "four", "u4")?
-    assert w4.contains("\"model\":\"default\"") && w4.contains("\"effortLevel\":null") && w4.contains("\"uuid\":\"u4\"")
+    assert w4.contains("\"model\":\"claude-haiku-5-5\"") && !w4.contains("\"model\":\"default\"") && w4.contains("\"effortLevel\":null") && w4.contains("\"uuid\":\"u4\"")
     let t4 = feed_line(mut s, echo("u4"))
-    assert ran(t4.events) == [("claude-opus-5-6", "medium")]
+    assert ran(t4.events) == [("claude-haiku-5-5", "medium")]
 }
 
 test "a new process knows nothing of the last one's choice, and sets it again" {
@@ -75,7 +77,7 @@ test "a model Claude doesn't take, or an effort it keeps its own over, never run
     let (w, e) = started(mut s, mut c, "one", "u1", "claude-nope-9", "")?
     assert !w.contains("\"uuid\":\"u1\"")
     let why = refusals(e)
-    assert why.len() == 1 && why[0].contains("didn't take the model claude-nope-9") && why[0].contains("model not changed") && why[0].contains("The prompt was not sent")
+    assert why.len() == 1 && why[0].contains("didn't take the model claude-nope-9") && why[0].contains("model not changed") && why[0].contains("The prompt was not sent") && why[0].contains("mend send <session> --model default --effort default")
     // An effort it doesn't know: a success, and the effort it had kept. Said, and not sent.
     let (w2, e2) = started(mut s, mut c, "two", "u2", "", "bogus")?
     assert !w2.contains("\"uuid\":\"u2\"")
@@ -89,7 +91,7 @@ test "a model Claude doesn't take, or an effort it keeps its own over, never run
 test "a turn stopped while its model is set ends interrupted, and its prompt is never sent" {
     let s = ready()?
     let req = s.start_turn("one", "u1", "sonnet", "")?
-    assert std.bytes.to_str(req.bytes)?.contains("set_model")
+    assert std.bytes.to_str(req.bytes)?.contains("get_settings")
     let _ = s.interrupt("u1")?
     let out = feed_line(mut s, "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mend-3\",\"response\":{\"model\":\"claude-sonnet-5-6\"}}}")
     assert ended(out.events) == [("u1", agent.Outcome.Interrupted)]

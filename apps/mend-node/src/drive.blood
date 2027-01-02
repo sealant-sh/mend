@@ -692,7 +692,9 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
                     r.starting = .None
                     if find(s.st, ours) is .Some(i) {
                         let t = s.st.turns[i].state()
-                        turn_to(mut s, up, i, t.finish(.Failed) ?? session.NodeTurn { held: .Ended { outcome: .Failed } }, "$who refused the turn: $reason")?
+                        // A turn on a choice of its own: the choice stays the session's, so say how out.
+                        let out = if chose(s.st.turns[i]) && !reason.contains("mend send") { ". $WAY_OUT" } else { "" }
+                        turn_to(mut s, up, i, t.finish(.Failed) ?? session.NodeTurn { held: .Ended { outcome: .Failed } }, "$who refused the turn: $reason$out")?
                     }
                 }
             },
@@ -760,7 +762,7 @@ priv fn give(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up
         .Err(Refused { why, turn: true }) => {
             if find(s.st, input.turn) is .Some(i) {
                 let t = s.st.turns[i].state()
-                turn_to(mut s, up, i, t.finish(.Failed) ?? session.NodeTurn { held: .Ended { outcome: .Failed } }, why)?
+                turn_to(mut s, up, i, t.finish(.Failed) ?? session.NodeTurn { held: .Ended { outcome: .Failed } }, "$why. $WAY_OUT")?
             }
             return
         },
