@@ -613,18 +613,18 @@ test "cli rows S: each command that needs only a server, run as built" {
             check(mut failures, ok(en) && again.code != 0 && again.err.contains("not disabled"), "34b: mend operator enable, then again refused as not disabled: $en / $again")
             // Her old key stays revoked: enabling gives back no old secret.
             check(mut failures, !api_get(root, port, carol_key, "/auth/me")?.contains("\"name\":\"Carol\""), "34b: her old key is still refused after mend operator enable")
-            // 34c: operator deletes Carol's account (preview --json, then confirm with --discard-unsaved).
-            let odel_prev: Vec<str> = ["operator", "delete", carol.clone(), "--json"]
+            // 34c: operator deletes Bob's account (removed from org 1 at row 22, so not a sole owner).
+            let odel_prev: Vec<str> = ["operator", "delete", bob_id.clone(), "--json"]
             for x in p { odel_prev.push(x.clone()) }
             let oprev = as(cli, ada, odel_prev, "")?
-            let ccode = top_str(oprev.out, "code")
-            check(mut failures, oprev.code == 2 && !ccode.is_empty(), "34c: mend operator delete preview gives a code: $oprev")
-            let odel_go: Vec<str> = ["operator", "delete", carol.clone(), "--confirm", ccode, "--discard-unsaved", "--json"]
+            let bcode = top_str(oprev.out, "code")
+            check(mut failures, oprev.code == 2 && !bcode.is_empty(), "34c: mend operator delete preview gives a code: $oprev")
+            let odel_go: Vec<str> = ["operator", "delete", bob_id.clone(), "--confirm", bcode, "--discard-unsaved", "--json"]
             for x in p { odel_go.push(x.clone()) }
             let odone = as(cli, ada, odel_go, "")?
-            check(mut failures, ok(odone) && !json_of(odone.out).is_empty(), "34c: mend operator delete confirms and deletes Carol: $odone")
+            check(mut failures, ok(odone) && !json_of(odone.out).is_empty(), "34c: mend operator delete confirms and deletes Bob: $odone")
             let pj_after = as(cli, ada, pj_args, "")?.out
-            check(mut failures, !pj_after.contains(carol), "34c: Carol is gone from mend operator people: $pj_after")
+            check(mut failures, !pj_after.contains(bob_id), "34c: Bob is gone from mend operator people: $pj_after")
             // 35: the server's error reports: off, where they would go, on only after a yes, off.
             let er: Vec<str> = ["operator", "errors"]
             for x in p { er.push(x.clone()) }
