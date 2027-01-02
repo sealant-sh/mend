@@ -226,24 +226,30 @@ priv fn derived_of(move r: Result<capture.git.Derived, capture.git.Failure>) -> 
     }
 }
 
-/// Makes checkpoint `d`: reads its capture, derives its commit into the project's repository, and
-/// points its ref at it.
-pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs { std.Log, sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random } fails { sql.Error } {
-    let .Some((public, private)) = project_keys(k, d.project_id)? else { return .Again("the project's key cannot be opened") }
+/// Makes the checkpoint of each of `rows`, the rows of one capture (one for each repository of
+/// a session of several, one for a session of one): reads the capture once, with one cache of its
+/// packs for them all and one walk of what is beside the repositories, then derives each row's
+/// commit into its repository of the server's and points its ref at it. One outcome for each row,
+/// in order.
+pub fn make_checkpoints(k: Keeping, r: Repos, rows: Vec<store.DueRow>) -> Vec<Derived> needs { std.Log, sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random } fails { sql.Error } {
+    let out: Vec<Derived> = []
+    if rows.is_empty() { return out }
+    let d = rows[0].clone()
+    let .Some((public, private)) = project_keys(k, d.project_id)? else { return all_of(rows.len(), false, "the project's key cannot be opened") }
     let reader = objstore.SealedReader { objects: k.objects.clone(), project: d.project_id.clone(), public, private }
-    let .Some(id) = capture.format.Key.from_bytes(d.id.view_of()) else { return .Refused("its capture has no id") }
+    let .Some(id) = capture.format.Key.from_bytes(d.id.view_of()) else { return all_of(rows.len(), true, "its capture has no id") }
     let loaded = provide { objstore.SealedStore(reader) } { try capture.format.load_manifest(id) }
     let m = match move loaded {
         .Ok(m) => m,
-        .Err(e) => return .Again("its save could not be read from the store (${std.text.show(e.problem)})"),
+        .Err(e) => return all_of(rows.len(), false, "its save could not be read from the store (${std.text.show(e.problem)})"),
     }
     let known = store.known_packs(d.project_id, keys_of(m.packs))?
-    if known.len() != m.packs.len() { return .Again("a pack of its save is not one the server checked") }
+    if known.len() != m.packs.len() { return all_of(rows.len(), false, "a pack of its save is not one the server checked") }
     // A pack put again lives under a name that carries its generation: read the live one.
     let pks = keys_of(m.packs)
     let states = store.pack_states(d.project_id, pks.clone())?
     for key in pks {
-        let .Some(.Live { gen }) = states.lookup(key) else { return .Again("a pack of its save is not live in the store") }
+        let .Some(.Live { gen }) = states.lookup(key) else { return all_of(rows.len(), false, "a pack of its save is not live in the store") }
         reader.gens.insert(key.clone(), gen)
     }
     let ids: Vec<i64> = []
@@ -254,20 +260,44 @@ pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs {
     }
     let reads = std.sync.Shared.new_mutex<PackCache>(PackCache {})
     defer std.sync.Shared.release_mutex(move reads)
-    // A session of several: the capture is its top directory, and the repository its own
-    // directory there, only ever a real one. What else is at the top is said with every row.
-    let (root, beside) = if d.name.is_empty() { (m.root, store.Beside {}) } else {
+    // A session of several: what is at the top beside the repositories, walked once for them all
+    // and said with every row.
+    let several = !d.name.is_empty()
+    let beside = store.Beside {}
+    if several {
         let names = store.session_repo_names(d.session_id)?
         let walked = provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads) } { try capture.git.beside(m.root, names) }
-        let b = match walked {
-            .Ok(b) => store.Beside { named: std.text.join(b.named, "\n"), more: b.more.to_i64(), cut: b.cut },
-            .Err(.Refused { why }) => return .Refused(why),
-            .Err(.Again { why }) => return .Again(why),
+        match walked {
+            .Ok(b) => { beside = store.Beside { named: std.text.join(b.named, "\n"), more: b.more.to_i64(), cut: b.cut } },
+            .Err(.Refused { why }) => return all_of(rows.len(), true, why),
+            .Err(.Again { why }) => return all_of(rows.len(), false, why),
         }
-        match provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads) } { try capture.git.repository_root(m.root, d.name) } {
-            .Ok(.Dir { key }) => (key, b),
-            .Ok(.Missing) => return .Gone(gone_words(d.name, true), b),
-            .Ok(.NotDir) => return .Gone(gone_words(d.name, false), b),
+    }
+    for row in rows {
+        let t0 = now_ms()
+        let got = derive_row(r, row, m.root, beside, reader.clone(), ids.clone(), pk.clone(), reads)?
+        if several { std.Log.log(.Info, "server.checkpoints", "checkpoint ${row.n} of worktree ${row.worktree_id}, ${row.name}: derived in ${now_ms() - t0} ms, one of ${out.len() + 1} so far of its capture", [.Str(telemetry.WORKTREE_ID, row.worktree_id)]) }
+        out.push(got)
+    }
+    out
+}
+
+/// The same outcome for each of `n` rows: the capture could not be read, for good or for now.
+priv fn all_of(n: u64, refused: bool, why: str) -> Vec<Derived> {
+    let out: Vec<Derived> = []
+    for _ in 0u64..n { out.push(if refused { .Refused(why.clone()) } else { .Again(why.clone()) }) }
+    out
+}
+
+/// Derives row `d` of a capture whose top is `top`, read through `reader` and the capture's packs
+/// (`ids`, `pk`, `reads`): a session of several's repository from its own directory there, only
+/// ever a real one.
+priv fn derive_row(r: Repos, d: store.DueRow, top: capture.format.Key, beside: store.Beside, reader: objstore.SealedReader, ids: Vec<i64>, pk: Map<i64, capture.format.Key>, reads: view std.sync.Shared<std.sync.Mutex<PackCache>>) -> Derived needs { std.Log, sql.Db, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random } fails { sql.Error } {
+    let root = if d.name.is_empty() { top } else {
+        match provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads) } { try capture.git.repository_root(top, d.name) } {
+            .Ok(.Dir { key }) => key,
+            .Ok(.Missing) => return .Gone(gone_words(d.name, true), beside.clone()),
+            .Ok(.NotDir) => return .Gone(gone_words(d.name, false), beside.clone()),
             .Err(.Refused { why }) => return .Refused(why),
             .Err(.Again { why }) => return .Again(why),
         }
@@ -309,7 +339,7 @@ pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs {
     let got = match derived_of(move first) {
         .Err((true, why)) if !own_repo => {
             std.Log.log(.Warn, "server.checkpoints", "checkpoint ${d.n} of worktree ${d.worktree_id} refused ($why): once more without the cache", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
-            let again = provide { capture.git.Objects.Server(reader, d.project_id, ids, pk, reads), capture.git.Repo.Git(r.git, dir), capture.git.Cache.Nothing } { try capture.git.derive(req) }
+            let again = provide { capture.git.Objects.Server(reader, d.project_id, ids.clone(), pk.clone(), reads), capture.git.Repo.Git(r.git, dir), capture.git.Cache.Nothing } { try capture.git.derive(req) }
             if again.is_ok() { store.cache_forget(d.project_id, scope)? }
             derived_of(move again)
         },
@@ -344,48 +374,63 @@ pub fn make_checkpoint(k: Keeping, r: Repos, d: store.DueRow) -> Derived needs {
                 algo: algo.name(), commit, tree: gitdata.hex(dv.tree.view_of()), head: gitdata.hex(dv.head.view_of()),
                 branch: std.text.from_utf8_lossy(dv.branch.view_of()), foreign_count: dv.foreign_count.to_i64(),
                 foreign_paths: std.text.join(dv.foreign, "\n"), notes: std.text.join(dv.notes, "\n"), repo: name,
-                added, removed, files, beside,
+                added, removed, files, beside: beside.clone(),
             })
         },
     }
 }
 
-/// One look: the checkpoints due, made one after another. Returns how many it made.
+/// One look: the checkpoints due, the rows of one capture at a time, made under one slot of its
+/// project. Returns how many it made.
 pub fn checkpointer_once(k: Keeping, r: Repos) -> u64 needs { std.Log, sql.Db, Hub, ossl.Sys, czstd.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random } fails { sql.Error } {
     let made: u64 = 0
     // A few at once, never two of one project: a large first checkpoint, or a store that hangs,
     // holds up only its own project's.
-    for d in move store.due_checkpoints(32)? {
+    let due = store.due_checkpoints(32)?
+    for d in due {
         if !Hub.derive_begin(d.project_id, CHECKPOINT_WORKERS) { continue }
-        // Another worker may have made it between the read and the slot.
-        let still = try store.checkpoint_due(d.worktree_id, d.n, d.repository)
-        if !(still.ok() ?? false) {
+        // Every row of its capture still due: another worker may have made some between the read
+        // and the slot.
+        let rows: Vec<store.DueRow> = []
+        for x in due {
+            if x.worktree_id != d.worktree_id || x.n != d.n { continue }
+            let still = try store.checkpoint_due(x.worktree_id, x.n, x.repository)
+            if still.ok() ?? false { rows.push(x.clone()) }
+        }
+        if rows.is_empty() {
             Hub.derive_end(d.project_id)
             continue
         }
-        let got = try make_checkpoint(k, r, d)
+        let got = try make_checkpoints(k, r, rows.clone())
         Hub.derive_end(d.project_id)
-        let of = if d.name.is_empty() { "" } else { " (${d.name})" }
-        match got? {
-            .Made(m) => {
-                store.checkpoint_made(d.worktree_id, d.n, m, d.repository)?
-                made += 1
-            },
-            .Gone(why, b) => {
-                std.Log.log(.Info, "server.checkpoints", "checkpoint ${d.n}$of of worktree ${d.worktree_id}: $why", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
-                store.checkpoint_gone(d.worktree_id, d.n, d.repository, why, b)?
-            },
-            .Refused(why) => {
-                std.Log.log(.Warn, "server.checkpoints", "checkpoint ${d.n}$of of worktree ${d.worktree_id} refused: $why", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
-                store.checkpoint_failed(d.worktree_id, d.n, true, why, d.repository)?
-            },
-            .Again(why) => {
-                std.Log.log(.Warn, "server.checkpoints", "checkpoint ${d.n}$of of worktree ${d.worktree_id} not made yet: $why", [.Str(telemetry.WORKTREE_ID, d.worktree_id)])
-                store.checkpoint_failed(d.worktree_id, d.n, false, why, d.repository)?
-            },
+        let outcomes = got?
+        for i in 0u64..rows.len() {
+            let x = rows[i].clone()
+            if i >= outcomes.len() { continue }
+            let o = outcomes[i].clone()
+            let of = if x.name.is_empty() { "" } else { " (${x.name})" }
+            match o {
+                .Made(m) => {
+                    store.checkpoint_made(x.worktree_id, x.n, m.clone(), x.repository)?
+                    made += 1
+                },
+                .Gone(why, b) => {
+                    std.Log.log(.Info, "server.checkpoints", "checkpoint ${x.n}$of of worktree ${x.worktree_id}: $why", [.Str(telemetry.WORKTREE_ID, x.worktree_id)])
+                    store.checkpoint_gone(x.worktree_id, x.n, x.repository, why, b.clone())?
+                },
+                .Refused(why) => {
+                    std.Log.log(.Warn, "server.checkpoints", "checkpoint ${x.n}$of of worktree ${x.worktree_id} refused: $why", [.Str(telemetry.WORKTREE_ID, x.worktree_id)])
+                    store.checkpoint_failed(x.worktree_id, x.n, true, why, x.repository)?
+                },
+                .Again(why) => {
+                    std.Log.log(.Warn, "server.checkpoints", "checkpoint ${x.n}$of of worktree ${x.worktree_id} not made yet: $why", [.Str(telemetry.WORKTREE_ID, x.worktree_id)])
+                    store.checkpoint_failed(x.worktree_id, x.n, false, why, x.repository)?
+                },
+            }
         }
         Hub.changed(d.session_id)
-        // One a look: the next look reads the rows again, as another worker may have made some.
+        // One capture a look: the next look reads the rows again, as another worker may have made
+        // some.
         return made
     }
     made
