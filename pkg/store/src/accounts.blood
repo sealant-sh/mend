@@ -28,12 +28,12 @@ pub struct AccountRow {
 
 /// The live account that signs in as `login` (already lowercase), with its hash.
 pub fn account_for_login(login: str) -> Option<AccountRow> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id::text AS id, name, coalesce(login, '') AS login, coalesce(password_hash, '') AS password_hash, operator FROM people WHERE login = $login AND disabled_at IS NULL".query_opt<AccountRow>()?
+    sql"SELECT id::text AS id, name, coalesce(login, '') AS login, coalesce(password_hash, '') AS password_hash, operator FROM people WHERE login = $login AND disabled_at IS NULL AND deleted_at IS NULL".query_opt<AccountRow>()?
 }
 
 pub fn account_of(person: str) -> Option<AccountRow> needs { sql.Db } fails { sql.Error } {
     if !is_uuid_text(person) { return .None }
-    sql"SELECT id::text AS id, name, coalesce(login, '') AS login, coalesce(password_hash, '') AS password_hash, operator FROM people WHERE id = $person::uuid AND disabled_at IS NULL".query_opt<AccountRow>()?
+    sql"SELECT id::text AS id, name, coalesce(login, '') AS login, coalesce(password_hash, '') AS password_hash, operator FROM people WHERE id = $person::uuid AND disabled_at IS NULL AND deleted_at IS NULL".query_opt<AccountRow>()?
 }
 
 /// Whether `login` is a login's shape: lowercase letters, digits, `.`, `_` and `-`, 1 to 64, not
@@ -63,7 +63,7 @@ pub fn set_password(person: str, hash: str, keep: str, by: str, why: str) -> Vec
 /// `set_password`, in `tx`. A reset link given before no longer works: the password it was for is
 /// gone.
 pub fn set_password_in(tx: sql.Tx, person: str, hash: str, keep: str, by: str, why: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
-    let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid FOR UPDATE")? else { return [] }
+    let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid AND deleted_at IS NULL FOR UPDATE")? else { return [] }
     let _ = tx.exec(sql"UPDATE people SET password_hash = $hash, password_changed_at = now() WHERE id = $person::uuid")?
     let _ = tx.exec(sql"UPDATE password_resets SET revoked_at = now() WHERE person_id = $person::uuid AND used_at IS NULL AND revoked_at IS NULL")?
     let k: Option<str> = if is_uuid_text(keep) { .Some(keep.clone()) } else { .None }
@@ -86,7 +86,7 @@ pub fn set_login(person: str, login: str) -> bool needs { sql.Db } fails { sql.E
     if !login_ok(login) { return false }
     let taken = sql"SELECT EXISTS (SELECT 1 FROM people WHERE login = $login AND id <> $person::uuid)".scalar<bool>()?
     if taken { return false }
-    let n = sql"UPDATE people SET login = $login WHERE id = $person::uuid AND NOT EXISTS (SELECT 1 FROM people WHERE login = $login AND id <> $person::uuid)".exec() catch {
+    let n = sql"UPDATE people SET login = $login WHERE id = $person::uuid AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM people WHERE login = $login AND id <> $person::uuid)".exec() catch {
         sql.Error.UniqueViolation => return false,
         e => fail e,
     }
@@ -104,7 +104,7 @@ pub struct WebSignIn {
 /// first. `None` when they are a member of none.
 pub fn start_web_session(person: str, org: str, token_sha256: Vec<u8>) -> Option<WebSignIn> needs { sql.Db } fails { sql.Error } {
     let wanted: Option<str> = if is_uuid_text(org) { .Some(org.clone()) } else { .None }
-    let chosen = sql"SELECT m.organization_id::text AS id FROM memberships m WHERE m.person_id = $person::uuid ORDER BY (m.organization_id = $wanted::uuid) DESC NULLS LAST, (SELECT max(w.created_at) FROM web_sessions w WHERE w.person_id = m.person_id AND w.organization_id = m.organization_id) DESC NULLS LAST, m.created_at, m.organization_id LIMIT 1".query_opt<IdRow>()?
+    let chosen = sql"SELECT m.organization_id::text AS id FROM memberships m JOIN organizations o ON o.id = m.organization_id WHERE m.person_id = $person::uuid AND o.deleted_at IS NULL ORDER BY (m.organization_id = $wanted::uuid) DESC NULLS LAST, (SELECT max(w.created_at) FROM web_sessions w WHERE w.person_id = m.person_id AND w.organization_id = m.organization_id) DESC NULLS LAST, m.created_at, m.organization_id LIMIT 1".query_opt<IdRow>()?
     let .Some(o) = chosen else { return .None }
     if wanted is .Some(w) && w != o.id { return .None }
     let oid = o.id.clone()
@@ -190,5 +190,5 @@ pub struct MembershipRow {
 /// The organizations `person` belongs to, oldest membership first.
 pub fn memberships_of(person: str) -> Vec<MembershipRow> needs { sql.Db } fails { sql.Error } {
     if !is_uuid_text(person) { return [] }
-    sql"SELECT m.organization_id::text AS org, o.name, m.role FROM memberships m JOIN organizations o ON o.id = m.organization_id WHERE m.person_id = $person::uuid ORDER BY m.created_at, m.organization_id".query_as<MembershipRow>()?
+    sql"SELECT m.organization_id::text AS org, o.name, m.role FROM memberships m JOIN organizations o ON o.id = m.organization_id WHERE m.person_id = $person::uuid AND o.deleted_at IS NULL ORDER BY m.created_at, m.organization_id".query_as<MembershipRow>()?
 }

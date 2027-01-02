@@ -6,6 +6,7 @@ mend.server.a person removed while they send prompts and read a stream: their st
 mend.server.a terminal a machine still holds goes on only where its session runs, in that incarnation, and while whoever opened it owns the session
 mend.server.a terminal opens for its session's owner alone, by a ticket spent once by the credential that asked it, and relays bytes, a resize and its end
 mend.server.a token of one kind where another is wanted opens nothing, and a cookie from another site is refused before anything is read
+mend.server.account deletion over HTTP enforces password and guards, revokes access immediately, keeps shared work and releases login
 mend.server.every route, as each of five people by key and by sign-in and as no one: a refusal answers as missing, or 403 for what they see, and changes nothing
 mend.server.links are used once, a key that expires ends its open stream, and a password changed ends every other sign-in and its streams
 mend.server.measured: a feeder pass of access checks over 64 terminals beside 64 event streams

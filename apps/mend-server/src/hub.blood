@@ -377,6 +377,7 @@ pub shareable service Hub {
     /// Stops terminal `id`, or every terminal of `session`, because `why`.
     fn stop_terminal(id: str, why: str, now_ms: u64) -> bool
     fn stop_session_terminals(session: str, why: str, now_ms: u64)
+    fn stop_person_terminals(person: str, why: str, now_ms: u64)
     /// Node `node` ended terminal `id` itself.
     fn terminal_ended(id: str, node: str, why: str, now_ms: u64) -> NodeSaid
     fn take_terminal_stops() -> Vec<TermStop>
@@ -1148,6 +1149,14 @@ pub layer mend.server.Hub.Memory: Hub {
     fn stop_session_terminals(session: str, why: str, now_ms: u64) {
         let n = std.sync.Shared.with_mutex(st, { mut s =>
             let stops = s.terms.stop_session(session, why, now_ms)
+            for t in stops { s.term_stops.push(t.clone()) }
+            stops.len()
+        })
+        if n > 0 { engine_bell.store(1, .Release) }
+    }
+    fn stop_person_terminals(person: str, why: str, now_ms: u64) {
+        let n = std.sync.Shared.with_mutex(st, { mut s =>
+            let stops = s.terms.stop_person(person, why, now_ms)
             for t in stops { s.term_stops.push(t.clone()) }
             stops.len()
         })

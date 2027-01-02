@@ -76,11 +76,11 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         // A project's variables and secrets (docs/blood-project-env.md).
         .ProjectEnv => .Asks { action: .ReadEnv, subject: .Path },
         .SetEnv => .Asks { action: .ChangeEnv, subject: .Path },
-        .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation
+        .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .AccountDeletion | .DeleteAccount | .UseReset | .LookInvitation | .AcceptInvitation
         | .GetOrg | .RenameOrg | .FirstRun | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .RenameProject | .TakeOver | .NetworkPolicy | .SetNetwork | .ListKeys | .CreateKey | .RevokeKey
         | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
-        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable => people_access(r),
+        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorPersonDeletion | .OperatorDeletePerson => people_access(r),
         .ListMachines => .Asks { action: .ListMachines, subject: .Caller },
         .ChangeMachine => .Asks { action: .ManageMachine, subject: .Path },
         .EvictMachine => .Asks { action: .EvictMachine, subject: .Path },

@@ -1,0 +1,215 @@
+namespace store
+
+@tag("db")
+test "account deletion enforces sole_owner, last_operator, operator guard, busy, unsaved and changed" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("account deletion guards") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = held_session("n1")?
+                let p = project_of(w)?
+                let _ = sql"UPDATE people SET operator = true WHERE id = $ada::uuid".exec()?
+                // Never by key: only a browser sign-in gets a DeleteAccount grant.
+                assert grant_as(ada, .DeleteAccount, "")? is .None
+                let ag = grant_signed(ada, .DeleteAccount, "")? ?? fail sql.Error.NotFound
+                let prev = own_account_deletion(ag)? ?? fail sql.Error.NotFound
+                assert prev.sole_owner_orgs.len() == 1 && prev.last_operator && !prev.busy.is_empty()
+                assert delete_own_account(ag, prev.code, true, "deleted")? is .SoleOwner { .. }
+                // Add Bob as a second owner of Ada's org: clears sole_owner, hits last_operator.
+                let bob = create_person("Bob", key_of(2), "")?
+                let org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $ada::uuid LIMIT 1".scalar<str>()?
+                let _ = sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($org::uuid, ${bob.id}::uuid, 'owner') ON CONFLICT (organization_id, person_id) DO UPDATE SET role = 'owner'".exec()?
+                let prev2 = own_account_deletion(ag)? ?? fail sql.Error.NotFound
+                assert prev2.sole_owner_orgs.is_empty() && prev2.last_operator
+                assert delete_own_account(ag, prev2.code, true, "deleted")? == AccountDeleted.LastOperator
+                // Promote Bob to operator: Ada (operator) still cannot delete Bob via operator delete.
+                let _ = sql"UPDATE people SET operator = true WHERE id = ${bob.id}::uuid".exec()?
+                let og = grant_signed(ada, .OperatorWrite, "")? ?? fail sql.Error.NotFound
+                let op_prev_bob = operator_person_deletion(og, bob.id)? ?? fail sql.Error.NotFound
+                assert !op_prev_bob.busy.is_empty()
+                assert operator_delete_person(og, bob.id, op_prev_bob.code, true, "deleted")? == AccountDeleted.Operator
+                // Make Carol a plain member of Ada's org with a private project + held unsaved workspace.
+                let inv_g = grant_signed(ada, .Invite, "")? ?? fail sql.Error.NotFound
+                let carol_inv = key_of(31)
+                assert create_invitation(inv_g, .Member, 7, "carol", carol_inv.clone())? is .Some(_)
+                let .Joined { person: carol_id, .. } = accept_invitation_new(carol_inv, "Carol", "carol1", "hash-c1", .Some(key_of(3)), "k")? else { assert false; return }
+                let _ = sql"UPDATE projects SET owner_id = $carol_id::uuid, shared = false WHERE id = $p::uuid".exec()?
+                let _ = sql"UPDATE sessions SET owner_id = $carol_id::uuid WHERE id = $sid::uuid".exec()?
+                let cg = grant_signed(carol_id, .DeleteAccount, "")? ?? fail sql.Error.NotFound
+                let cprev = own_account_deletion(cg)? ?? fail sql.Error.NotFound
+                assert cprev.private_projects == 1 && cprev.private_sessions == 1 && cprev.unsaved.len() == 1
+                // Wrong code -> Changed.
+                assert delete_own_account(cg, "000000", false, "deleted")? == AccountDeleted.Changed
+                // Unsaved workspace without discard_unsaved -> Unsaved.
+                assert delete_own_account(cg, cprev.code, false, "deleted")? is .Unsaved { .. }
+                // Active running turn -> Busy.
+                let t = p_queue_prompt(carol_id, sid, "busy")? ?? fail sql.Error.NotFound
+                let tid = t.id.clone()
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
+                let cbusy = own_account_deletion(cg)? ?? fail sql.Error.NotFound
+                assert !cbusy.busy.is_empty()
+                assert delete_own_account(cg, cbusy.code, true, "deleted")? is .Busy { .. }
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed' WHERE id = $tid::uuid".exec()?
+                // With the turn settled and discard_unsaved = true, Carol's deletion succeeds.
+                let cok = own_account_deletion(cg)? ?? fail sql.Error.NotFound
+                assert delete_own_account(cg, cok.code, true, "deleted")? is .Done { private_projects: 1, private_sessions: 1, .. }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "account deletion erases private work and secrets, drains personal machines, keeps shared work and audit trail, and releases login" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("account deletion complete") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, shared_sid_ada, w_shared) = held_session("n1")?
+                let shared_proj = project_of(w_shared)?
+                let _ = sql"UPDATE projects SET shared = true WHERE id = $shared_proj::uuid".exec()?
+                let _ = sql"UPDATE people SET operator = true WHERE id = $ada::uuid".exec()?
+                let org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $ada::uuid LIMIT 1".scalar<str>()?
+                // Create Carol as a member of Ada's org with login, password, web session, private project + session,
+                // shared session, secrets, logins, consents, models, marks, pairing misses and personal machine.
+                let carol_key_hash = key_of(9)
+                let inv_g0 = grant_signed(ada, .Invite, "")? ?? fail sql.Error.NotFound
+                let carol_inv = key_of(32)
+                assert create_invitation(inv_g0, .Member, 7, "carol", carol_inv.clone())? is .Some(_)
+                let .Joined { person: cid, .. } = accept_invitation_new(carol_inv, "Carol", "carol", "phc-placeholder", .Some(carol_key_hash.clone()), "k")? else { assert false; return }
+                let web_tok = key_of(10)
+                let .Some(ws) = start_web_session(cid, org, web_tok.clone())? else { assert false; return }
+                let _ = ws
+                // Private project + session + project_keys + project_env.
+                let priv_proj = sql"INSERT INTO projects (organization_id, owner_id, name, shared) VALUES ($org::uuid, $cid::uuid, 'carol-secret-proj', false) RETURNING id::text".scalar<str>()?
+                let _ = sql"INSERT INTO project_keys (project_id, public, sealed) VALUES ($priv_proj::uuid, decode(repeat('11', 32), 'hex'), decode('22', 'hex'))".exec()?
+                let _ = sql"INSERT INTO project_env (project_id, name, lane, value) VALUES ($priv_proj::uuid, 'API_URL', 'variable', 'https://x')".exec()?
+                let _ = sql"INSERT INTO project_env (project_id, name, lane, sealed, bytes) VALUES ($priv_proj::uuid, 'SECRET_TOK', 'secret', decode('33', 'hex'), 1)".exec()?
+                let (priv_sid, _) = another_session(cid, priv_proj)?
+                // Shared session owned by Carol in Ada's shared project.
+                let (shared_sid, _) = another_session(cid, shared_proj)?
+                let _ = shared_sid_ada
+                // Open password reset, waiting approval, agent login, git login, consent, models, mark, miss.
+                let op_g = grant_signed(ada, .OperatorWrite, "")? ?? fail sql.Error.NotFound
+                assert operator_reset(op_g, cid, key_of(11))?
+                let _ = sql"INSERT INTO approvals (code, poll_sha256, key_sha256, machine, person_id, organization_id, expires_at) VALUES ('ABCD-1234', decode(repeat('44', 32), 'hex'), decode(repeat('55', 32), 'hex'), 'laptop', $cid::uuid, $org::uuid, now() + interval '10 minutes')".exec()?
+                let _ = sql"INSERT INTO agent_logins (owner_id, agent, kind, sealed, version) VALUES ($cid::uuid, 'codex', 'api_key', decode('66', 'hex'), 1)".exec()?
+                let _ = sql"INSERT INTO git_logins (id, owner_id, forge, host, api_url, sealed, version, account) VALUES (gen_random_uuid(), $cid::uuid, 'github', 'github.com', 'https://api.github.com', decode('77', 'hex'), 1, 'carol-gh')".exec()?
+                let repo_id = sql"SELECT id::text FROM repositories WHERE project_id = $shared_proj::uuid LIMIT 1".scalar<str>()?
+                let _ = sql"INSERT INTO git_consents (person_id, project_id, repository_id, url, answer) VALUES ($cid::uuid, $shared_proj::uuid, $repo_id::uuid, 'https://github.com/a/b.git', 'allow')".exec()?
+                let _ = sql"INSERT INTO agent_models (person_id, agent, version, models) VALUES ($cid::uuid, 'codex', '1.0', '[]'::jsonb)".exec()?
+                let _ = sql"INSERT INTO session_marks (person_id, session_id, done_at) VALUES ($cid::uuid, $shared_sid::uuid, now())".exec()?
+                let _ = sql"INSERT INTO pairing_misses (person_id) VALUES ($cid::uuid)".exec()?
+                // Personal paired machine with standby_target = 2.
+                let node_id = sql"INSERT INTO nodes (name, token_sha256, organization_id, owner_id, standby_target) VALUES ('carol-box', decode(repeat('88', 32), 'hex'), $org::uuid, $cid::uuid, 2) RETURNING id::text".scalar<str>()?
+                // Preview and delete Carol's own account.
+                let cg = grant_signed(cid, .DeleteAccount, "")? ?? fail sql.Error.NotFound
+                let prev = own_account_deletion(cg)? ?? fail sql.Error.NotFound
+                assert prev.private_projects == 1 && prev.private_sessions == 1 && prev.shared_sessions == 1 && prev.personal_machines == 1
+                let res = delete_own_account(cg, prev.code, false, "Carol deleted her account.")?
+                let .Done { private_projects, private_sessions, shared_sessions, personal_machines, credentials, deleted_sessions } = res else { assert false; return }
+                assert private_projects == 1 && private_sessions == 1 && shared_sessions == 1 && personal_machines == 1
+                assert credentials.len() >= 2 && deleted_sessions == [priv_sid.clone()]
+                // Private project & session deleted; name/keys/env wiped.
+                assert sql"SELECT deleted_at IS NOT NULL AND name = '' FROM projects WHERE id = $priv_proj::uuid".scalar<bool>()?
+                assert sql"SELECT deleted_at IS NOT NULL FROM sessions WHERE id = $priv_sid::uuid".scalar<bool>()?
+                assert sql"SELECT count(*)::bigint FROM project_keys WHERE project_id = $priv_proj::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM project_env WHERE project_id = $priv_proj::uuid".scalar<i64>()? == 0
+                // Shared project & Carol's shared session preserved; stop_sessions_without_access stops it.
+                assert sql"SELECT deleted_at IS NULL FROM projects WHERE id = $shared_proj::uuid".scalar<bool>()?
+                assert sql"SELECT deleted_at IS NULL FROM sessions WHERE id = $shared_sid::uuid".scalar<bool>()?
+                let stopped = stop_sessions_without_access(100)?
+                assert stopped.any({ s => s.session == shared_sid })
+                // Personal machine drained, removing, owner_left_at set, standby_target = 0.
+                assert sql"SELECT drained_at IS NOT NULL AND removing_at IS NOT NULL AND owner_left_at IS NOT NULL AND standby_target = 0 FROM nodes WHERE id = $node_id::uuid".scalar<bool>()?
+                // All personal tables & secrets erased or revoked.
+                assert sql"SELECT count(*)::bigint FROM memberships WHERE person_id = $cid::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM access_keys WHERE person_id = $cid::uuid AND revoked_at IS NULL".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM web_sessions WHERE person_id = $cid::uuid AND ended_at IS NULL".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM password_resets WHERE person_id = $cid::uuid AND revoked_at IS NULL".scalar<i64>()? == 0
+                assert sql"SELECT state FROM approvals WHERE code = 'ABCD-1234'".scalar<str>()? == "denied"
+                assert sql"SELECT count(*)::bigint FROM agent_logins WHERE owner_id = $cid::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM git_logins WHERE owner_id = $cid::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM git_consents WHERE person_id = $cid::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM agent_models WHERE person_id = $cid::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM session_marks WHERE person_id = $cid::uuid".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM pairing_misses WHERE person_id = $cid::uuid".scalar<i64>()? == 0
+                // Tombstone anonymized; all auth lookups return None; operator_people omits Carol.
+                assert sql"SELECT deleted_at IS NOT NULL AND disabled_at IS NOT NULL AND name = 'Deleted account' AND login IS NULL AND password_hash IS NULL AND NOT operator FROM people WHERE id = $cid::uuid".scalar<bool>()?
+                assert actor_for_key(carol_key_hash)?.is_none()
+                assert actor_for_web(web_tok)?.is_none()
+                assert actor_of_person(cid)?.is_none()
+                assert account_for_login("carol")?.is_none()
+                assert account_of(cid)?.is_none()
+                let op_r = grant_signed(ada, .OperatorRead, "")? ?? fail sql.Error.NotFound
+                assert !operator_people(op_r)?.any({ x => x.id == cid })
+                assert disable_person(op_g, cid)? == Disabled.NotFound
+                assert enable_person(op_g, cid)? is .NotFound
+                assert !operator_reset(op_g, cid, key_of(12))?
+                // Audit rows exist in org and server-level, with anonymized name.
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'account.deleted' AND subject = $cid AND organization_id = $org::uuid".scalar<i64>()? == 1
+                assert sql"SELECT count(*)::bigint FROM audit_events WHERE action = 'account.deleted' AND subject = $cid AND organization_id IS NULL".scalar<i64>()? == 1
+                let aud_g = grant_signed(ada, .ReadAudit, "")? ?? fail sql.Error.NotFound
+                let rows = audit_of(aud_g, 0, .None, 100)?
+                assert rows.any({ r => r.action == "account.deleted" && r.subject == cid && r.actor_name == "Deleted account" && r.person_name == "Deleted account" })
+                // Old login "carol" can be registered again by a new account.
+                let inv_g = grant_signed(ada, .Invite, "")? ?? fail sql.Error.NotFound
+                let inv_tok = key_of(13)
+                assert create_invitation(inv_g, .Member, 7, "rejoin", inv_tok.clone())? is .Some(_)
+                assert accept_invitation_new(inv_tok, "Carol Two", "carol", "new-hash", .None, "")? is .Joined { .. }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "operator deletes a non-operator account and is refused on sole owners" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("operator account deletion") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, _, _) = held_session("n1")?
+                let _ = sql"UPDATE people SET operator = true WHERE id = $ada::uuid".exec()?
+                let op_r = grant_signed(ada, .OperatorRead, "")? ?? fail sql.Error.NotFound
+                let op_w = grant_signed(ada, .OperatorWrite, "")? ?? fail sql.Error.NotFound
+                // Bob is sole owner of his own org -> operator delete refuses SoleOwner.
+                let bob = create_person("Bob", key_of(20), "")?
+                let bprev = operator_person_deletion(op_r, bob.id)? ?? fail sql.Error.NotFound
+                assert bprev.sole_owner_orgs.len() == 1
+                assert operator_delete_person(op_w, bob.id, bprev.code, true, "deleted")? is .SoleOwner { .. }
+                // Dan is a plain member of Ada's org -> operator delete succeeds and audits as operator.
+                let inv_g = grant_signed(ada, .Invite, "")? ?? fail sql.Error.NotFound
+                let inv_tok = key_of(21)
+                assert create_invitation(inv_g, .Member, 7, "dan", inv_tok.clone())? is .Some(_)
+                let .Joined { person: dan, .. } = accept_invitation_new(inv_tok, "Dan", "dan", "hash-d", .Some(key_of(22)), "k")? else { assert false; return }
+                let dprev = operator_person_deletion(op_r, dan)? ?? fail sql.Error.NotFound
+                assert dprev.sole_owner_orgs.is_empty() && dprev.busy.is_empty()
+                assert operator_delete_person(op_w, dan, dprev.code, false, "deleted")? is .Done { .. }
+                assert sql"SELECT deleted_at IS NOT NULL AND deleted_by = $ada::uuid AND name = 'Deleted account' FROM people WHERE id = $dan::uuid".scalar<bool>()?
+                assert sql"SELECT detail->>'by' FROM audit_events WHERE action = 'account.deleted' AND subject = $dan AND organization_id IS NULL".scalar<str>()? == "operator"
+                // Deleting a second time returns NotFound.
+                assert operator_delete_person(op_w, dan, dprev.code, false, "deleted")? == AccountDeleted.NotFound
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

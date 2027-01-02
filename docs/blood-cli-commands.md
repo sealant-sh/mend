@@ -43,6 +43,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | Command | Flags run | Flags not run, and why | Rig | `--json` | Run by |
 |---|---|---|---|---|---|
 | `` | `--help` `--version` `--verbose` | | S | | cli rows S |
+| `account delete` | `--confirm` `--discard-unsaved` `--json` | | S | indented | cli rows S |
 | `answer` | `--accept` `--accept-session` `--decline` `--cancel` | `--request`: needed only when more than one request waits, and a stand-in asks one at a time | N | object | cli rows N |
 | `attach` | `--json` | | N | lines | a server killed in the middle of a reply |
 | `audit` | `--json` `--after` | | S | indented | cli rows S |
@@ -87,6 +88,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `nodes forget` | `--confirm` | | S | object | cli rows S |
 | `nodes limit` | `--sessions` `--memory` `--disk` `--standbys` | | S | object | cli rows S |
 | `nodes rename` | | | S | object | cli rows S |
+| `operator delete` | `--confirm` `--discard-unsaved` `--json` | | S | indented | cli rows S |
 | `operator disable` | | | S | | cli rows S |
 | `operator enable` | | | S | | cli rows S |
 | `operator org add` | | | S | | cli rows S |

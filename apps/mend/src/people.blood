@@ -7,7 +7,7 @@ namespace mend
 // and signs out when the command is done.
 
 /// The commands of this file, by their first word.
-pub const ACCESS_COMMANDS: str = " whoami keys org invite invitations join members leave password audit departed operator "
+pub const ACCESS_COMMANDS: str = " whoami account keys org invite invitations join members leave password audit departed operator "
 
 pub fn is_access_command(first: str, second: str) -> bool {
     if first.is_empty() || first.contains(" ") { return false }
@@ -18,6 +18,8 @@ pub fn is_access_command(first: str, second: str) -> bool {
 pub const ACCESS_HELP: str = """
     Usage:
       mend whoami [--json]
+      mend account delete [--confirm CODE] [--discard-unsaved] [--json]
+                                                     permanently delete your account
       mend org [--json]                              the organization and its members
       mend keys [--json]                             your keys in this organization
       mend keys add <name> [--days N]                a new key, shown once (0 days: never expires)
@@ -53,6 +55,8 @@ pub const ACCESS_HELP: str = """
       mend operator reset <person id>
       mend operator disable <person id>
       mend operator enable <person id>
+      mend operator delete <person id> [--confirm CODE] [--discard-unsaved] [--json]
+                                                     permanently delete an account
       mend operator errors [--json]                  whether the server sends its error reports, and where
       mend operator errors on|off [--yes]            on asks first, after saying where and what a report holds
 
@@ -379,6 +383,18 @@ priv fn access_run(mut io: Io, at: Endpoint, first: str, sub: str, a: Args, mut 
                 for o in me.organizations { if o.id != me.organization { out_text("  also ${o.role} of ${o.name} (${o.id})\n") } }
             }
             0
+        },
+        "account" => {
+            if sub != "delete" {
+                say("account takes delete.")
+                return 2
+            }
+            let signed = password_endpoint(mut io, at, a, mut secrets)?
+            let pw = secrets_used_last(secrets)
+            let code = a.flags.lookup("--confirm") ?? ""
+            let res = try account_delete_cmd(mut io, signed, a, pw, json)
+            if code.is_empty() || res != .Ok(0) { sign_out(mut io, signed) }
+            res?
         },
         "org" => {
             let r = call(mut io, at, .Get, api.Route.GetOrg.pattern(), "")?
@@ -751,6 +767,9 @@ priv fn operator_signed(mut io: Io, at: Endpoint, sub: str, a: Args, json: bool)
         say("enabled: its login and password open it again, with its organizations and sessions as they were. Its old keys and reset links stay revoked.")
         return 0
     }
+    if sub == "delete" {
+        return operator_delete_person_cmd(mut io, at, a, id, json)?
+    }
     out_text(ACCESS_HELP)
     2
 }
@@ -864,6 +883,9 @@ priv struct ResetWire { token: str, password: str }
 priv struct PasswordWire { old: str, new: str }
 
 @derive(std.Json)
+priv struct AccountDeleteWire { code: str, discard_unsaved: bool, password: str }
+
+@derive(std.Json)
 priv struct TokenWire { token: str }
 
 @derive(std.Json)
@@ -872,6 +894,10 @@ priv struct AcceptWire { token: str, name: str, login: str, password: str, key_n
 priv fn wire_reset(token: str, pw: std.Redacted<str>) -> str { std.json.encode(ResetWire { token: token.clone(), password: pw.expose().to_owned() }) }
 
 priv fn wire_password(old: std.Redacted<str>, new: std.Redacted<str>) -> str { std.json.encode(PasswordWire { old: old.expose().to_owned(), new: new.expose().to_owned() }) }
+
+priv fn wire_account_delete(code: str, discard_unsaved: bool, pw: std.Redacted<str>) -> str {
+    std.json.encode(AccountDeleteWire { code: code.clone(), discard_unsaved, password: pw.expose().to_owned() })
+}
 
 priv fn wire_token(token: str) -> str { std.json.encode(TokenWire { token: token.clone() }) }
 
@@ -1026,3 +1052,73 @@ pub fn deletion_lines(named: str, p: api.ProjectDeletion) -> Vec<str> {
 
 /// "1 session", "3 sessions".
 priv fn count_sessions(n: u64) -> str { if n == 1 { "1 session" } else { "$n sessions" } }
+
+/// `mend account delete`: preview what goes, or confirm deleting one's own account.
+priv fn account_delete_cmd(mut io: Io, signed: Endpoint, a: Args, pw: std.Redacted<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let shown = call(mut io, signed, .Get, api.Route.AccountDeletion.pattern(), "")?
+    let p = expect<api.AccountDeletion>(shown, 200)?
+    let code = a.flags.lookup("--confirm") ?? ""
+    if code.is_empty() {
+        if json {
+            put_json(shown.body)
+        } else {
+            say("deleting your account loses ${clean_text(p.lost)}")
+            for s in p.sole_owner_orgs { say("  sole owner of ${clean_text(s.name)} (${s.id}): add another owner or delete the organization first") }
+            for u in p.unsaved { say("  not saved, and lost unless its session is stopped first: ${clean_text(u)}") }
+            if !p.busy.is_empty() { say("it cannot be deleted now: ${clean_text(p.busy)}") }
+            let extra = if p.unsaved.is_empty() { "" } else { " --discard-unsaved" }
+            say("nothing was deleted: run mend account delete --confirm ${clean_text(p.code)}$extra to delete it")
+        }
+        return 2
+    }
+    let discard = a.switches.contains("--discard-unsaved")
+    let w = call(mut io, signed, .Post, api.Route.DeleteAccount.pattern(), wire_account_delete(code, discard, pw))?
+    if w.status == 403 || w.status == 409 {
+        let m = std.json.decode<api.ErrorBody>(w.body) ?? api.ErrorBody { error: "", message: "the deletion was refused" }
+        say("nothing was deleted: ${clean_text(m.message)}")
+        if m.error == "unsaved" { say("to delete it anyway, losing that work: mend account delete --confirm ${clean_text(code)} --discard-unsaved") }
+        return 2
+    }
+    let d = expect<api.AccountDeleted>(w, 200)?
+    if json {
+        put_json(w.body)
+    } else {
+        say("deleted your account (${d.private_projects} private project(s), ${d.private_sessions} private session(s), ${d.personal_machines} personal machine(s); ${d.shared_sessions_stopped} shared session(s) stopped and kept for their organizations).")
+    }
+    0
+}
+
+/// `mend operator delete <person id>`: preview what goes, or confirm deleting a non-operator account.
+priv fn operator_delete_person_cmd(mut io: Io, signed: Endpoint, a: Args, id: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let shown = call(mut io, signed, .Get, api.Route.OperatorPersonDeletion.path_for(id), "")?
+    let p = expect<api.AccountDeletion>(shown, 200)?
+    let code = a.flags.lookup("--confirm") ?? ""
+    if code.is_empty() {
+        if json {
+            put_json(shown.body)
+        } else {
+            say("deleting account ${clean_text(p.name)} ($id) loses ${clean_text(p.lost)}")
+            for s in p.sole_owner_orgs { say("  sole owner of ${clean_text(s.name)} (${s.id}): add another owner or delete the organization first") }
+            for u in p.unsaved { say("  not saved, and lost unless its session is stopped first: ${clean_text(u)}") }
+            if !p.busy.is_empty() { say("it cannot be deleted now: ${clean_text(p.busy)}") }
+            let extra = if p.unsaved.is_empty() { "" } else { " --discard-unsaved" }
+            say("nothing was deleted: run mend operator delete $id --confirm ${clean_text(p.code)}$extra to delete it")
+        }
+        return 2
+    }
+    let draft = api.DeletionDraft { code: code.clone(), discard_unsaved: a.switches.contains("--discard-unsaved") }
+    let w = call(mut io, signed, .Post, api.Route.OperatorDeletePerson.path_for(id), std.json.encode(draft))?
+    if w.status == 409 {
+        let m = std.json.decode<api.ErrorBody>(w.body) ?? api.ErrorBody { error: "", message: "the deletion was refused" }
+        say("nothing was deleted: ${clean_text(m.message)}")
+        if m.error == "unsaved" { say("to delete it anyway, losing that work: mend operator delete $id --confirm ${clean_text(code)} --discard-unsaved") }
+        return 2
+    }
+    let d = expect<api.AccountDeleted>(w, 200)?
+    if json {
+        put_json(w.body)
+    } else {
+        say("deleted account $id (${d.private_projects} private project(s), ${d.private_sessions} private session(s), ${d.personal_machines} personal machine(s); ${d.shared_sessions_stopped} shared session(s) stopped and kept for their organizations).")
+    }
+    0
+}

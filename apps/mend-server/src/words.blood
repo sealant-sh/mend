@@ -48,6 +48,7 @@ pub fn words() -> Vec<str> {
         "server.auth",
         "server.auth.sign_in",
         "server.auth.change_password",
+        "server.auth.delete_account",
         "server.auth.reset",
         "server.auth.invitation",
         "short_of_memory",

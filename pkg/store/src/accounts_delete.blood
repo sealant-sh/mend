@@ -1,0 +1,345 @@
+namespace store
+
+// Account deletion (Phase 4.4): a person deletes their own account (`DeleteAccount`), or the
+// operator deletes a non-operator account (`OperatorWrite`). What would go is shown first with a
+// confirmation code (`own_account_deletion`, `operator_person_deletion`); the deletion runs in one
+// transaction (`delete_own_account`, `operator_delete_person`):
+// - Refused if the person is the sole owner of any live organization (`SoleOwner`), or is the last
+//   enabled operator (`LastOperator`, serialized under advisory lock 7004).
+// - Operator deletion refuses any operator account (`Operator`), matching `disable_person`.
+// - Private projects owned solely by the person (and their sessions) are deleted atomically by the
+//   same steps as `delete_project` (refused on `Busy` or `Unsaved` unless `discard_unsaved`);
+//   their keys and env/secrets go immediately, and retention removes their bare repos and blobs.
+// - Shared organization projects and the person's sessions in shared projects stay for the
+//   organization; those sessions are stopped and saved right after commit by
+//   `stop_sessions_without_access` (and by retention if the server crashes before).
+// - Personal paired machines are drained and scheduled for removal (`standby_target = 0`,
+//   `drained_at`, `removing_at`, `owner_left_at`).
+// - Memberships, access keys, web sessions, password resets, waiting approvals, agent logins, Git
+//   logins, Git consents, agent models, session marks and pairing misses are revoked or removed.
+// - The `people` row stays as an anonymized tombstone (`name = 'Deleted account'`, `login = NULL`,
+//   `password_hash = NULL`, `operator = false`, `deleted_at = now()`) so foreign keys in shared
+//   sessions and audit logs remain intact and the old login may be registered again.
+
+/// An organization that a person is the sole owner of, blocking account deletion.
+@derive(sql.Row, Eq, Show)
+pub struct SoleOwnerOrg {
+    pub id: str
+    pub name: str
+}
+
+/// What deleting an account would do, with the code that confirms it.
+@derive(Eq, Show)
+pub struct AccountDeletion {
+    pub person: str
+    pub name: str
+    pub login: str
+    pub organizations: i64
+    pub sole_owner_orgs: Vec<SoleOwnerOrg> = []
+    pub last_operator: bool = false
+    pub private_projects: i64
+    pub private_sessions: i64
+    pub shared_sessions: i64
+    pub personal_machines: i64
+    /// Why it cannot be deleted now, "" when it can.
+    pub busy: str = ""
+    /// Each workspace in a private project holding unsaved work that would go unless discarded.
+    pub unsaved: Vec<str> = []
+    pub lost: str
+    pub code: str
+    /// Per-session lost words for every private-project session, in id order.
+    pub each: Vec<SessionLost> = []
+}
+
+/// What an account deletion came to.
+@derive(Eq, Show)
+pub enum AccountDeleted {
+    Done {
+        private_projects: u64
+        private_sessions: u64
+        shared_sessions: u64
+        personal_machines: u64
+        credentials: Vec<str>
+        deleted_sessions: Vec<str>
+    }
+    SoleOwner { orgs: Vec<SoleOwnerOrg> }
+    LastOperator
+    Operator
+    Changed
+    Busy { why: str }
+    Unsaved { what: Vec<str> }
+    NotFound
+}
+
+@derive(sql.Row)
+priv struct PersonMeta {
+    name: str
+    login: str
+    operator: bool
+}
+
+@derive(sql.Row)
+priv struct PrivateProjectRow {
+    id: str
+    org: str
+}
+
+/// Organizations where `person` is the only non-deleted owner.
+priv fn sole_owner_orgs_in(tx: sql.Tx, person: str) -> Vec<SoleOwnerOrg> needs { sql.Db } fails { sql.Error } {
+    tx.query_as<SoleOwnerOrg>(sql"SELECT o.id::text AS id, o.name FROM memberships m JOIN organizations o ON o.id = m.organization_id WHERE m.person_id = $person::uuid AND m.role = 'owner' AND o.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM memberships other JOIN people op ON op.id = other.person_id WHERE other.organization_id = m.organization_id AND other.role = 'owner' AND other.person_id <> $person::uuid AND op.deleted_at IS NULL) ORDER BY o.created_at, o.id")?
+}
+
+/// Whether `person` is an operator with no other enabled, non-deleted operator on the server.
+priv fn is_last_operator_in(tx: sql.Tx, person: str, is_op: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    if !is_op { return false }
+    tx.scalar<bool>(sql"SELECT NOT EXISTS (SELECT 1 FROM people other WHERE other.operator AND other.disabled_at IS NULL AND other.deleted_at IS NULL AND other.id <> $person::uuid)")?
+}
+
+/// Live private projects owned solely by `person` (no sessions by anyone else), in id order.
+priv fn private_projects_in(tx: sql.Tx, person: str) -> Vec<PrivateProjectRow> needs { sql.Db } fails { sql.Error } {
+    tx.query_as<PrivateProjectRow>(sql"SELECT p.id::text AS id, p.organization_id::text AS org FROM projects p WHERE p.owner_id = $person::uuid AND NOT p.shared AND p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.project_id = p.id AND s.owner_id <> $person::uuid AND s.deleted_at IS NULL) ORDER BY p.id")?
+}
+
+/// Live sessions in `person`'s private projects, in id order.
+priv fn private_sessions_in(tx: sql.Tx, person: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = tx.scalar<str>(sql"SELECT coalesce(string_agg(s.id::text, ',' ORDER BY s.id), '') FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.deleted_at IS NULL AND p.owner_id = $person::uuid AND NOT p.shared AND p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM sessions o WHERE o.project_id = p.id AND o.owner_id <> $person::uuid AND o.deleted_at IS NULL)")?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+/// Live sessions owned by `person` outside their private projects (in shared org projects), in id order.
+priv fn shared_sessions_in(tx: sql.Tx, person: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = tx.scalar<str>(sql"SELECT coalesce(string_agg(s.id::text, ',' ORDER BY s.id), '') FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.owner_id = $person::uuid AND s.deleted_at IS NULL AND (p.shared OR p.owner_id <> $person::uuid OR EXISTS (SELECT 1 FROM sessions o WHERE o.project_id = p.id AND o.owner_id <> $person::uuid AND o.deleted_at IS NULL))")?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+/// Live organizations `person` belongs to, in id order.
+priv fn person_orgs_in(tx: sql.Tx, person: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = tx.scalar<str>(sql"SELECT coalesce(string_agg(m.organization_id::text, ',' ORDER BY m.organization_id), '') FROM memberships m JOIN organizations o ON o.id = m.organization_id WHERE m.person_id = $person::uuid AND o.deleted_at IS NULL")?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+/// Live personal paired machines owned by `person`, in id order.
+priv fn personal_machines_in(tx: sql.Tx, person: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let all = tx.scalar<str>(sql"SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM nodes WHERE owner_id = $person::uuid AND revoked_at IS NULL")?
+    if all.is_empty() { [] } else { all.split(",") }
+}
+
+priv fn account_code_head(person: str, orgs: Vec<str>, pprojs: Vec<PrivateProjectRow>, machines: Vec<str>, shared_sids: Vec<str>) -> str {
+    let pids: Vec<str> = []
+    for p in pprojs { pids.push(p.id.clone()) }
+    "acct:$person|orgs:${std.text.join(orgs, ",")}|pprojs:${std.text.join(pids, ",")}|m:${std.text.join(machines, ",")}|shared:${std.text.join(shared_sids, ",")}"
+}
+
+priv fn plural_words(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+/// What deleting account `person` would do; `self_delete` distinguishes self-deletion from operator deletion.
+priv fn account_deletion_preview(person: str, self_delete: bool) -> Option<AccountDeletion> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(person) { return .None }
+    let meta = sql"SELECT name, coalesce(login, '') AS login, operator FROM people WHERE id = $person::uuid AND deleted_at IS NULL".query_opt<PersonMeta>()?
+    let .Some(m) = meta else { return .None }
+    let (orgs, sole, last_op, pprojs, psids, shared_sids, machines) = sql.tx({ mut tx =>
+        let orgs = person_orgs_in(tx, person)?
+        let sole = sole_owner_orgs_in(tx, person)?
+        let last_op = is_last_operator_in(tx, person, m.operator)?
+        let pprojs = private_projects_in(tx, person)?
+        let psids = private_sessions_in(tx, person)?
+        let shared_sids = shared_sessions_in(tx, person)?
+        let machines = personal_machines_in(tx, person)?
+        (orgs, sole, last_op, pprojs, psids, shared_sids, machines)
+    })?
+    let codes = account_code_head(person, orgs, pprojs, machines, shared_sids)
+    let busy = ""
+    if !self_delete && m.operator {
+        busy = "an operator's account cannot be deleted by another operator"
+    } else if self_delete && last_op {
+        busy = "this is the server's last enabled operator account"
+    } else if !sole.is_empty() {
+        let names: Vec<str> = []
+        for s in sole { names.push(s.name.clone()) }
+        busy = "sole owner of ${std.text.join(names, ", ")}: add another owner or delete the organization first"
+    }
+    let unsaved: Vec<str> = []
+    let each: Vec<SessionLost> = []
+    for sid in psids {
+        let ws = workspaces_of(sid)?
+        let size = session_size(sid)?
+        let facts = sql.tx({ mut tx => delete_facts(tx, sid)? })?
+        let .Some(f) = facts else { continue }
+        let label = session_label(sid)?
+        if busy.is_empty() && !busy_of(f).is_empty() { busy = "$label: ${busy_of(f)}" }
+        let words = delete_words(f, size, ws.view_of())?
+        each.push(SessionLost { session: sid.clone(), lost: words.clone(), label: label.clone(), unlanded: session_unlanded(sid)? })
+        for w in ws { if unsaved_of(w) { unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}: ${lost_words_of(w)?}") } }
+        codes.push("/${delete_code(sid, f, ws.view_of())}")
+    }
+    let parts: Vec<str> = []
+    if !pprojs.is_empty() { parts.push(plural_words(pprojs.len(), "private project", "private projects")) }
+    if !psids.is_empty() { parts.push(plural_words(psids.len(), "private session", "private sessions")) }
+    if !machines.is_empty() { parts.push(plural_words(machines.len(), "personal machine", "personal machines")) }
+    if !shared_sids.is_empty() { parts.push("${plural_words(shared_sids.len(), "shared session", "shared sessions")} stopped and kept for the organization") }
+    let lost = if parts.is_empty() { "the account, its credentials and its logins" } else { "the account, its credentials, its logins, and ${std.text.join(parts, ", ")}" }
+    .Some(AccountDeletion {
+        person: person.clone(),
+        name: m.name,
+        login: m.login,
+        organizations: orgs.len().to_i64(),
+        sole_owner_orgs: sole,
+        last_operator: last_op,
+        private_projects: pprojs.len().to_i64(),
+        private_sessions: psids.len().to_i64(),
+        shared_sessions: shared_sids.len().to_i64(),
+        personal_machines: machines.len().to_i64(),
+        busy,
+        unsaved,
+        lost,
+        code: deletion_code(codes),
+        each,
+    })
+}
+
+/// Preview deleting the caller's own account (`DeleteAccount`).
+pub fn own_account_deletion(g: access.Grant) -> Option<AccountDeletion> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.DeleteAccount { return .None }
+    account_deletion_preview(g.person(), true)?
+}
+
+/// Preview deleting account `person` as the operator (`OperatorRead` or `OperatorWrite`).
+pub fn operator_person_deletion(g: access.Grant, person: str) -> Option<AccountDeletion> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorRead && g.action() != access.Action.OperatorWrite { return .None }
+    account_deletion_preview(person, false)?
+}
+
+/// Permanently deletes the caller's own account (`DeleteAccount`).
+pub fn delete_own_account(g: access.Grant, code: str, discard_unsaved: bool, session_words: str) -> AccountDeleted needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.DeleteAccount { return AccountDeleted.NotFound }
+    delete_account_tx(g, g.person(), true, code, discard_unsaved, session_words)?
+}
+
+/// The operator permanently deletes non-operator account `person` (`OperatorWrite`).
+pub fn operator_delete_person(g: access.Grant, person: str, code: str, discard_unsaved: bool, session_words: str) -> AccountDeleted needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.OperatorWrite || !is_uuid_text(person) { return AccountDeleted.NotFound }
+    delete_account_tx(g, person, false, code, discard_unsaved, session_words)?
+}
+
+priv fn delete_account_tx(g: access.Grant, person: str, self_delete: bool, code: str, discard_unsaved: bool, session_words: str) -> AccountDeleted needs { sql.Db } fails { sql.Error } {
+    let by = g.person()
+    let .Some(shown) = account_deletion_preview(person, self_delete)? else { return AccountDeleted.NotFound }
+    sql.tx({ mut tx =>
+        // Serialize account deletions against concurrent self-deletes of the last two operators.
+        let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(7004)")?
+        // Lock in canonical order: private sessions (by id) -> private projects (by id) ->
+        // organizations (by id) -> target person -> hold/hold_operator -> worktrees -> workspaces.
+        let psids = private_sessions_in(tx, person)?
+        for sid in psids {
+            let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid AND deleted_at IS NULL FOR UPDATE")? else { return AccountDeleted.Changed }
+        }
+        let pprojs = private_projects_in(tx, person)?
+        for p in pprojs {
+            let pid = p.id.clone()
+            let .Some(_) = tx.scalar_opt<bool>(sql"SELECT shared FROM projects WHERE id = $pid::uuid AND deleted_at IS NULL FOR UPDATE")? else { return AccountDeleted.Changed }
+        }
+        let orgs = person_orgs_in(tx, person)?
+        for oid in orgs {
+            if !org_lock(tx, oid)? { return AccountDeleted.Changed }
+        }
+        // For self-delete, lock the person row FOR UPDATE before `hold` (which takes FOR SHARE on
+        // the same row) to avoid a FOR SHARE -> FOR UPDATE lock upgrade. For operator-delete,
+        // verify `hold_operator` first (matching `disable_person`), then lock the target row.
+        let target: PersonMeta = if self_delete {
+            let .Some(t) = tx.query_opt<PersonMeta>(sql"SELECT name, coalesce(login, '') AS login, operator FROM people WHERE id = $person::uuid AND deleted_at IS NULL FOR UPDATE")? else { return AccountDeleted.NotFound }
+            if !hold(tx, g)? { return AccountDeleted.NotFound }
+            t
+        } else {
+            if !hold_operator(tx, g)? { return AccountDeleted.NotFound }
+            let .Some(t) = tx.query_opt<PersonMeta>(sql"SELECT name, coalesce(login, '') AS login, operator FROM people WHERE id = $person::uuid AND deleted_at IS NULL FOR UPDATE")? else { return AccountDeleted.NotFound }
+            t
+        }
+        if !self_delete && target.operator { return AccountDeleted.Operator }
+        // Re-read sets under the locks to detect any concurrent creation or membership change.
+        let psids_now = private_sessions_in(tx, person)?
+        if psids_now != psids { return AccountDeleted.Changed }
+        let pprojs_now = private_projects_in(tx, person)?
+        if pprojs_now.len() != pprojs.len() { return AccountDeleted.Changed }
+        for i in 0u64..pprojs.len() { if pprojs_now[i].id != pprojs[i].id { return AccountDeleted.Changed } }
+        let orgs_now = person_orgs_in(tx, person)?
+        if orgs_now != orgs { return AccountDeleted.Changed }
+        let sole = sole_owner_orgs_in(tx, person)?
+        if !sole.is_empty() { return AccountDeleted.SoleOwner { orgs: sole } }
+        if self_delete && target.operator {
+            // Lock enabled operator rows in id order as an extra guard alongside advisory lock 7004.
+            let _ = tx.query_as<IdRow>(sql"SELECT id::text AS id FROM people WHERE operator AND disabled_at IS NULL AND deleted_at IS NULL ORDER BY id FOR UPDATE")?
+            if is_last_operator_in(tx, person, true)? { return AccountDeleted.LastOperator }
+        }
+        let machines = personal_machines_in(tx, person)?
+        let shared_sids = shared_sessions_in(tx, person)?
+        let codes = account_code_head(person, orgs, pprojs, machines, shared_sids)
+        let locked: Vec<(str, Vec<WsRow>)> = []
+        let unsaved: Vec<str> = []
+        for sid in psids {
+            let .Some(f) = delete_facts(tx, sid)? else { return AccountDeleted.Changed }
+            if !busy_of(f).is_empty() { return AccountDeleted.Busy { why: "${session_label(sid)?}: ${busy_of(f)}" } }
+            let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $sid::uuid FOR UPDATE")?
+            let select = ws_select_text()
+            let ws = tx.query_as<WsRow>(sql"${sql.frag(select)} WHERE session_id = $sid::uuid ORDER BY node_id, inc DESC FOR UPDATE")?
+            let label = session_label(sid)?
+            for w in ws { if unsaved_of(w) { unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}") } }
+            codes.push("/${delete_code(sid, f, ws.view_of())}")
+            locked.push((sid.clone(), ws))
+        }
+        if deletion_code(codes) != code || code != shown.code { return AccountDeleted.Changed }
+        if !unsaved.is_empty() && !discard_unsaved { return AccountDeleted.Unsaved { what: unsaved } }
+        // Delete private sessions and private projects atomically.
+        let deleted_sids: Vec<str> = []
+        for (sid, ws) in locked {
+            let lost = session_lost(shown.each, sid)
+            delete_session_in(tx, by, sid, ws, lost, session_words)?
+            deleted_sids.push(sid.clone())
+        }
+        for p in pprojs {
+            let pid = p.id.clone()
+            let p_org = p.org.clone()
+            let _ = tx.exec(sql"UPDATE projects SET deleted_at = now(), deleted_by = $by::uuid, name = '', hidden_xid = pg_current_xact_id() WHERE id = $pid::uuid")?
+            let _ = tx.exec(sql"DELETE FROM project_keys WHERE project_id = $pid::uuid")?
+            let _ = drop_project_env(tx, pid)?
+            audit(tx, p_org, by, api.AuditAction.ProjectDeleted, pid, sql"jsonb_build_object('reason', 'account_deleted')")?
+        }
+        // Record audit rows in each organization before removing memberships, plus server-level.
+        let actor_kind = if self_delete { "self" } else { "operator" }
+        let n_pproj = pprojs.len().to_i64()
+        let n_psess = deleted_sids.len().to_i64()
+        let n_mach = machines.len().to_i64()
+        let n_unsaved = unsaved.len().to_i64()
+        for oid in orgs {
+            audit(tx, oid, by, api.AuditAction.AccountDeleted, person, sql"jsonb_build_object('by', $actor_kind::text, 'private_projects', $n_pproj::bigint, 'private_sessions', $n_psess::bigint, 'personal_machines', $n_mach::bigint, 'discarded_unsaved', $n_unsaved::bigint)")?
+        }
+        audit(tx, "", by, api.AuditAction.AccountDeleted, person, sql"jsonb_build_object('by', $actor_kind::text, 'private_projects', $n_pproj::bigint, 'private_sessions', $n_psess::bigint, 'personal_machines', $n_mach::bigint, 'discarded_unsaved', $n_unsaved::bigint)")?
+        // Revoke all credentials and collect their ids for immediate stream/terminal cutoff.
+        let creds: Vec<str> = []
+        for k in tx.query_as<IdRow>(sql"UPDATE access_keys SET revoked_at = now(), revoked_why = 'account_deleted' WHERE person_id = $person::uuid AND revoked_at IS NULL RETURNING id::text AS id")? { creds.push("key:${k.id}") }
+        for w in tx.query_as<IdRow>(sql"UPDATE web_sessions SET ended_at = now(), ended_why = 'account_deleted' WHERE person_id = $person::uuid AND ended_at IS NULL RETURNING id::text AS id")? { creds.push("web:${w.id}") }
+        let _ = tx.exec(sql"UPDATE password_resets SET revoked_at = now() WHERE person_id = $person::uuid AND used_at IS NULL AND revoked_at IS NULL")?
+        let _ = tx.exec(sql"UPDATE approvals SET state = 'denied', decided_at = now() WHERE person_id = $person::uuid AND state = 'waiting'")?
+        // Drain and schedule removal of personal paired machines (engine retires standbys, removes
+        // workspaces, and revokes node tokens once empty).
+        let _ = tx.exec(sql"UPDATE nodes SET standby_target = 0, drained_at = coalesce(drained_at, now()), removing_at = coalesce(removing_at, now()), owner_left_at = coalesce(owner_left_at, now()) WHERE owner_id = $person::uuid AND revoked_at IS NULL")?
+        // Erase memberships, external logins, consents, cached model lists, inbox marks and guesses.
+        let _ = tx.exec(sql"DELETE FROM memberships WHERE person_id = $person::uuid")?
+        let _ = tx.exec(sql"DELETE FROM agent_logins WHERE owner_id = $person::uuid")?
+        let _ = tx.exec(sql"DELETE FROM git_logins WHERE owner_id = $person::uuid")?
+        let _ = tx.exec(sql"DELETE FROM git_consents WHERE person_id = $person::uuid")?
+        let _ = tx.exec(sql"DELETE FROM agent_models WHERE person_id = $person::uuid")?
+        let _ = tx.exec(sql"DELETE FROM session_marks WHERE person_id = $person::uuid")?
+        let _ = tx.exec(sql"DELETE FROM pairing_misses WHERE person_id = $person::uuid")?
+        // Anonymize the person tombstone in place so FKs in audit_events and shared sessions hold,
+        // while releasing the login for future registrations.
+        let _ = tx.exec(sql"UPDATE people SET deleted_at = now(), deleted_by = $by::uuid, disabled_at = coalesce(disabled_at, now()), name = 'Deleted account', login = NULL, password_hash = NULL, password_changed_at = NULL, operator = false WHERE id = $person::uuid")?
+        AccountDeleted.Done {
+            private_projects: pprojs.len(),
+            private_sessions: deleted_sids.len(),
+            shared_sessions: shared_sids.len(),
+            personal_machines: machines.len(),
+            credentials: creds,
+            deleted_sessions: deleted_sids,
+        }
+    })?
+}

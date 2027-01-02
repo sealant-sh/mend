@@ -7,11 +7,11 @@ namespace mend.server
 /// Whether `r` is one of the routes answered here.
 pub fn is_people_route(r: api.Route) -> bool {
     match r {
-        .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .UseReset | .LookInvitation | .AcceptInvitation
+        .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .AccountDeletion | .DeleteAccount | .UseReset | .LookInvitation | .AcceptInvitation
         | .GetOrg | .RenameOrg | .FirstRun | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .RenameProject | .TakeOver | .NetworkPolicy | .SetNetwork | .ListKeys | .CreateKey | .RevokeKey
         | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
-        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable => true,
+        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorPersonDeletion | .OperatorDeletePerson => true,
         _ => false,
     }
 }
@@ -49,6 +49,7 @@ pub fn people_access(r: api.Route) -> RouteAccess {
         .RenameOrg => .Asks { action: .RenameOrg, subject: .Caller },
         .SwitchOrg => .Asks { action: .SwitchOrg, subject: .Caller },
         .ChangePassword => .Asks { action: .ChangePassword, subject: .Caller },
+        .AccountDeletion | .DeleteAccount => .Asks { action: .DeleteAccount, subject: .Caller },
         .CreateInvitation => .Asks { action: .Invite, subject: .Caller },
         .ListInvitations => .Asks { action: .ListInvites, subject: .Caller },
         .RevokeInvitation => .Asks { action: .RevokeInvite, subject: .Caller },
@@ -66,8 +67,8 @@ pub fn people_access(r: api.Route) -> RouteAccess {
         .ListKeys => .Asks { action: .ListKeys, subject: .Caller },
         .CreateKey => .Asks { action: .CreateKey, subject: .Caller },
         .RevokeKey => .Asks { action: .RevokeKey, subject: .Caller },
-        .OperatorOrgs | .OperatorPeople => .Asks { action: .OperatorRead, subject: .Caller },
-        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable => .Asks { action: .OperatorWrite, subject: .Caller },
+        .OperatorOrgs | .OperatorPeople | .OperatorPersonDeletion => .Asks { action: .OperatorRead, subject: .Caller },
+        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson => .Asks { action: .OperatorWrite, subject: .Caller },
         _ => RouteAccess.Open,
     }
 }
@@ -125,6 +126,25 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
             let ended = store.set_password(a.person, h, web_id(a), a.person, "changed")?
             end_streams(ended)
             json_reply(200, api.Done { result: "changed", detail: "${ended.len()} other sign-ins ended" })
+        },
+        .AccountDeletion => {
+            let .Some(p) = store.own_account_deletion(g)? else { return not_found() }
+            json_reply(200, account_deletion_view(p))
+        },
+        .DeleteAccount => {
+            let d = match move read_body<api.AccountDeletionDraft>(req) { .Ok(d) => d, .Err(r) => return r }
+            if d.code.len() > 16 { return error_reply(400, "invalid", "a code") }
+            if d.password.expose().len() > api.MAX_PASSWORD_BYTES { return error_reply(400, "invalid", "a password has at most ${api.MAX_PASSWORD_BYTES} bytes") }
+            let .Some(acct) = store.account_of(a.person)? else { return not_found() }
+            if !acct.password_hash.is_empty() {
+                if !Hub.hash_begin(HASH_SLOTS) { return busy_hashing() }
+                let checked = checked_password(d.password, acct.password_hash)
+                Hub.hash_end()
+                if checked == Checked.Unable { return short_of_memory("server.auth.delete_account") }
+                if checked != Checked.Right && checked != Checked.RightOld { return error_reply(403, "wrong_password", "that is not your current password") }
+            }
+            let res = store.delete_own_account(g, d.code, d.discard_unsaved, "the account was deleted; its private sessions are deleted with it.")?
+            account_deleted_outcome(a.person, res, true)?
         },
         .GetOrg => {
             let members: Vec<api.Member> = []
@@ -353,7 +373,81 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
                 .NotFound => not_found(),
             }
         },
+        .OperatorPersonDeletion => {
+            let pid = req.param(0) ?? ""
+            if !api.is_uuid(pid) { return not_found() }
+            let .Some(p) = store.operator_person_deletion(g, pid)? else { return not_found() }
+            json_reply(200, account_deletion_view(p))
+        },
+        .OperatorDeletePerson => {
+            let pid = req.param(0) ?? ""
+            if !api.is_uuid(pid) { return not_found() }
+            let d = match move read_body<api.DeletionDraft>(req) { .Ok(d) => d, .Err(r) => return r }
+            if d.code.len() > 16 { return error_reply(400, "invalid", "a code") }
+            let res = store.operator_delete_person(g, pid, d.code, d.discard_unsaved, "the account was deleted by the operator; its private sessions are deleted with it.")?
+            account_deleted_outcome(pid, res, false)?
+        },
         _ => not_found(),
+    }
+}
+
+priv fn account_deletion_view(p: store.AccountDeletion) -> api.AccountDeletion {
+    let sole: Vec<api.SoleOwnerOrg> = []
+    for s in p.sole_owner_orgs { sole.push(api.SoleOwnerOrg { id: s.id.clone(), name: s.name.clone() }) }
+    api.AccountDeletion {
+        person: p.person.clone(),
+        name: p.name.clone(),
+        login: p.login.clone(),
+        organizations: p.organizations.to_u64(),
+        sole_owner_orgs: sole,
+        last_operator: p.last_operator,
+        private_projects: p.private_projects.to_u64(),
+        private_sessions: p.private_sessions.to_u64(),
+        shared_sessions: p.shared_sessions.to_u64(),
+        personal_machines: p.personal_machines.to_u64(),
+        busy: p.busy.clone(),
+        unsaved: p.unsaved.clone(),
+        lost: p.lost.clone(),
+        code: p.code.clone(),
+    }
+}
+
+priv fn account_deleted_outcome(person: str, res: store.AccountDeleted, clear_cookie: bool) -> http.Outcome needs { std.Log, sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
+    match res {
+        .Done { private_projects, private_sessions, shared_sessions, personal_machines, credentials, deleted_sessions } => {
+            std.Log.log(.Info, "server.deletion", "an account was deleted", [.Str(telemetry.OUTCOME, "deleted"), .Uint(telemetry.COUNT, private_projects)])
+            end_streams(credentials)
+            let _ = Hub.end_access(person, "", "")
+            Hub.stop_person_terminals(person, "access", now_ms())
+            for sid in deleted_sessions { Hub.changed(sid) }
+            let stopped = store.stop_sessions_without_access(1_000)?
+            for st in stopped { Hub.changed(st.session) }
+            Hub.tokens_changed()
+            Hub.kick()
+            let body = api.AccountDeleted {
+                private_projects,
+                private_sessions,
+                shared_sessions_stopped: shared_sessions,
+                personal_machines,
+            }
+            if clear_cookie {
+                let w = Hub.web()
+                .Reply(http.Response.json(200, body).with_header("Set-Cookie", set_cookie(session_cookie_name(w.secure), std.Redacted.new(""), 0, w.secure)))
+            } else {
+                json_reply(200, body)
+            }
+        },
+        .SoleOwner { orgs } => {
+            let names: Vec<str> = []
+            for o in orgs { names.push(o.name.clone()) }
+            conflict("sole_owner", "cannot delete this account: it is the sole owner of ${std.text.join(names, ", ")}. Add another owner or delete the organization first")
+        },
+        .LastOperator => conflict("last_operator", "cannot delete this account: it is the server's last enabled operator"),
+        .Operator => conflict("operator", "an operator's account cannot be deleted here"),
+        .Changed => conflict("changed", "the account changed since the deletion preview was shown: preview the deletion again and confirm the new code"),
+        .Busy { why } => conflict("busy", why),
+        .Unsaved { what } => conflict("unsaved", "a workspace holds work that is not saved, which would go: ${std.text.join(what, "; ")}. Stop its session so it saves, or confirm again with discard_unsaved"),
+        .NotFound => not_found(),
     }
 }
 

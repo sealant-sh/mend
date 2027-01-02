@@ -65,6 +65,7 @@ const SAYS: Readonly<Record<string, (e: AuditEvent, d: Detail) => string>> = {
   },
   "account.disabled": (e) => `disabled the account of ${someone(e)}, as the server's operator.`,
   "account.enabled": (e) => `enabled the account of ${someone(e)} again, as the server's operator.`,
+  "account.deleted": (e, d) => (text(d, "by") === "operator" ? `deleted the account of ${someone(e)}, as the server's operator.` : "deleted their account."),
   "access_key.created": (_e, d) => {
     const how = text(d, "by") === "invitation" ? " when they joined" : text(d, "by") === "approval" ? " by approving mend login" : "";
     const key = text(d, "name") === "" ? "an access key" : `the access key “${text(d, "name")}”`;

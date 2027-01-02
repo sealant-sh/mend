@@ -446,5 +446,5 @@ pub fn settle_restored() -> bool needs { sql.Db } fails { sql.Error } {
 
 /// How many organizations the server has: with one, a page need not name it.
 pub fn org_count() -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"SELECT count(*)::bigint FROM organizations".scalar<i64>()?
+    sql"SELECT count(*)::bigint FROM organizations WHERE deleted_at IS NULL".scalar<i64>()?
 }

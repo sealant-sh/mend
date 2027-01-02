@@ -289,6 +289,52 @@ pub struct ProjectDeleted {
     pub sessions: u64
 }
 
+/// An organization that a person is the sole owner of, blocking account deletion until another
+/// owner is added or the organization is deleted.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct SoleOwnerOrg {
+    pub id: str
+    pub name: str
+}
+
+/// `GET /auth/me/deletion` and `GET /operator/people/{id}/deletion`: what deleting the account
+/// would do, and the code that confirms it.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct AccountDeletion {
+    pub person: str
+    pub name: str
+    @std.Json(omit_empty) pub login: str = ""
+    pub organizations: u64
+    pub sole_owner_orgs: Vec<SoleOwnerOrg> = []
+    pub last_operator: bool = false
+    pub private_projects: u64
+    pub private_sessions: u64
+    pub shared_sessions: u64
+    pub personal_machines: u64
+    @std.Json(omit_empty) pub busy: str = ""
+    pub unsaved: Vec<str> = []
+    pub lost: str
+    pub code: str
+}
+
+/// `POST /auth/me/deletion`: confirm deleting one's own account with `code` from the preview and
+/// the current password (held in `std.Redacted`; schema written by hand in `secrets.blood`).
+@derive(std.Json, Show)
+pub struct AccountDeletionDraft {
+    pub code: str
+    pub discard_unsaved: bool = false
+    pub password: std.Redacted<str> = std.Redacted.new("")
+}
+
+/// What an account deletion did.
+@derive(Copy, std.Json, std.JsonSchema, Eq, Show)
+pub struct AccountDeleted {
+    pub private_projects: u64
+    pub private_sessions: u64
+    pub shared_sessions_stopped: u64
+    pub personal_machines: u64
+}
+
 /// Why an address change is refused before anything is asked, or "".
 pub fn AddressDraft.problem(d: AddressDraft) -> str {
     if d.repository < 1 || d.repository > MAX_REPOSITORIES { return "no project has a repository ${d.repository}" }
