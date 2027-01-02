@@ -210,13 +210,16 @@ priv fn setting_reply(mut s: State, r: std.json.DocNode, mut out: Output) {
     let said = optional_text(r, "error")
     let why = if said.is_empty() { "Claude gave no reason" } else { said }
     let answer = r.get("response")
+    // The baseline's answer is kept even when stopping: it is taken once per process, and "" goes
+    // back to it later.
+    if st.steps[st.at] == Step.Baseline && ok && answer is .Some(a) && a.is_object() && a.get("applied") is .Some(p) && p.is_object() {
+        s.base_model = optional_text(p, "model")
+        s.base_effort = optional_text(p, "effort")
+    }
     if s.stopping { return unsent(mut s, st, "", mut out) }
     match st.steps[st.at] {
         // What it applies on its own, kept once; unknown, "" goes back by `set_model "default"`.
-        .Baseline => if ok && answer is .Some(a) && a.is_object() && a.get("applied") is .Some(p) && p.is_object() {
-            s.base_model = optional_text(p, "model")
-            s.base_effort = optional_text(p, "effort")
-        },
+        .Baseline => (),
         .Model => {
             if !ok { return unsent(mut s, st, "Claude didn't take the model ${st.alias}: $why. The prompt was not sent.", mut out) }
             st.resolved = if answer is .Some(a) && a.is_object() { optional_text(a, "model") } else { "" }
