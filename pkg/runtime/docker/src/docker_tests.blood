@@ -38,6 +38,17 @@ test "a container has no network, one directory of this machine read-only, and g
     assert a[image - 1] == GUEST_PATH && a[image - 2] == "--entrypoint"
     assert a[image + 1] == "serve"
     assert a.contains("--proxy-socket") && a.contains(PROXY_SOCKET) && a.contains("sh.mend.net=proxy")
+    // Default Config caps are non-zero, and create_args pairs --memory with equal --memory-swap.
+    let dc = Config { owner: "n1" }
+    assert dc.memory_mib == DEFAULT_MEMORY_MIB && dc.memory_mib > 0 && dc.cpus == DEFAULT_CPUS && dc.cpus > 0
+    let capped = runtime.Spec { id: "ws-1", image: "mend-base:dev", guest: "/opt/mend-guest", memory_mib: dc.memory_mib, cpus: dc.cpus }
+    let ca = create_args("n1", capped, "/run/user/1000/mend/ws-1/out")
+    let mi = ca.find_index { x => x == "--memory" } ?? 0
+    let si = ca.find_index { x => x == "--memory-swap" } ?? 0
+    let ci = ca.find_index { x => x == "--cpus" } ?? 0
+    assert mi > 0 && ca[mi + 1] == "${DEFAULT_MEMORY_MIB}m"
+    assert si > 0 && ca[si + 1] == "${DEFAULT_MEMORY_MIB}m"
+    assert ci > 0 && ca[ci + 1] == "$DEFAULT_CPUS"
 }
 
 test "only this owner's containers are read as workspaces" {

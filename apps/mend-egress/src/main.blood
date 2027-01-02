@@ -80,6 +80,11 @@ priv fn listen_dns(mut p: Proxy, addr: str) needs { std.Log, std.sys.Net, std.sy
 priv fn take_listeners(mut p: Proxy, path: str) needs { std.Log, std.sys.Net, std.sys.Poll, linux.Sys } fails { Trouble } {
     let fd = linux.Sys.unix_connect(linux.cpath(path).view_of())
     if fd < 0 { fail Trouble { message: "listeners_from: cannot reach $path (errno ${-fd})" } }
+    let me = (std.os.current_euid() ?? 4294967295).to_i64()
+    if linux.Sys.peer_uid(fd) != me || linux.Sys.peer_same_userns(fd) != 1 {
+        let _ = linux.Sys.close(fd)
+        fail Trouble { message: "listeners_from: $path is not owned by this user in this user namespace" }
+    }
     let sent = linux.Sys.send_all(fd, std.bytes.of_str("listeners\n").view_of(), 5_000)
     let got: Option<linux.Message> = if sent < 0 { .None } else { (try linux.recv_message(fd, 10_000)).ok() ?? .None }
     let _ = linux.Sys.close(fd)
@@ -173,8 +178,12 @@ priv fn serve(config_path: str, admin_path: str, trace: str = "") -> u8 needs { 
         if !p.config.listeners_from.is_empty() { take_listeners(mut p, p.config.listeners_from.clone())? }
         if !p.config.explicit_unix.is_empty() { listen_unix(mut p, p.config.explicit_unix.clone())? }
         p.pid = std.sys.Process.pid()
-        // A socket left by a proxy that died goes; the admin socket is this user's alone.
-        if std.sys.Fs.exists(admin_path) ?? false { let _ = try std.sys.Fs.remove(admin_path) }
+        // Only a socket left by a proxy that died goes; anything else at admin_path is refused.
+        let ast = try std.sys.Fs.lstat(admin_path)
+        if ast is .Ok(m) {
+            if (m.mode.to_u32() & 0o170000) != 0o140000 { fail Trouble { message: "admin: $admin_path is there and is not a socket" } }
+            std.sys.Fs.remove(admin_path) catch { _ => fail Trouble { message: "admin: cannot remove the old socket at $admin_path" } }
+        }
         let admin = std.sys.Unix.listen_with_mode(admin_path, 64, 384) catch { _ => fail Trouble { message: "cannot listen on $admin_path" } }
         let araw = std.os.into_raw(move admin)
         if !net_nonblocking(araw) { fail Trouble { message: "admin: non-blocking" } }

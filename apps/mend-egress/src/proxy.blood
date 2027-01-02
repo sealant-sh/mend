@@ -416,6 +416,13 @@ priv fn decide_ttcp(mut p: Proxy, mut c: Conn, now: u64) needs { std.sys.Net, os
             deny(mut c, "not_allowed")
             return close(mut c, "not_allowed")
         }
+        // An intercepted host:port (brokered secret, Git binding, or Restricted method/path rule)
+        // must speak TLS with verified SNI so HTTP rules are enforced; never fall through to raw TCP.
+        let intercepted = match p.control.policy { .Some(pol) => pol.intercepts(host, dst.port), .None => false }
+        if intercepted {
+            deny(mut c, "not_tls")
+            return close(mut c, "not_tls")
+        }
         c.host = host
     }
     route(mut p, mut c, .Some(dst.ip), now)

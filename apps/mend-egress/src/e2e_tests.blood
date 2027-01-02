@@ -541,6 +541,15 @@ test "under restricted access a port the policy names opens nothing new" {
         let _ = send_all(w, std.bytes.of_str("GET /hello HTTP/1.1\r\nHost: web.test\r\nConnection: close\r\n\r\n"))
         check(mut f, closed_within(w, 5000), "plain TCP on a bound port to an address no allowed name gave is closed")
         net_close(w)
+        // Even after DNS records api.test's IP in `p.recent`, staying silent past PEEK_MS (400 ms)
+        // on an intercepted non-443 port must be refused (not_tls), never falling through to raw TCP.
+        let (rc_dns, ips) = dns_ask(r, "api.test", egress.DNS_A)
+        check(mut f, rc_dns == egress.RCODE_OK && !ips.is_empty(), "DNS resolved api.test: rcode=$rc_dns")
+        let silent = dial_local(r.ports.transparent_tcp)
+        let _ = send_all(silent, to_https.view_of())
+        check(mut f, closed_within(silent, 2500), "silent client past PEEK_MS on intercepted non-443 port is closed")
+        net_close(silent)
+        check(mut f, proxy_log(r).contains("not_tls"), "proxy logged not_tls for silent non-443 intercepted client")
         let out = finish_test(r, f)
         assert out == ""
     }

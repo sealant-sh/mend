@@ -2,7 +2,6 @@
 # Rule, file, function and the code, tab-separated, so moving a line does not change it.
 # This file only shrinks: fix or mark a new finding at its place. `gates.py lint --update` drops gone ones.
 silent_try_discard	apps/mend-capture/src/main.blood	mendcap.say	try std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())
-silent_try_discard	apps/mend-egress/src/main.blood	proxy.serve	try std.sys.Fs.remove(admin_path)
 silent_try_discard	apps/mend-egress/src/main.blood	proxy.serve	try std.sys.Poll.register_fd(mut p.poller, sfd, std.sys.Token { raw: 9 }, std.sys.Interest.of(.Readable))
 silent_try_discard	apps/mend-egress/src/main.blood	proxy.serve	try std.sys.Signals.close(move signals)
 silent_try_discard	apps/mend-egress/src/main.blood	proxy.usage	try std.sys.Stdio.write_err_bytes(std.bytes.of_str(USAGE).view_of())

@@ -409,7 +409,7 @@ pub fn Policy.restricted_name(p: Policy, name: str) -> bool {
         if r.host == name { return true }
     }
     for s in p.secrets {
-        if s.hosts.contains(name) { return true }
+        if s.opens && s.hosts.contains(name) { return true }
     }
     for g in p.git {
         if g.host == name { return true }

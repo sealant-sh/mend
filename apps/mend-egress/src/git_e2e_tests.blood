@@ -290,3 +290,28 @@ test "a 401 to a fetch with no login and a move of a bound repository reach git 
         assert finish_test(r, f) == ""
     }
 }
+
+@tag("egress")
+test "multiple Git bindings on one host redact every binding's echoed login" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("git multi-binding redaction") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        check(mut f, make_forge(r), "the forge's repositories were made")
+        let basic = git_basic()
+        // Binding 0 has no login (public repo); binding 1 carries the real token on the same host:port.
+        let policy = "{\"mode\": \"restricted\", \"revision\": 1, ${ca_json(r)}, \"git\": [{\"id\": \"git0\", \"host\": \"git.test\", \"port\": ${r.inet.https}, \"repos\": [\"/smart/open/pub.git\"], \"authorization\": \"\"}, {\"id\": \"git1\", \"host\": \"git.test\", \"port\": ${r.inet.https}, \"repos\": [\"/smart/private/app.git\"], \"authorization\": \"$basic\"}]}"
+        let (code, body) = load(r, policy)
+        check(mut f, code == "200", "policy loaded: $code $body")
+        let base = "https://git.test:${r.inet.https}/smart"
+        let ws = "--cacert ${r.dir}/ws-ca.pem"
+        let res = curl(r, "$ws '$base/private/app.git/info/refs?service=git-upload-pack'")
+        check(mut f, res.code == "200", "fetch of second binding succeeded: $res")
+        check(mut f, res.headers.contains("X-Echo: ${egress.GIT_ECHO}"), "second binding's echoed login was redacted: ${res.headers}")
+        check(mut f, !res.headers.contains(GIT_TOKEN) && !res.headers.contains(basic) && !res.body.contains(GIT_TOKEN), "second binding's login never leaked to workspace")
+        assert finish_test(r, f) == ""
+    }
+}

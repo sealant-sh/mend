@@ -99,6 +99,8 @@ pub fn docker_config(root: str, node: str) -> runtime.docker.Config needs { std.
         root: std.path.join(base, "workspaces")
         sockets
         egress: egress_config()?
+        memory_mib: number_var("MEND_NODE_DOCKER_MEMORY_MIB", runtime.docker.DEFAULT_MEMORY_MIB, 262_144)?
+        cpus: number_var("MEND_NODE_DOCKER_CPUS", runtime.docker.DEFAULT_CPUS.to_u64(), 128)?.to_u32()
         // `off`: every guest stays on `docker exec`, as before the socket.
         guest_socket: (std.sys.Env.var("MEND_NODE_GUEST_SOCKET") ?? "") != "off"
     }
