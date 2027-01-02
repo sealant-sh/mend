@@ -37,8 +37,8 @@
     - text: DAY
   - region "Who sees it":
     - heading "Who sees it" [level=2]
-    - paragraph: Shared with everyone in the organization
-    - text: Everyone in the organization sees it and reads its sessions.
+    - paragraph: Everyone in the organization sees it
+    - text: They can read its sessions too. Turn this off and only the person who added it sees it.
     - switch "Shared with everyone in the organization" [checked]
   - region "Network":
     - heading "Network" [level=2]

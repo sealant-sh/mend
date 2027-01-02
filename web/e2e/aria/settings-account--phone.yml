@@ -2,7 +2,6 @@
   - link "Back to Settings":
     - /url: /settings
   - paragraph: Account
-  - paragraph: Account
   - heading "Account" [level=1]
   - paragraph: Only you
   - paragraph: Who you are on this server, and what you sign in with.

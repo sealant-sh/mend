@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ANSI_DARK, ANSI_LIGHT, ansiFor, Backlog, closeWords, contrast, drops, endedWords, type Give, MAX_HELD, PIECE, readControl, RECONNECT_MS, reconnectWait, usefulTitle, WINDOW } from "./terminal.ts";
+import { ANSI_DARK, ANSI_LIGHT, ansiFor, Backlog, closeWords, contrast, drops, endedWords, type Give, MAX_HELD, passes, PIECE, readControl, RECONNECT_MS, reconnectWait, usefulTitle, WINDOW } from "./terminal.ts";
 
 describe("the terminal's colours", () => {
   // The console's backgrounds, and near them: a page a shade off white or black reads the same.
@@ -147,5 +147,19 @@ describe("a line that drops", () => {
   it("is tried again at once, then after growing waits, within a minute", () => {
     expect([0, 1, 2, 3, 4, 5, 9].map(reconnectWait)).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000]);
     expect(RECONNECT_MS).toBe(60_000);
+  });
+});
+
+describe("which refused attach is another try", () => {
+  const refused = (status: number, code: string) => ({ kind: "refused", status, code, message: "", retryAfter: null }) as const;
+  it("tries again on no answer, a workspace not running yet, a server busy (503) or asking for fewer (429)", () => {
+    expect(passes({ kind: "unreachable" })).toBe(true);
+    expect(passes({ kind: "unreadable", status: 502 })).toBe(true);
+    expect(passes(refused(409, "not_running"))).toBe(true);
+    expect(passes(refused(503, "unavailable"))).toBe(true);
+    expect(passes(refused(429, "slowed"))).toBe(true);
+  });
+  it("ends on what the server said of the terminal or the person", () => {
+    for (const [status, code] of [[404, "no_terminal"], [403, "not_owner"], [409, "stand_in"], [409, "too_many"], [401, "unauthorized"], [500, "internal"]] as const) expect(passes(refused(status, code))).toBe(false);
   });
 });

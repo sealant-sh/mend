@@ -571,10 +571,10 @@ function TerminalPane({ n, session, attach, runs, visible, phase, endsOnPurpose,
     }
     if (!t.ok) {
       if (how !== "again") handlers.current.onPhase({ kind: "failed", words: t.words, code: t.code });
-      // Attaching again: the server not there yet, or there before its machine is (a server
-      // started again hears its nodes' hellos first), is another try; a terminal gone, access gone
-      // are said, in their words, over the last screen.
-      else if (t.code === "" || t.code === "not_running") tried();
+      // Attaching again: the server not there yet, there before its machine is, or busy just now
+      // (`passes`), is another try; a terminal gone, access gone are said, in their words, over
+      // the last screen.
+      else if (t.passes) tried();
       else if (t.code === "no_terminal") end({ kind: "ended", words: ENDED_WHILE_LOST, why: null }, ENDED_WHILE_LOST.title);
       else end({ kind: "ended", words: t.words, why: t.code === "not_owner" ? "access" : null }, t.words.title);
       return;

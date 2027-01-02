@@ -2,11 +2,12 @@ import { InlineAlert } from "@mend/ui/components/banner";
 import { Lump } from "@mend/ui/components/lump";
 import { PromptInput } from "@mend/ui/components/prompt-input";
 import { Button } from "@mend/ui/components/ui/button";
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { newOperation } from "#/api/client.ts";
 import type { SessionSummary } from "#/api/generated.ts";
-import { interruptTurn, sendPrompt } from "#/api/routes.ts";
+import { getSession, interruptTurn, sendPrompt } from "#/api/routes.ts";
 import { ChangeView } from "#/components/change-view.tsx";
 import { TerminalView } from "#/components/terminal-view.tsx";
 import { SavesView } from "#/components/saves-view.tsx";
@@ -15,10 +16,12 @@ import { ConversationView } from "#/components/conversation.tsx";
 import { GitConsent } from "#/components/git-consent.tsx";
 import { useInbox } from "#/components/inbox-provider.tsx";
 import { PhoneBack, PhoneBackBar } from "#/components/phone-tabs.tsx";
-import { NotFoundScreen, QueryPending } from "#/components/route-screens.tsx";
+import { NotFoundScreen, QueryError, QueryPending } from "#/components/route-screens.tsx";
 import { lumpOf } from "#/components/sidebar-inbox.tsx";
 import { busy, type Conversation, oldestOpen, type Turn } from "#/lib/conversation.ts";
 import { loadDraft, saveDraft } from "#/lib/drafts.ts";
+import { failureOf, read } from "#/lib/queries.ts";
+import { startedOf } from "#/lib/started.ts";
 import { landingOf, type Reader, saveOf, stateWord, titleOf } from "#/lib/inbox.ts";
 import { useLiveSession } from "#/lib/use-live-session.ts";
 import { useWide } from "#/lib/wide.ts";
@@ -59,11 +62,51 @@ const lastTurn = (c: Conversation): Turn | undefined => [...c.turns.values()].at
 export function SessionPage({ id, me }: { readonly id: string; readonly me: Reader }) {
   const inbox = useInbox();
   const s = inbox.sessions.get(id);
-  if (s === undefined) {
+  // The session's own read, while the list hasn't it: a session just started reaches the list a
+  // moment after its page opens, so only this read's answer makes it a missing one.
+  const own = useQuery({ queryKey: ["session", id], queryFn: () => read(getSession(id)), enabled: s === undefined, retry: false });
+  if (s !== undefined) return <SessionView s={s} me={me} />;
+  if (own.isError) {
+    const f = failureOf(own.error);
     // Not among those the person sees: as a missing one (docs/blood-access.md). Either way, a way back.
-    return <PhoneBackBar to="/" label="Inbox">{inbox.status === "loading" ? <QueryPending what="the session" /> : <NotFoundScreen />}</PhoneBackBar>;
+    if (f.kind === "refused" && (f.status === 404 || f.status === 403)) return <PhoneBackBar to="/" label="Inbox"><NotFoundScreen /></PhoneBackBar>;
+    return (
+      <PhoneBackBar to="/" label="Inbox">
+        <div className="mx-auto w-full max-w-conversation px-5 py-10">
+          <QueryError failure={f} what="the session" retry={() => void own.refetch()} retrying={own.isFetching} />
+        </div>
+      </PhoneBackBar>
+    );
   }
-  return <SessionView s={s} me={me} />;
+  const started = startedOf(id);
+  if (started === undefined && own.data === undefined) return <PhoneBackBar to="/" label="Inbox"><QueryPending what="the session" /></PhoneBackBar>;
+  return <SessionStarting title={started?.title ?? own.data?.session.title ?? ""} project={started?.project ?? ""} agent={started?.agent ?? own.data?.session.agent ?? ""} starting={started !== undefined} />;
+}
+
+/**
+ * A session the server has and the list hasn't yet: its header as it will be, what the person
+ * typed, and Starting when this tab started it. The whole page follows as the list brings it.
+ */
+function SessionStarting({ title, project, agent, starting }: { readonly title: string; readonly project: string; readonly agent: string; readonly starting: boolean }) {
+  const meta = [project, AGENT_NAMES[agent] ?? agent].filter((m) => m !== "").join(" · ");
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <header className="flex h-header shrink-0 items-center gap-2 border-b px-4 lg:px-6">
+        <PhoneBack to="/" label="Inbox" />
+        <Lump status={starting ? "run" : "idle"} />
+        <div className="min-w-0">
+          <h1 tabIndex={-1} data-page-title className="truncate text-lead font-semibold text-foreground outline-none">
+            {title === "" ? "Untitled session" : title}
+          </h1>
+          {meta === "" ? null : <p className="truncate text-meta text-foreground-2">{meta}</p>}
+        </div>
+        <span className="ml-auto text-row whitespace-nowrap text-foreground-2">{starting ? "Starting" : ""}</span>
+      </header>
+      <div className="mx-auto w-full max-w-conversation px-5 py-6">
+        <QueryPending what="the session" />
+      </div>
+    </div>
+  );
 }
 
 function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reader }) {
@@ -105,6 +148,8 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
   const runs = s.save === "live" && s.state !== "stopped" && s.state !== "stopping";
   const landing = landingOf(s.landing);
   const said = streamWords(live.status);
+  // It waits for a machine: where it could run says why, once, in place of the waiting words.
+  const machineWait = s.state === "waiting" && MACHINE_WAITS.has(s.waiting_reason ?? "");
   const end = useRef<HTMLDivElement>(null);
   const [settled, setSettled] = useState("");
 
@@ -243,7 +288,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
       <>
       <div role="tabpanel" id="panel-conversation" aria-labelledby="tab-conversation" data-scroller className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
         <div className="mx-auto grid w-full max-w-conversation gap-4 px-4 pt-6 pb-4 lg:px-6">
-          {s.state === "waiting" && MACHINE_WAITS.has(s.waiting_reason ?? "") ? <WaitsFor session={s.id} /> : null}
+          {machineWait ? <WaitsFor session={s.id} waiting={c.waiting?.words ?? ""} /> : null}
           {said === null ? null : (
             <p role="status" className="text-meta text-foreground-2">
               {said}
@@ -275,7 +320,7 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
           {/* The Git login question is the owner's alone, where the prompt waits; anyone else reads the words it waits with. */}
           {mine && s.waiting_on === "git_consent" ? (
             <GitConsent projectId={s.project_id} />
-          ) : c.waiting === null ? null : (
+          ) : c.waiting === null || machineWait ? null : (
             <p role="status" className="text-meta text-foreground-2">
               {c.waiting.words}
             </p>

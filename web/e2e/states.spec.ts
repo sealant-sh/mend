@@ -477,6 +477,19 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "session-starting",
+    says: "A session just started, before the session list has it: its title and Starting",
+    reach: async ({ page, server, ada }) => {
+      await aProject({ server, ada });
+      // The list's feed held back, so the page is seen as it is before the list brings the session.
+      await page.route("**/summaries/feed**", () => new Promise<void>(() => {}));
+      await signIn(page, server, ada);
+      await page.getByLabel("The first prompt").fill("Fix the cart total");
+      await page.getByRole("button", { name: "Start session" }).click();
+      await expect(page.getByText("Starting", { exact: true })).toBeVisible();
+    },
+  },
+  {
     name: "session-conversation",
     says: "A session's conversation: a finished turn with its text and steps, and the next one running",
     reach: async ({ page, server, ada, pg }) => {

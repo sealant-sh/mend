@@ -11,6 +11,7 @@ mend.server.a drain's stop goes after its login's withdrawal, drained by the sto
 mend.server.a forge's repository is kept on the machine as the forge lists it for each person: a pull request's head never comes, a second session takes the kept pack, and one the forge refuses gets nothing of it
 mend.server.a host a Restricted workspace is refused is said once in its session, with what an owner can do only where one can, and in no log
 mend.server.a landing pushes with the person's Git login: pinned, never forced, once when cut off, asked first in another's project, refused in the forge's words, and no part of the login in any word
+mend.server.a list's feed stays open through every stream's access check, and ends there once its person is removed
 mend.server.a machine whose image could not be prepared is passed over: a new session goes to the one whose image is ready, and the machines say which
 mend.server.a member's feed carries no byte of another's private session running a whole turn, and ends when they are removed
 mend.server.a merge GitHub cannot be reached for ends after ten minutes, back to open in words, and is read again at once

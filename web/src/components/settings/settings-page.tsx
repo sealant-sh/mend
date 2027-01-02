@@ -27,6 +27,8 @@ export function SettingsPage({
   readonly children: ReactNode;
 }) {
   const page = settingsPage(id);
+  // A page named as its group (Account, Server) is named once: "Settings / Account", not twice.
+  const named = GROUP_NAMES[page.group] === page.label;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-header shrink-0 items-center gap-1 border-b px-1 lg:hidden">
@@ -35,7 +37,7 @@ export function SettingsPage({
         </Link>
         <div className="min-w-0">
           <p className="truncate text-lead font-semibold text-foreground">{page.label}</p>
-          <p className="truncate text-2xs text-muted-foreground">{GROUP_NAMES[page.group]}</p>
+          {named ? null : <p className="truncate text-2xs text-muted-foreground">{GROUP_NAMES[page.group]}</p>}
         </div>
       </header>
       <nav aria-label="Breadcrumb" className="flex h-header shrink-0 items-center border-b px-6 text-prose text-muted-foreground max-lg:hidden">
@@ -48,10 +50,14 @@ export function SettingsPage({
           <li aria-hidden className="text-faint">
             /
           </li>
-          <li>{GROUP_NAMES[page.group]}</li>
-          <li aria-hidden className="text-faint">
-            /
-          </li>
+          {named ? null : (
+            <>
+              <li>{GROUP_NAMES[page.group]}</li>
+              <li aria-hidden className="text-faint">
+                /
+              </li>
+            </>
+          )}
           <li aria-current="page" className="truncate font-semibold text-foreground">
             {page.label}
           </li>
