@@ -764,7 +764,7 @@ priv const LAND_WAIT_MS: u64 = 600_000
 
 /// What `mend land` says before it lands: what a commit it writes for work left uncommitted is titled.
 pub fn landing_subject_words(subject: str, short: str) -> str {
-    "work left uncommitted is committed as “${clean_text(subject)}”; to call it otherwise, rename the session first (mend rename $short <name>)"
+    "work left uncommitted is committed as “${clean_text(subject)}”; to change that, rename the session first (mend rename $short <name>)"
 }
 
 /// `mend land`.

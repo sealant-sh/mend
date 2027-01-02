@@ -20,7 +20,7 @@
           - textbox "Branch":
             - /placeholder: s-ID
           - button "Land"
-          - paragraph: "Pushed as mend/ and this name to the project's repository. Left empty, it goes to mend/s-ID. Work left uncommitted is committed as “Fix the cart total”: rename the session first to call it otherwise."
+          - paragraph: Pushed as mend/ and this name to the project's repository. Left empty, it goes to mend/s-ID. Work left uncommitted is committed as “Fix the cart total”. To change that, rename the session first.
         - status
     - paragraph: 3 files, +5 −2
     - text: Show

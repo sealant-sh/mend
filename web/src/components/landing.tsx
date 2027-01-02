@@ -176,7 +176,7 @@ function LandForm({ session, projectId, under, unnamedTo, subject, onAsked, onCo
           <FieldDescription id={`${nameId}-hint`}>
             <UnnamedTo to={unnamedTo} />
             {/* What a commit it writes is titled, as the server writes it: often the prompt's first words, pushed where others read. */}
-            {subject === "" ? null : ` Work left uncommitted is committed as “${subject}”: rename the session first to call it otherwise.`}
+            {subject === "" ? null : ` Work left uncommitted is committed as “${subject}”. To change that, rename the session first.`}
           </FieldDescription>
           {/* One landing of a session at a time: said before the click, not only refused after. */}
           {under === null ? null : (

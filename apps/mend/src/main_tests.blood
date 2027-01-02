@@ -76,5 +76,5 @@ test "a refused sign-in says what the account lacks: no login, or a login with n
 }
 
 test "mend land says what a commit it writes is titled before it lands, with the way to change it" {
-    assert landing_subject_words("Fix the cart total", "1a2b3c4d") == "work left uncommitted is committed as “Fix the cart total”; to call it otherwise, rename the session first (mend rename 1a2b3c4d <name>)"
+    assert landing_subject_words("Fix the cart total", "1a2b3c4d") == "work left uncommitted is committed as “Fix the cart total”; to change that, rename the session first (mend rename 1a2b3c4d <name>)"
 }

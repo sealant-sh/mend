@@ -49,7 +49,7 @@
           - textbox "Branch":
             - /placeholder: s-ID
           - button "Land" [disabled]
-          - paragraph: "Pushed as mend/ and this name to the project's repository. Left empty, it goes to mend/s-ID. Work left uncommitted is committed as “Fix the login redirect”: rename the session first to call it otherwise."
+          - paragraph: Pushed as mend/ and this name to the project's repository. Left empty, it goes to mend/s-ID. Work left uncommitted is committed as “Fix the login redirect”. To change that, rename the session first.
           - paragraph:
             - text: The agent is asking to push mend/fix-login. Answer it in the
             - button "conversation"
