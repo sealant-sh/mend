@@ -315,7 +315,8 @@ pub struct AddressCheckDraft {
 /// What the look found. `reach`: `readable` (git answered, with the person's Git login for its
 /// host when they have one), `private` (it needs a login, and they have none for the host: a
 /// forge answers a private repository and a missing one alike), `not_found` (their Git login for
-/// the host reads nothing there), `unreachable` (no answer: no address for the name, no
+/// the host reads nothing there), `login_refused` (the host did not take their Git login: 401,
+/// expired or revoked), `unreachable` (no answer: no address for the name, no
 /// connection, a certificate that does not verify, an address the server may not reach),
 /// `unclear` (no answer in time, or one that is not git's), `local` (a path on a machine: nothing
 /// to look at), `unchecked` (an address this server does not look at, or a server that keeps no
