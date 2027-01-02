@@ -1,0 +1,10 @@
+- dialog "Rename the session":
+  - form "Rename the session":
+    - heading "Rename the session" [level=2]
+    - paragraph: Everyone who sees it sees the new name. Its conversation and work don't change.
+    - group:
+      - text: Name
+      - textbox "Name": Fix the cart total
+    - button "Cancel"
+    - button "Save the name"
+  - button "Close"

@@ -18,6 +18,7 @@
   - button "All projects" [pressed]
   - button "Mine"
 - status: Reconnecting. The list shows what it had.
+- status
 - button "Running 1"
 - list:
   - listitem:
@@ -26,7 +27,9 @@
 - button "Ada Lovelace ada , account menu"
 - main:
   - heading "Fix the cart total" [level=1]
+  - button "Rename the session"
   - paragraph: checkout · Codex
+  - status
   - text: No machine can take it
   - tablist "What to show":
     - tab "Conversation" [selected]

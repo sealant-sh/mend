@@ -15,6 +15,7 @@ import { GROUPS, grouped, nextSnoozeEnd, type Reader, rowLine, saveOf, stateWord
 import { failureWords, type Words } from "#/lib/words.ts";
 
 import { useInbox, useLiveInbox } from "./inbox-provider.tsx";
+import { RenameDialog } from "./session-name.tsx";
 
 /**
  * The sidebar's inbox (DESIGN.md §3): search and New session, a filter line, then the groups
@@ -47,7 +48,7 @@ export const lumpOf = (s: SessionSummary, me: Reader): LumpStatus => {
 /** Tomorrow at 9:00 in the browser's own time: when "Snooze until tomorrow" brings a session back. */
 export const tomorrowMorning = (now: Date): string => new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0).toISOString();
 
-function Row({ s, me, active, onFailure }: { readonly s: SessionSummary; readonly me: Reader; readonly active: boolean; readonly onFailure: (w: Words) => void }) {
+function Row({ s, me, active, onFailure, onSaid }: { readonly s: SessionSummary; readonly me: Reader; readonly active: boolean; readonly onFailure: (w: Words) => void; readonly onSaid: (said: string) => void }) {
   const inbox = useLiveInbox();
   const mark = async (body: { done?: boolean; snoozed_until?: string }) => {
     const r = await markSession(s.id, body);
@@ -55,6 +56,7 @@ function Row({ s, me, active, onFailure }: { readonly s: SessionSummary; readonl
     else onFailure(failureWords(r.failure, "Marking the session"));
   };
   const snoozed = s.snoozed_until !== "" && Date.parse(s.snoozed_until) > Date.now();
+  const [renaming, setRenaming] = useState(false);
   return (
     <SidebarMenuItem>
       <SidebarMenuButton isActive={active} className="h-auto items-start py-1.5 max-lg:pr-13!" render={<Link to="/s/$id" params={{ id: s.id }} />}>
@@ -80,8 +82,20 @@ function Row({ s, me, active, onFailure }: { readonly s: SessionSummary; readonl
           ) : (
             <DropdownMenuItem onClick={() => void mark({ done: s.done_at !== "", snoozed_until: tomorrowMorning(new Date()) })}>Snooze until tomorrow</DropdownMenuItem>
           )}
+          {/* Its owner's alone, as the server decides. */}
+          {s.owner_id === me.id ? (
+            <DropdownMenuItem
+              onClick={() => {
+                onSaid("");
+                setRenaming(true);
+              }}
+            >
+              Rename…
+            </DropdownMenuItem>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
+      {renaming ? <RenameDialog s={s} onClose={() => setRenaming(false)} onRenamed={onSaid} /> : null}
     </SidebarMenuItem>
   );
 }
@@ -93,6 +107,8 @@ export function SidebarInbox({ me, newSession = true }: { readonly me: Reader; r
   const [mine, setMine] = useState(false);
   const [search, setSearch] = useState("");
   const [failure, setFailure] = useState<Words | null>(null);
+  // What a rename from a row says, once, for the whole inbox.
+  const [said, setSaid] = useState("");
   // A snooze ends by itself: the list is drawn again then, as nothing else may redraw it.
   const [, setTick] = useState(0);
   const now = Date.now();
@@ -136,6 +152,9 @@ export function SidebarInbox({ me, newSession = true }: { readonly me: Reader; r
       ) : null}
       {(state.status === "broken" || state.status === "failed") && state.words !== null ? <InlineAlert title={state.words.title}>{state.words.detail}</InlineAlert> : null}
       {failure === null ? null : <InlineAlert title={failure.title}>{failure.detail}</InlineAlert>}
+      <span role="status" className="sr-only">
+        {said}
+      </span>
       {state.status === "loading" ? (
         <p role="status" className="px-2 text-row text-foreground-2">
           Loading sessions
@@ -158,7 +177,7 @@ export function SidebarInbox({ me, newSession = true }: { readonly me: Reader; r
               <CollapsibleContent>
                 <SidebarMenu aria-label={g.label}>
                   {rows.map((s) => (
-                    <Row key={s.id} s={s} me={me} active={s.id === openId} onFailure={setFailure} />
+                    <Row key={s.id} s={s} me={me} active={s.id === openId} onFailure={setFailure} onSaid={setSaid} />
                   ))}
                 </SidebarMenu>
               </CollapsibleContent>
