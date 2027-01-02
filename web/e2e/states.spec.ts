@@ -1693,6 +1693,22 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "project-add-several",
+    says: "Add project with several repositories filled in",
+    reach: async ({ page, server, ada }) => {
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/p`);
+      await page.getByRole("button", { name: "Add project…" }).click();
+      const dialog = page.getByRole("dialog", { name: "Add project" });
+      await dialog.getByLabel("Name").fill("storefront");
+      await dialog.getByLabel("Repository").fill("https://github.com/acme/api.git");
+      await dialog.getByRole("button", { name: "Add another repository" }).click();
+      await dialog.getByLabel("Repository 2", { exact: true }).fill("https://github.com/acme/web.git");
+      await dialog.getByRole("button", { name: "Add another repository" }).click();
+      await dialog.getByLabel("Repository 3", { exact: true }).fill("https://github.com/acme/docs.git");
+    },
+  },
+  {
     name: "project-page",
     says: "A project's page, for an owner",
     reach: async ({ page, server, ada }) => {

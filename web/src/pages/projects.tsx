@@ -8,14 +8,14 @@ import { Switch } from "@mend/ui/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@mend/ui/components/ui/table";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { FolderIcon } from "lucide-react";
+import { FolderIcon, PlusIcon, XIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { Failure } from "#/api/client.ts";
 import type { AddressCheck, Project } from "#/api/generated.ts";
 import { checkAddress, createProject } from "#/api/routes.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
-import { asksFirst, rememberAdded, repositoriesSummary, repositoriesText, schemeProblem } from "#/lib/address.ts";
+import { asksFirst, cleanRepositories, MAX_PROJECT_REPOSITORIES, rememberAdded, repositoriesSummary, repositoriesText, repositoryRowProblems } from "#/lib/address.ts";
 import { failureOf, projectsQuery } from "#/lib/queries.ts";
 import { day } from "#/lib/time.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
@@ -157,26 +157,56 @@ export function ProjectsPage() {
 export const projectWords = (f: Failure): Words =>
   f.kind === "refused" && f.status === 400 && f.message !== "" ? { title: "Mend didn't add the project.", detail: sentence(f.message) } : failureWords(f, "Adding the project");
 
+interface LookedRepo {
+  readonly url: string;
+  readonly check: AddressCheck;
+}
+
 function AddProjectDialog({ onClose }: { readonly onClose: () => void }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [name, setName] = useState("");
-  const [repository, setRepository] = useState("");
+  const nextKey = useRef(2);
+  const [rows, setRows] = useState<ReadonlyArray<{ readonly key: number; readonly value: string }>>([{ key: 1, value: "" }]);
   const [shared, setShared] = useState(false);
   const [sent, setSent] = useState(false);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<Words | null>(null);
-  // What the look at the address found, when it asks before adding: nothing there, or no answer.
-  const [asked, setAsked] = useState<{ readonly url: string; readonly check: AddressCheck } | null>(null);
+  // What the look at the address(es) found, when it asks before adding: nothing there, or no answer.
+  const [asked, setAsked] = useState<{ readonly signature: string; readonly checks: ReadonlyArray<LookedRepo>; readonly stopping: ReadonlyArray<LookedRepo> } | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
-  const repoRef = useRef<HTMLInputElement>(null);
+  const repoRefs = useRef(new Map<number, HTMLInputElement>());
+  const several = rows.length > 1;
+  const rawValues = rows.map((r) => r.value);
   const nameProblem = sent && name.trim() === "" ? "Give the project a name." : undefined;
-  const scheme = sent ? schemeProblem(repository) : null;
-  const repoProblem = sent && repository.trim() === "" ? "Give the repository's URL, or a path on the machine that runs sessions." : scheme?.words;
-  const fillMeant = (meant: string) => {
-    setRepository(meant);
+  const rowProblems = sent ? repositoryRowProblems(rawValues) : rows.map(() => null);
+  const signature = cleanRepositories(rawValues).join("\n");
+
+  const focusRow = (key: number) => {
+    repoRefs.current.get(key)?.focus();
+  };
+  const updateRow = (index: number, value: string) => {
+    setRows((prev) => prev.map((r, i) => (i === index ? { ...r, value } : r)));
     setAsked(null);
-    repoRef.current?.focus();
+  };
+  const addRow = () => {
+    if (rows.length >= MAX_PROJECT_REPOSITORIES) return;
+    const key = nextKey.current;
+    nextKey.current += 1;
+    setRows((prev) => [...prev, { key, value: "" }]);
+    setAsked(null);
+    requestAnimationFrame(() => focusRow(key));
+  };
+  const removeRow = (index: number) => {
+    if (rows.length <= 1) return;
+    const fallback = rows[Math.max(0, index - 1)]?.key;
+    setRows((prev) => prev.filter((_, i) => i !== index));
+    setAsked(null);
+    if (fallback !== undefined) requestAnimationFrame(() => focusRow(fallback));
+  };
+  const fillMeant = (index: number, key: number, meant: string) => {
+    updateRow(index, meant);
+    focusRow(key);
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -184,43 +214,57 @@ function AddProjectDialog({ onClose }: { readonly onClose: () => void }) {
     if (pending) return;
     setSent(true);
     if (name.trim() === "") return nameRef.current?.focus();
-    if (repository.trim() === "" || schemeProblem(repository) !== null) return repoRef.current?.focus();
-    const url = repository.trim();
+    const problems = repositoryRowProblems(rawValues);
+    const badIndex = problems.findIndex((p) => p !== null);
+    if (badIndex !== -1) {
+      const badRow = rows[badIndex];
+      if (badRow !== undefined) focusRow(badRow.key);
+      return;
+    }
+    const urls = cleanRepositories(rawValues);
+    if (urls.length === 0) return;
+    const sig = urls.join("\n");
     setPending(true);
     setFailure(null);
-    // The address looked at first, once, as it stands: nothing there or no answer asks before
+    // Each address looked at first, once, as it stands: nothing there or no answer asks before
     // adding; "Add anyway" adds what was looked at. A look that fails adds all the same.
-    const anyway = asked !== null && asked.url === url;
-    let check: AddressCheck | null = anyway ? asked.check : null;
+    const anyway = asked !== null && asked.signature === sig;
+    let checks: ReadonlyArray<LookedRepo> = anyway ? asked.checks : [];
     if (!anyway) {
-      const looked = await checkAddress(url);
-      check = looked.ok ? looked.data : null;
-      if (check !== null && asksFirst(check)) {
+      const results = await Promise.all(urls.map(async (url) => ({ url, looked: await checkAddress(url) })));
+      checks = results.flatMap((x) => (x.looked.ok ? [{ url: x.url, check: x.looked.data }] : []));
+      const stopping = checks.filter((c) => asksFirst(c.check));
+      if (stopping.length > 0) {
         setPending(false);
-        setAsked({ url, check });
+        setAsked({ signature: sig, checks, stopping });
         return;
       }
     }
-    const r = await createProject({ name: name.trim(), repositories: [url], shared });
+    const r = await createProject({ name: name.trim(), repositories: urls, shared });
     setPending(false);
     if (!r.ok) {
       setFailure(projectWords(r.failure));
       return;
     }
-    if (check !== null) rememberAdded(r.data.id, check);
+    for (const c of checks) {
+      if (c.check.reach === "private" || c.check.reach === "login_refused" || c.check.reach === "unclear") {
+        rememberAdded(r.data.id, c.check);
+        break;
+      }
+    }
     await queryClient.invalidateQueries({ queryKey: ["projects"] });
     onClose();
     void navigate({ to: "/p/$id", params: { id: r.data.id } });
   };
-  const askedNow = asked !== null && asked.url === repository.trim() ? asked.check : null;
+  const askedNow = asked !== null && asked.signature === signature ? asked.stopping : null;
 
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent size="md">
-        <form onSubmit={(event) => void submit(event)} noValidate aria-label="Add project">
+        <form onSubmit={(event) => void submit(event)} noValidate aria-label="Add project" className="flex min-h-0 flex-1 flex-col">
           <DialogHeader>
             <DialogTitle>Add project</DialogTitle>
-            <DialogDescription>Sessions in it start from this repository, each in a workspace of its own.</DialogDescription>
+            <DialogDescription>Sessions in it start from {several ? "these repositories" : "this repository"}, each in a workspace of its own.</DialogDescription>
           </DialogHeader>
           <DialogBody className="mt-4 mb-6">
             <FieldGroup>
@@ -230,31 +274,88 @@ function AddProjectDialog({ onClose }: { readonly onClose: () => void }) {
                 {nameProblem === undefined ? null : <FieldError id="project-name-problem">{nameProblem}</FieldError>}
               </Field>
               <Field>
-                <FieldLabel htmlFor="project-repository">Repository</FieldLabel>
-                <Input
-                  id="project-repository"
-                  ref={repoRef}
-                  spellCheck={false}
-                  className="font-mono"
-                  value={repository}
-                  onChange={(e) => {
-                    setRepository(e.target.value);
-                    setAsked(null);
-                  }}
-                  placeholder="https://github.com/acme/app.git"
-                  aria-invalid={repoProblem === undefined ? undefined : true}
-                  aria-describedby="project-repository-hint"
-                />
-                {repoProblem === undefined ? (
-                  <FieldDescription id="project-repository-hint">A Git URL the workspace can clone, or a path on the machine that runs sessions.</FieldDescription>
+                <FieldLabel htmlFor="project-repository">{several ? "Repositories" : "Repository"}</FieldLabel>
+                {several ? (
+                  <div className="grid gap-2">
+                    {rows.map((row, i) => {
+                      const problem = rowProblems[i] ?? null;
+                      const inputId = i === 0 ? "project-repository" : `project-repository-${row.key}`;
+                      const errId = `${inputId}-problem`;
+                      const placeholder = i === 0 ? "https://github.com/acme/api.git" : i === 1 ? "https://github.com/acme/web.git" : "https://github.com/acme/repo.git";
+                      return (
+                        <div key={row.key} className="grid gap-1">
+                          <div className="flex items-center gap-2">
+                            <Input
+                              id={inputId}
+                              ref={(el) => {
+                                if (el === null) repoRefs.current.delete(row.key);
+                                else repoRefs.current.set(row.key, el);
+                              }}
+                              aria-label={`Repository ${i + 1}`}
+                              spellCheck={false}
+                              className="font-mono max-lg:h-11"
+                              value={row.value}
+                              onChange={(e) => updateRow(i, e.target.value)}
+                              placeholder={placeholder}
+                              aria-invalid={problem === null ? undefined : true}
+                              aria-describedby={problem === null ? "project-repository-hint" : `${errId} project-repository-hint`}
+                            />
+                            {i > 0 ? (
+                              <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground hover:text-foreground max-lg:size-11" aria-label={`Remove repository ${i + 1}`} onClick={() => removeRow(i)}>
+                                <XIcon aria-hidden className="size-4" />
+                              </Button>
+                            ) : null}
+                          </div>
+                          {problem === null ? null : <FieldError id={errId}>{problem.words}</FieldError>}
+                          {problem !== null && problem.meant !== "" ? (
+                            <Button type="button" variant="link" className="h-auto justify-self-start p-0 font-mono text-row max-lg:min-h-11" onClick={() => fillMeant(i, row.key, problem.meant)}>
+                              Did you mean {problem.meant}?
+                            </Button>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                    <FieldDescription id="project-repository-hint">Git URLs the workspace can clone, or paths on the machine that runs sessions.</FieldDescription>
+                  </div>
                 ) : (
-                  <FieldError id="project-repository-hint">{repoProblem}</FieldError>
+                  <>
+                    <Input
+                      id="project-repository"
+                      ref={(el) => {
+                        const key = rows[0]?.key ?? 1;
+                        if (el === null) repoRefs.current.delete(key);
+                        else repoRefs.current.set(key, el);
+                      }}
+                      spellCheck={false}
+                      className="font-mono"
+                      value={rows[0]?.value ?? ""}
+                      onChange={(e) => updateRow(0, e.target.value)}
+                      placeholder="https://github.com/acme/app.git"
+                      aria-invalid={(rowProblems[0] ?? null) === null ? undefined : true}
+                      aria-describedby="project-repository-hint"
+                    />
+                    {(rowProblems[0] ?? null) === null ? (
+                      <FieldDescription id="project-repository-hint">A Git URL the workspace can clone, or a path on the machine that runs sessions.</FieldDescription>
+                    ) : (
+                      <FieldError id="project-repository-hint">{rowProblems[0]?.words}</FieldError>
+                    )}
+                    {rowProblems[0] !== null && rowProblems[0] !== undefined && rowProblems[0].meant !== "" ? (
+                      <Button type="button" variant="link" className="h-auto justify-self-start p-0 font-mono text-row max-lg:min-h-11" onClick={() => fillMeant(0, rows[0]?.key ?? 1, rowProblems[0]?.meant ?? "")}>
+                        Did you mean {rowProblems[0].meant}?
+                      </Button>
+                    ) : null}
+                  </>
                 )}
-                {scheme !== null && scheme.meant !== "" ? (
-                  <Button type="button" variant="link" className="h-auto justify-self-start p-0 font-mono text-row max-lg:min-h-11" onClick={() => fillMeant(scheme.meant)}>
-                    Did you mean {scheme.meant}?
-                  </Button>
-                ) : null}
+                {rows.length < MAX_PROJECT_REPOSITORIES ? (
+                  <div>
+                    <Button type="button" variant="ghost" size="sm" className="-ml-2 px-2 text-muted-foreground hover:text-foreground max-lg:h-11" onClick={addRow}>
+                      <PlusIcon aria-hidden className="size-4" />
+                      Add another repository
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="text-meta text-muted-foreground">A session can use up to {MAX_PROJECT_REPOSITORIES} repositories.</p>
+                )}
               </Field>
               <Field orientation="horizontal">
                 <Switch id="project-shared" checked={shared} onCheckedChange={setShared} />
@@ -263,9 +364,25 @@ function AddProjectDialog({ onClose }: { readonly onClose: () => void }) {
                   <FieldDescription>They see the project and read its sessions. Off, only you see it. You can change this later.</FieldDescription>
                 </div>
               </Field>
-              {askedNow === null ? null : (
-                <InlineAlert title={askedNow.reach === "not_found" ? "Nothing Mend can read is at that address." : "Mend couldn't reach that address."} role="alert">
-                  {sentence(askedNow.words ?? "")} Check it, or add the project anyway: the repository may not be made yet, or its server may be offline.
+              {askedNow === null || askedNow.length === 0 ? null : askedNow.length === 1 ? (
+                <InlineAlert title={askedNow[0]?.check.reach === "not_found" ? "Nothing Mend can read is at that address." : "Mend couldn't reach that address."} role="alert">
+                  {several ? (
+                    <>
+                      <span className="font-mono text-foreground">{askedNow[0]?.url}</span>:{" "}
+                    </>
+                  ) : null}
+                  {sentence(askedNow[0]?.check.words ?? "")} Check it, or add the project anyway: the repository may not be made yet, or its server may be offline.
+                </InlineAlert>
+              ) : (
+                <InlineAlert title={`Mend couldn't read ${askedNow.length} of those addresses.`} role="alert">
+                  <ul className="grid gap-1">
+                    {askedNow.map((item) => (
+                      <li key={item.url}>
+                        <span className="font-mono text-foreground">{item.url}</span>: {sentence(item.check.words ?? "")}
+                      </li>
+                    ))}
+                  </ul>
+                  <span className="mt-1 block">Check them, or add the project anyway: a repository may not be made yet, or its server may be offline.</span>
                 </InlineAlert>
               )}
               {failure === null ? null : (

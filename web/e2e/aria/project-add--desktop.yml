@@ -11,6 +11,7 @@
       - textbox "Repository" [invalid]:
         - /placeholder: https://github.com/acme/app.git
       - alert: Give the repository's URL, or a path on the machine that runs sessions.
+      - button "Add another repository"
     - group:
       - switch "Share with everyone in the organization"
       - text: Share with everyone in the organization

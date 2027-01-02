@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { asksFirst, meantUrl, rememberAdded, repoLabels, repoShortName, repositoriesSummary, repositoriesText, schemeProblem, takeAdded } from "./address.ts";
+import { asksFirst, cleanRepositories, MAX_PROJECT_REPOSITORIES, meantUrl, rememberAdded, repoLabels, repoShortName, repositoriesSummary, repositoriesText, repositoryRowProblems, schemeProblem, takeAdded } from "./address.ts";
 
 // The same cases as pkg/api's test of `meant_url` and `scheme_problem`.
 describe("an address copied without its scheme", () => {
@@ -66,5 +66,25 @@ describe("repository names and summaries for projects of several repositories", 
     expect(repositoriesText(["https://github.com/acme/api.git"])).toBe("https://github.com/acme/api.git");
     expect(repositoriesSummary(["https://github.com/acme/api.git", "https://github.com/acme/web.git", "https://github.com/acme/docs.git"])).toEqual({ first: "api", more: 2 });
     expect(repositoriesText(["https://github.com/acme/api.git", "https://github.com/acme/web.git", "https://github.com/acme/docs.git"])).toBe("api and 2 more");
+  });
+
+  it("validates single and multiple repository rows for empty, scheme, and duplicate entries", () => {
+    expect(MAX_PROJECT_REPOSITORIES).toBe(8);
+    expect(repositoryRowProblems([""])).toEqual([{ words: "Give the repository's URL, or a path on the machine that runs sessions.", meant: "" }]);
+    expect(repositoryRowProblems(["https://github.com/acme/api.git", ""])).toEqual([null, { words: "Give a repository address, or remove this row.", meant: "" }]);
+    expect(repositoryRowProblems(["", ""])).toEqual([
+      { words: "Give the repository's URL, or a path on the machine that runs sessions.", meant: "" },
+      { words: "Give a repository address, or remove this row.", meant: "" },
+    ]);
+    expect(repositoryRowProblems(["https://github.com/acme/api.git", "https://github.com/acme/api.git/"])).toEqual([
+      null,
+      { words: "This repository is already listed.", meant: "" },
+    ]);
+    expect(repositoryRowProblems(["/srv/repos/api", "github.com/acme/web"])).toEqual([
+      null,
+      { words: "Give the address with its scheme.", meant: "https://github.com/acme/web" },
+    ]);
+    expect(repositoryRowProblems(["/srv/repos/api", "/srv/repos/web", "/srv/repos/docs"])).toEqual([null, null, null]);
+    expect(cleanRepositories([" /srv/repos/api ", "", " /srv/repos/web "])).toEqual(["/srv/repos/api", "/srv/repos/web"]);
   });
 });

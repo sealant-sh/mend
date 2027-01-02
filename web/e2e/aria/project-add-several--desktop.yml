@@ -1,0 +1,29 @@
+- dialog "Add project":
+  - form "Add project":
+    - heading "Add project" [level=2]
+    - paragraph: Sessions in it start from these repositories, each in a workspace of its own.
+    - group:
+      - text: Name
+      - textbox "Name": storefront
+    - group:
+      - text: Repositories
+      - textbox "Repository 1":
+        - /placeholder: https://github.com/acme/api.git
+        - text: https://github.com/acme/api.git
+      - textbox "Repository 2":
+        - /placeholder: https://github.com/acme/web.git
+        - text: https://github.com/acme/web.git
+      - button "Remove repository 2"
+      - textbox "Repository 3":
+        - /placeholder: https://github.com/acme/repo.git
+        - text: https://github.com/acme/docs.git
+      - button "Remove repository 3"
+      - paragraph: Git URLs the workspace can clone, or paths on the machine that runs sessions.
+      - button "Add another repository"
+    - group:
+      - switch "Share with everyone in the organization"
+      - text: Share with everyone in the organization
+      - paragraph: They see the project and read its sessions. Off, only you see it. You can change this later.
+    - button "Cancel"
+    - button "Add project"
+  - button "Close"
