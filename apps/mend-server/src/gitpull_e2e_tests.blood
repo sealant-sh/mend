@@ -202,8 +202,8 @@ test "a pull request on GitHub from a landing: made once with the commit's words
             let made = gh_pulls(f)
             // Titled with the session's name, which its first prompt gave it, as the landing's commit is.
             check(mut failures, made.contains("\"head\": \"mend/first\"") && made.contains("\"title\": \"hello\""), "GitHub has it, titled from the landing commit's subject, the session's name: $made")
-            // Nothing of the session's own words, or of the server, goes to GitHub.
-            check(mut failures, !made.contains("her own project") && !made.contains("hello") && !made.contains("127.0.0.1"), "no session words or server address in what GitHub got: $made")
+            // The title carries the session's name, while no file contents, session id or server address go to GitHub.
+            check(mut failures, !made.contains("her own project") && !made.contains("127.0.0.1") && !made.contains("Mend-Session"), "no file contents, session id or server address in what GitHub got: $made")
             // Asked again, with no id: the open one is the one there.
             let third = ask_pull_now(port, r.key, sid, "{}", "")?
             check(mut failures, third is .Some(p3) && p3.id == a.id, "an open one is found again, not made twice: ${std.text.show(third)}")
