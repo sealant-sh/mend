@@ -13015,6 +13015,11 @@
                 "removed_secs": {
                   "type": "integer",
                   "default": -1
+                },
+                "saving": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Kept only because it is the one saving as it goes, with nothing said against its work:\nnot stale, not kept for a reason, not discarded, its session's save not failed. Whether its\nsaves are holding now is the session's own `state` and `why`."
                 }
               },
               "required": [
@@ -13636,6 +13641,16 @@
               ],
               "description": "A landing as a person reads it."
             }
+          },
+          "unnamed_to": {
+            "type": "string",
+            "default": "",
+            "description": "The branch a landing with no name goes to now: the last one's that was not named, or the\nsession's own `mend/s-<id>` before any."
+          },
+          "subject": {
+            "type": "string",
+            "default": "",
+            "description": "The subject of the commit a landing writes for work left uncommitted, and so the title of a\npull request asked from it: the session's name as it is now (`landing_subject`)."
           }
         },
         "required": [

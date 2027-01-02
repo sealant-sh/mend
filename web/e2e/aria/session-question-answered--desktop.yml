@@ -1,0 +1,58 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- status
+- button "Running 1"
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Add the discount rule" [level=1]
+  - button "Rename the session"
+  - paragraph: checkout · Codex
+  - status
+  - text: No machine can take it
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+    - tab "Saves"
+    - tab "Terminal"
+  - tabpanel "Conversation":
+    - region "Where it could run":
+      - status:
+        - text: No machine can run it yet.
+        - link "Add a machine":
+          - /url: /m
+    - article "Turn 1":
+      - paragraph: Add the discount rule from the ticket.
+      - region "The agent's question":
+        - paragraph: The agent has a question
+        - term: "Discount: Which discount comes first when both apply?"
+        - definition: Fixed amount
+        - paragraph: Answered.
+    - paragraph
+  - paragraph: A prompt you send now runs after this turn.
+  - button "Stop turn"
+  - textbox "Message to the agent":
+    - /placeholder: Queue the next prompt
+  - text: Codex
+  - 'button "Model: Default model"': Default model
+  - button "Send" [disabled]

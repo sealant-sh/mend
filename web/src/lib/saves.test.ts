@@ -154,6 +154,21 @@ describe("after a lost save, and a discard", () => {
 describe("a kept workspace that may hold unsaved work", () => {
   const kept = saves({ last_secs: 60, workspaces: [{ node: "0b5c3f4e-1d2a-4c6b-9e8f-7a1b2c3d4e5f", machine: "mac-mini", workspace: "s-old-1", inc: 1, label: "kept", words: "kept", can: ["discard"] }, { node: "9f8e7d6c-5b4a-4321-8fed-cba987654321", machine: "big-box", workspace: "s-new", inc: 1, label: "saving", words: "saving" }] });
 
+  it("is no warning for the workspace saving as it goes while its saves hold, and stays one when a save failed or is behind", () => {
+    const live = { node: "9f8e7d6c-5b4a-4321-8fed-cba987654321", machine: "test", workspace: "s-1a2b3c4d", inc: 1, label: "kept", words: "saving as it goes · workspace kept", can: ["discard"], saving: true };
+    const holding = saves({ last_secs: 0, workspaces: [live] });
+    expect(keptBehind(holding)).toEqual([]);
+    expect(headline(holding, { sinceRead: 0, answered: true, leftOn: [], keptOn: keptBehind(holding) })).toEqual({ words: "Saved just now. It saves as it goes.", safe: true });
+    // Its saves in trouble (behind): the warning stays, whatever the workspace says of itself.
+    const behind = saves({ last_secs: 300, why: "the store doesn't answer", workspaces: [live] });
+    expect(keptBehind(behind)).toEqual(["test"]);
+    // The session's save failed: the same.
+    const failed = saves({ state: "not_saved", why: "the last save failed", workspaces: [live] });
+    expect(keptBehind(failed)).toEqual(["test"]);
+    // A kept workspace the server doesn't say saves (another machine's, a reason of its own) warns as before.
+    expect(keptBehind(saves({ workspaces: [{ ...live, saving: false }] }))).toEqual(["test"]);
+  });
+
   it("is in the first sentence, and isn't safe", () => {
     expect(keptBehind(kept)).toEqual(["mac-mini"]);
     // A machine with no name is "another machine", never its id.

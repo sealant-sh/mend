@@ -111,14 +111,62 @@ pub fn shown_now(shown_login: str, shown_repo: str, login_now: str, repo_now: st
 /// person was asked: nothing goes anywhere they were not shown.
 pub const REPOSITORY_CHANGED: str = "the project's repository changed since this was asked: nothing was pushed; the agent can call land again, and its person is asked again"
 
+/// Where a landing with no name goes: where the last one went, unless the person named it (a named
+/// one is a one-off), or the session's own `mend/s-<id>` before any. The list says it too.
+pub fn unnamed_branch(ls: Vec<store.LandingRow>, session: str) -> str {
+    match (ls.find { l => l.state == "pushed" && !l.named }) {
+        .Some(l) => l.branch.clone(),
+        .None => "mend/s-${session[0..8]}",
+    }
+}
+
+/// The first line of the commit a landing writes, and so of a pull request asked from it: the
+/// session's name, on one line and cut at a word to at most 72 characters, or Mend's own words for
+/// a session with none. A name often starts as the prompt's first words: it is what the person
+/// sees first on the pull request's form, before anything goes to the forge.
+pub fn landing_subject(title: str, session: str) -> str {
+    let one = std.text.join(title.split_whitespace(), " ")
+    if one.is_empty() { return "Work of Mend session ${session[0..8]}" }
+    if chars_in(one) <= 72 { return one }
+    let out = ""
+    for w in one.split(" ") {
+        let next = if out.is_empty() { w.clone() } else { "$out $w" }
+        if chars_in(next) > 72 { break }
+        out = next
+    }
+    // One word longer than the line: cut at its 72nd character.
+    if out.is_empty() { out = first_chars(one, 72) }
+    out
+}
+
+/// How many characters `s` holds: its bytes that start one.
+priv fn chars_in(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0u64..s.len() { if (s.byte(i) & 0xC0) != 0x80 { n += 1 } }
+    n
+}
+
+/// The first `n` characters of `s`.
+priv fn first_chars(s: str, n: u64) -> str {
+    let seen: u64 = 0
+    for i in 0u64..s.len() {
+        if (s.byte(i) & 0xC0) != 0x80 {
+            if seen == n { return s[0..i].clone() }
+            seen += 1
+        }
+    }
+    s.clone()
+}
+
 priv fn short(c: str) -> str { if c.len() > 12 { c[0..12].clone() } else { c.clone() } }
 
 /// `POST /sessions/{id}/land` and `GET /sessions/{id}/landings`.
 pub fn answer_landing(route: api.Route, req: http.Request, g: access.Grant, c: store.ChangeOf, k: Keeping, r: Repos) -> http.Outcome needs { sql.Db, Hub, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
     if route == api.Route.Landings {
         let out: Vec<api.Landing> = []
-        for l in store.landings_of(c.id)? { out.push(landing_view(l, c.repo)) }
-        return json_reply(200, api.LandingList { landings: out })
+        let ls = store.landings_of(c.id)?
+        for l in ls { out.push(landing_view(l, c.repo)) }
+        return json_reply(200, api.LandingList { landings: out, unnamed_to: unnamed_branch(ls, c.id), subject: landing_subject(store.session_title(c.id)?, c.id) })
     }
     let draft = match move read_body<api.LandDraft>(req) {
         .Ok(d) => d,
@@ -131,9 +179,7 @@ pub fn answer_landing(route: api.Route, req: http.Request, g: access.Grant, c: s
     if c.worktree_id.is_empty() { return error_reply(409, "no_change", "the session has no change: nothing of it was ever saved") }
     let name = draft.name.trim()
     let branch = if name.is_empty() {
-        // Where the last landing went, unless the person named it: a named one is a one-off.
-        let last = store.landings_of(c.id)?.find { l => l.state == "pushed" && !l.named }
-        match last { .Some(l) => l.branch.clone(), .None => "mend/s-${c.id[0..8]}" }
+        unnamed_branch(store.landings_of(c.id)?, c.id)
     } else {
         let bare = if name.starts_with("mend/") { name[5..name.len()].clone() } else { name.clone() }
         if !landing_name_ok(bare) { return error_reply(400, "invalid", "'$name' is not a name a landing takes: a short lowercase name like fix-auth, of letters, digits, '.', '_' and '-'") }
@@ -389,7 +435,7 @@ priv fn commit_landing(r: Repos, cfg: LandCfg, c: store.ChangeOf, l: store.Landi
         },
         .Push(h2) => (h2, false),
         .Commit(parents) => {
-            let msg = "Work of Mend session ${l.session_id[0..8]}\n\nWhat the session left uncommitted at checkpoint ${l.checkpoint_n}, landed by Mend as the session's owner.\n\nMend-Session: ${l.session_id}\n"
+            let msg = "${landing_subject(store.session_title(l.session_id)?, l.session_id)}\n\nWhat the session left uncommitted at checkpoint ${l.checkpoint_n}, landed by Mend as the session's owner.\n\nMend-Session: ${l.session_id}\n"
             let file = gitrepo.input_file(g, std.bytes.of_str(msg).view_of()) catch { e => {
                 let _ = fail_commit(l, "cannot write the commit's message: ${std.text.show(e.kind)}")?
                 return

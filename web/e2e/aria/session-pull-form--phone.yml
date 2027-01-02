@@ -18,9 +18,9 @@
         - group:
           - text: Branch
           - textbox "Branch":
-            - /placeholder: where it went last
+            - /placeholder: fix-cart
           - button "Land"
-          - paragraph: Pushed as mend/ and this name to the project's repository. Leave it empty for where the last landing went.
+          - paragraph: Pushed as mend/ and this name to the project's repository. Left empty, it goes to mend/fix-cart. Work left uncommitted is committed as “Fix the cart total”. To change that, rename the session first.
         - status
       - heading "Landings" [level=3]
       - list:

@@ -773,7 +773,8 @@ priv fn control_request(mut s: State, n: std.json.DocNode, mut out: Output) fail
     let kind = if ask == agent.Ask.Question { agent.ItemKind.ToolCall } else { tool_kind(tool) }
     out.events.push(.RequestOpened {
         id: .Text { value: id }, turn_id: turn, item_id: optional_text(r, "tool_use_id"), kind, ask,
-        title: if ask == agent.Ask.Question { "questions" } else { tool_title(tool, input) },
+        // A question says itself in its questions: a title of its own would be a field's name.
+        title: if ask == agent.Ask.Question { "" } else { tool_title(tool, input) },
         reason: optional_text(r, "description"), questions: questions(input), data: r.encode(),
     })
 }

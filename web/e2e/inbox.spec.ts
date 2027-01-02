@@ -103,6 +103,46 @@ test("a session started before the list has it opens on its title, and never say
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
 });
 
+test("a session started from home is named by the server from its first prompt, as the CLI's are, and the page's first line gives way to that name unsaid", async ({ page, server, ada }) => {
+  const { op } = await project(server, ada);
+  // Anything said as a rename, on screen or to a screen reader, at any moment, is kept.
+  await page.addInitScript(() => {
+    const w = window as unknown as { renamedSaid: boolean };
+    w.renamedSaid = false;
+    new MutationObserver(() => {
+      if (document.body?.textContent?.includes("Renamed") === true) w.renamedSaid = true;
+    }).observe(document, { subtree: true, childList: true, characterData: true });
+  });
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/summaries/feed**", async (route) => {
+    await held;
+    // discard: a feed the page left has no request left to go on with.
+    await route.continue().catch(() => {});
+  });
+  await signIn(page, server, ada);
+  const line = "Refactor the capture store so that packs are written once and read many times over";
+  await page.getByLabel("The first prompt").fill(`${line}\n\nKeep every test as it is.`);
+  const made = page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === "/sessions");
+  await page.getByRole("button", { name: "Start session" }).click();
+  // The console names nothing: one rule, the server's, for every client.
+  expect((await made).postDataJSON()).not.toHaveProperty("title");
+  await expect(page).toHaveURL(/\/s\/[0-9a-f-]{36}$/);
+  const id = new URL(page.url()).pathname.split("/").at(-1) ?? "";
+  // Until the list has it: what was typed first.
+  await expect(page.getByRole("heading", { level: 1, name: line })).toBeVisible();
+  release();
+  // Then the server's name, cut at a word within 60 characters.
+  const named = "Refactor the capture store so that packs are written once…";
+  await expect(page.getByRole("tab", { name: "Conversation" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: named })).toBeVisible();
+  const read = await op.get<{ session: { title: string } }>(`/sessions/${id}`);
+  expect(read.body.session.title).toBe(named);
+  await openGroup(page, "Running");
+  await expect(sidebar(page).getByRole("link", { name: new RegExp(named) })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { renamedSaid: boolean }).renamedSaid)).toBe(false);
+});
+
 test("the list's feed stays open: the list is read once, and a session started elsewhere arrives within a look", async ({ page, server, ada }) => {
   const { op, id } = await project(server, ada);
   const reads: string[] = [];

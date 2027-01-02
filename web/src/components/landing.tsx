@@ -54,7 +54,7 @@ export function LandingPanel({ session, projectId, mine, refresh, ownerName = ""
       <h2 id={`${session}-landing`} className="text-row font-semibold text-foreground">
         {mine ? "Land this change" : "Landings"}
       </h2>
-      {mine ? <LandForm session={session} projectId={projectId} under={all.find(going) ?? null} onAsked={reread} onConversation={onConversation} /> : null}
+      {mine ? <LandForm session={session} projectId={projectId} under={all.find(going) ?? null} unnamedTo={landings.data?.unnamed_to ?? ""} subject={landings.data?.subject ?? ""} onAsked={reread} onConversation={onConversation} /> : null}
       {landings.isError ? <p className="text-meta text-warning">{failureWords(failureOf(landings.error), "Reading the landings").title} The landings show when it can be read.</p> : null}
       {pulls.isError ? <p className="text-meta text-warning">{failureWords(failureOf(pulls.error), "Reading the pull requests").title} The pull requests show when they can be read.</p> : null}
       {prs.length === 0 ? null : (
@@ -115,7 +115,20 @@ function RefusalAlert({ refusal, projectId, onAllowed }: { readonly refusal: Ref
   );
 }
 
-function LandForm({ session, projectId, under, onAsked, onConversation }: { readonly session: string; readonly projectId: string; readonly under: Landing | null; readonly onAsked: () => void; readonly onConversation: ((landing: string) => void) | undefined }) {
+/**
+ * What the branch's box says it does: where a landing with no name goes, as the server says it.
+ * The branch stays on one line: at a phone's width, "mend/s-" and its id apart read as two things.
+ */
+function UnnamedTo({ to }: { readonly to: string }) {
+  if (to === "") return <>Pushed as mend/ and this name to the project's repository.</>;
+  return (
+    <>
+      Pushed as mend/ and this name to the project's repository. Left empty, it goes to <span className="whitespace-nowrap">{to}</span>.
+    </>
+  );
+}
+
+function LandForm({ session, projectId, under, unnamedTo, subject, onAsked, onConversation }: { readonly session: string; readonly projectId: string; readonly under: Landing | null; readonly unnamedTo: string; readonly subject: string; readonly onAsked: () => void; readonly onConversation: ((landing: string) => void) | undefined }) {
   const [name, setName] = useState("");
   // One operation for one name: a landing asked again after no answer is the same landing.
   const [op, setOp] = useState<{ readonly name: string; readonly id: string } | null>(null);
@@ -155,12 +168,16 @@ function LandForm({ session, projectId, under, onAsked, onConversation }: { read
             <span aria-hidden className="font-mono text-meta text-foreground-2">
               mend/
             </span>
-            <Input id={nameId} className="max-w-64 font-mono max-lg:h-11" spellCheck={false} autoCapitalize="off" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} placeholder="where it went last" aria-describedby={`${nameId}-hint`} />
+            <Input id={nameId} className="max-w-64 font-mono max-lg:h-11" spellCheck={false} autoCapitalize="off" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} placeholder={unnamedTo.replace(/^mend\//, "")} aria-describedby={`${nameId}-hint`} />
             <Button type="submit" className="max-lg:h-11" disabled={pending || under !== null} aria-describedby={under === null ? undefined : `${nameId}-under`}>
               {pending ? "Landing…" : "Land"}
             </Button>
           </div>
-          <FieldDescription id={`${nameId}-hint`}>Pushed as mend/ and this name to the project's repository. Leave it empty for where the last landing went.</FieldDescription>
+          <FieldDescription id={`${nameId}-hint`}>
+            <UnnamedTo to={unnamedTo} />
+            {/* What a commit it writes is titled, as the server writes it: often the prompt's first words, pushed where others read. */}
+            {subject === "" ? null : ` Work left uncommitted is committed as “${subject}”. To change that, rename the session first.`}
+          </FieldDescription>
           {/* One landing of a session at a time: said before the click, not only refused after. */}
           {under === null ? null : (
             <p id={`${nameId}-under`} className="text-meta text-foreground-2">

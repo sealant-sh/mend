@@ -399,7 +399,8 @@ test("a question is answered in the person's own words, and someone else only re
   const { op, id } = await session(server, ada, true);
   const turn = await prompted(op, id, "Add the discount rule");
   appendEvent(pg, server, id, turn, "turn.running", { turn_id: turn });
-  askedFor(pg, server, id, turn, { id: "q1", ask: "question", kind: "question", title: "", questions: [{ id: "which", text: "Which discount comes first?", options: ["Percentage", "Fixed amount"] }] });
+  // Titled as Claude Code's adapter titles a question: with a field's name, which the card never shows.
+  askedFor(pg, server, id, turn, { id: "q1", ask: "question", kind: "question", title: "questions", questions: [{ id: "which", header: "Discount", text: "Which discount comes first?", options: ["Percentage", "Fixed amount"] }] });
   const link = await invite(op);
   const bea = { login: "bea", password: madeUpPassword() };
   expect((await fetch(`${server.url}/invitations/accept`, { method: "POST", headers: { "Content-Type": "application/json", Origin: server.url }, body: JSON.stringify({ token: link.token, name: "Bea Example", login: bea.login, password: bea.password }) })).status).toBe(201);
@@ -417,10 +418,19 @@ test("a question is answered in the person's own words, and someone else only re
   await expect(card.getByText("Pick an answer, or write one.")).toBeVisible();
   await card.getByText("Something else").click();
   await card.getByPlaceholder("Your answer").fill("The fixed amount, then the percentage");
+  await expect(card.getByText("questions", { exact: true })).toHaveCount(0);
   await card.getByRole("button", { name: "Send answer" }).click();
   await expect(card).toContainText("Answered.");
   const kept = pg.sql(server.db, `SELECT answers::text FROM agent_requests WHERE session_id = '${id}' AND id = 'q1'`);
   expect(JSON.parse(kept)).toEqual([{ question: "which", answer: "The fixed amount, then the percentage" }]);
+  // Answered, the card keeps what was asked and what was chosen: also for whoever comes back later.
+  await page.reload();
+  const answered = page.getByRole("region", { name: "The agent's question" });
+  await expect(answered).toContainText("Discount: Which discount comes first?");
+  await expect(answered).toContainText("The fixed amount, then the percentage");
+  await expect(answered).toContainText("Answered.");
+  await expect(answered.getByText("questions", { exact: true })).toHaveCount(0);
+  await expectAccessible(page);
 });
 
 test.describe("on a server that keeps logins", () => {

@@ -127,3 +127,9 @@ pub fn rename_session(g: access.Grant, title: str) -> Renamed needs { sql.Db } f
         Renamed.Done
     })?
 }
+
+/// A session's name, "" for none or a session that is gone.
+pub fn session_title(id: str) -> str needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(id) { return "" }
+    sql"SELECT title FROM sessions WHERE id = $id::uuid".scalar_opt<str>()? ?? ""
+}

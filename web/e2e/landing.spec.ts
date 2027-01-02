@@ -39,6 +39,13 @@ test("the owner lands the change under a name, and reads that the landing waits 
   const form = page.getByRole("form", { name: "Land this change" });
   await expect(form).toBeVisible();
   await expectAccessible(page);
+  // Before any landing, the box says where one with no name goes: the session's own branch, as the
+  // server says it, never "where it went last".
+  await expect(form.getByLabel("Branch")).toHaveAttribute("placeholder", `s-${sid.slice(0, 8)}`);
+  await expect(form).toContainText(`Left empty, it goes to mend/s-${sid.slice(0, 8)}.`);
+  await expect(form).not.toContainText("where the last landing went");
+  // What a commit it writes is titled, as the server writes it, said before anything is pushed.
+  await expect(form).toContainText("Work left uncommitted is committed as “Fix the cart total”. To change that, rename the session first.");
   // A name the server doesn't take says why, in its words.
   await form.getByLabel("Branch").fill("Fix Cart!");
   await form.getByRole("button", { name: "Land" }).click();

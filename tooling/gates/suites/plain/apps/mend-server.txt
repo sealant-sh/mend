@@ -19,6 +19,7 @@ mend.server.a file the build does not have is 404 and never cached, whatever its
 mend.server.a frame the build doesn't hold, or without its page, is a console not served
 mend.server.a head that is not the commit the landing pushed is said, on either forge, and one that is says nothing
 mend.server.a hello ends every terminal its node had taken and no longer names, and none still being opened
+mend.server.a landing's commit is titled with the session's name, on one line, cut at a word to 72 characters, and Mend's own words only for a session with none
 mend.server.a landing's name is a short lowercase one
 mend.server.a list of a change past its bound is refused in words, never shown as a change with no files
 mend.server.a manifest that names a path outside the build, or no index.html, is refused

@@ -820,6 +820,27 @@ const STATES: ReadonlyArray<State> = [
     },
   },
   {
+    name: "session-question-answered",
+    says: "A question answered, read again later: what was asked, under its header, and what was chosen",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Add the discount rule" })).body.id;
+      const turn = (await op.post<{ id: string }>(`/sessions/${sid}/prompts`, { text: "Add the discount rule from the ticket." })).body.id;
+      appendEvent(pg, server, sid, turn, "turn.running", { turn_id: turn });
+      askedFor(pg, server, sid, turn, { id: "q1", ask: "question", kind: "question", title: "", questions: [{ id: "which", header: "Discount", text: "Which discount comes first when both apply?", options: ["Percentage", "Fixed amount"] }] });
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      const card = page.getByRole("region", { name: "The agent's question" });
+      await card.getByText("Fixed amount").click();
+      await card.getByRole("button", { name: "Send answer" }).click();
+      await expect(card).toContainText("Answered.");
+      // As whoever comes back to it later reads it.
+      await page.reload();
+      await expect(page.getByRole("region", { name: "The agent's question" })).toContainText("Discount: Which discount comes first when both apply?");
+      await expect(page.getByRole("region", { name: "The agent's question" })).toContainText("Fixed amount");
+    },
+  },
+  {
     name: "session-start-step",
     says: "A first turn's start, in its step: getting the second of three repositories",
     reach: async ({ page, server, ada, pg }) => {
@@ -2261,6 +2282,8 @@ const normalize = (aria: string): string =>
     .replace(/mend_[0-9a-f]{64}/g, "mend_KEY")
     // A session's short id, in the commands that follow it.
     .replace(/(mend (?:attach|diff)) [0-9a-f]{8}/g, "$1 ID")
+    // …and in the branch a landing with no name goes to, `mend/s-<id>`.
+    .replace(/\bs-[0-9a-f]{8}\b/g, "s-ID")
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "UUID")
     // A link's token, new each run: an invitation's or a reset link's, in a link or shown as text.
     .replace(/#[0-9a-f]{64}\b/g, "#TOKEN");

@@ -18,7 +18,12 @@
   - button "All projects" [pressed]
   - button "Mine"
 - status
-- button "Done 1"
+- button "To review 1" [expanded]
+- list "To review":
+  - listitem:
+    - link "Fix the cart total Failed · checkout , Failed":
+      - /url: /s/UUID
+    - 'button "Fix the cart total: more"'
 - list:
   - listitem:
     - link "Settings":
