@@ -31,13 +31,13 @@ priv struct Run {
     usage: Vec<(str, agent.Usage)>
 }
 
-/// Our turn that the agent's turn `theirs` belongs to. An agent may report items before it says
-/// the turn began, and only one turn runs at a time.
 /// Whether turn `turn` ends because what its agent asked could not be told (`SlotMsg.Untold`).
 priv fn untold_turn(s: Slot, turn: str) -> bool {
     match (s.st.turns.find { t => t.turn == turn }) { .Some(t) => t.untold, .None => false }
 }
 
+/// Our turn that the agent's turn `theirs` belongs to. An agent may report items before it says
+/// the turn began, and only one turn runs at a time.
 priv fn turn_for(r: Run, theirs: str) -> Option<str> {
     if r.active is .Some((ours, t)) && t == theirs { return .Some(ours.clone()) }
     if r.active is .None && r.starting is .Some((_, ours)) { return .Some(ours.clone()) }
