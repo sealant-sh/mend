@@ -83,7 +83,39 @@ pub fn url_problem(url: str) -> str {
     if url.trim().is_empty() { return "a repository URL is empty" }
     if url.len() > MAX_URL_BYTES { return "a repository URL is longer than $MAX_URL_BYTES bytes" }
     if holds_login(url) { return "a repository URL holds a login (a token or password before its @): give it without one, and connect a Git login for its host instead" }
-    ssh_problem(url.trim())
+    let ssh = ssh_problem(url.trim())
+    if !ssh.is_empty() { return ssh }
+    scheme_problem(url.trim())
+}
+
+/// Why `url` is neither an address with its scheme nor an absolute path, or "": a bare
+/// `host.tld/path`, as copied from a browser's address bar, is the https address meant
+/// (`meant_url`), and anything else is relative to nowhere a node knows (`shop`, `./shop`,
+/// `~/shop`), so never right.
+pub fn scheme_problem(url: str) -> str {
+    let u = url.trim()
+    if u.contains("://") || u.starts_with("/") || ssh_parts(u) is .Some(_) { return "" }
+    let meant = meant_url(u)
+    if !meant.is_empty() { return "a repository's address starts with its scheme: give $meant" }
+    "a repository is an https:// address, or an absolute path on the machine Mend runs on (one that starts with /)"
+}
+
+/// The https address `url` means when it is one given without its scheme: a dotted host, with no
+/// user, space or backslash, then a path past its slash. "" when it does not read as one.
+pub fn meant_url(url: str) -> str {
+    let u = url.trim()
+    if u.contains("://") || u.starts_with("/") { return "" }
+    let slash = u.find("/") ?? return ""
+    let host: str = u[0..slash].clone()
+    if host.is_empty() || !host.contains(".") || host.starts_with(".") || host.ends_with(".") || host.starts_with("~") { return "" }
+    for i in 0u64..u.len() {
+        let b = u.byte(i)
+        if b <= 32 || b >= 127 || b == '\\' || b == '@' { return "" }
+    }
+    let path: str = u[slash..u.len()].clone()
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if path.is_empty() { return "" }
+    "https://$u"
 }
 
 /// The host and path of an SSH address of a repository, or `None` when `url` is not one:

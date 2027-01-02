@@ -1,0 +1,86 @@
+namespace store
+
+// A turn whose agent has finished while its checkpoint is still being saved: the node's `Saving`,
+// on Postgres, and what a person's list reads of it.
+
+/// The state and waiting reason `person`'s list shows of session `sid`.
+priv fn shown(person: str, sid: str) -> (str, str) needs { sql.Db } fails { sql.Error } {
+    let g = grant_as(person, .ListSessions, "")? ?? fail sql.Error.NotFound
+    let page = list_summaries(g, "", 50)? ?? fail sql.Error.NotFound
+    let .Some(r) = page.rows.find { r => r.id == sid } else { return ("", "") }
+    (r.state.clone(), r.waiting_reason.clone())
+}
+
+/// How many `session.waiting` events session `sid` has.
+priv fn waits_said(sid: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*)::bigint FROM session_events WHERE session_id = $sid::uuid AND kind = 'session.waiting'".scalar<i64>()?
+}
+
+@tag("db")
+test "a turn saving its checkpoint reads waiting, said once, and its end takes the wait back" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("checkpointing") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                let t = sending_turn(ada, sid, "one")?
+                let _ = apply_entries(sid, "n1", [nodeproto.Entry { pos: 1, turn: t.clone(), body: .Taken }])? ?? fail sql.Error.NotFound
+                assert shown(ada, sid)?.0 == "running"
+                let before = waits_said(sid)?
+                // Its agent finished; its checkpoint is still being saved.
+                let _ = apply_entries(sid, "n1", [nodeproto.Entry { pos: 2, turn: t.clone(), body: .Saving }])? ?? fail sql.Error.NotFound
+                assert shown(ada, sid)? == ("waiting", api.Waiting.Checkpointing.code())
+                assert waits_said(sid)? == before + 1
+                let why = sql"SELECT waiting_why FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                assert why == api.CHECKPOINTING_WORDS
+                // Said again, as a node that sent it twice would: said once.
+                let _ = apply_entries(sid, "n1", [nodeproto.Entry { pos: 3, turn: t.clone(), body: .Saving }])? ?? fail sql.Error.NotFound
+                assert waits_said(sid)? == before + 1
+                // The checkpoint and the turn's end: the wait goes with it.
+                let _ = apply_entries(sid, "n1", [nodeproto.Entry { pos: 4, turn: t.clone(), body: .Checkpoint { n: 3, why: "" } }, nodeproto.Entry { pos: 5, turn: t.clone(), body: .Ended { outcome: .Completed, reason: "" } }])? ?? fail sql.Error.NotFound
+                assert shown(ada, sid)?.0 == "completed"
+                let left = sql"SELECT waiting_code FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                assert left == ""
+                // A `Saving` of a turn that is no longer running says nothing.
+                let _ = apply_entries(sid, "n1", [nodeproto.Entry { pos: 6, turn: t.clone(), body: .Saving }])? ?? fail sql.Error.NotFound
+                assert shown(ada, sid)?.0 == "completed"
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "a wait for a checkpoint goes when the server settles the turn itself, as when its machine is lost" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("checkpointing-lost") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, _) = a_session()?
+                assert move_session(sid, "", "n1", "")? == .Some([])
+                let t = sending_turn(ada, sid, "one")?
+                let _ = apply_entries(sid, "n1", [nodeproto.Entry { pos: 1, turn: t.clone(), body: .Taken }, nodeproto.Entry { pos: 2, turn: t.clone(), body: .Saving }])? ?? fail sql.Error.NotFound
+                assert shown(ada, sid)? == ("waiting", api.Waiting.Checkpointing.code())
+                // n1 never comes back: the server settles the turn on its way to n2.
+                assert move_session(sid, "n1", "n2", "the machine was lost")? == .Some([t.clone()])
+                let left = sql"SELECT waiting_code FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                assert left != api.Waiting.Checkpointing.code()
+                assert shown(ada, sid)?.1 != api.Waiting.Checkpointing.code()
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

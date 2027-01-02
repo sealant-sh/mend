@@ -9,6 +9,7 @@
     - button "All projects" [pressed]
     - button "Mine"
   - alert: Mend's server failed to answer. The server could not answer. Try again. If it happens again, the server's log says why.
+  - status
   - paragraph: No sessions yet. Start one with New session.
   - navigation "Tabs":
     - link "Inbox":

@@ -48,12 +48,14 @@ mend.server.a stream of large events, cut by bytes into batches, gets each one o
 mend.server.a stream that reconnects while events commit gets each one once, in order
 mend.server.a terminal in a Docker workspace is a shell on its own PTY in the repository, as the agent's user with the project's variables, resized, beside a second one, and its exit is said
 mend.server.a terminal's shell runs on when its viewer goes, ends when its owner closes it or nobody comes back, counts while detached, and outlives the node and the server starting again
+mend.server.a turn's checkpoint waits for no build directory's save, and one that takes longer than 10 s says the agent has finished and its checkpoint is being saved
 mend.server.a wait whose write fails is said at the next look, not taken for said
 mend.server.a workspace image that fails with a long log leaves its machine connected, its session going on, and says the log's last lines
 mend.server.a workspace that ends each time it starts fails the turn with how the last one ended, and leaves one workspace
 mend.server.a workspace that ends while it starts is started again, and the first turn completes
 mend.server.a workspace that ends while it starts, in a Restricted project, is made again Restricted, and its proxy is given nothing again
 mend.server.an agent's pull_request asks once with its text as written, opens it byte for byte, answers the open one again, is half done when the forge refuses, and never goes out holding a secret
+mend.server.an entry the server would refuse goes in its place as a notice the person reads, the turn and the machine's other session go on, and a node started again says it once
 mend.server.an image of the node's own that no workspace names any more is forgotten after its grace, and one a workspace names, or not the node's own, is kept
 mend.server.an upgrade to a new image: a session whose workspace is here goes on at once, and a new session waits for the new image
 mend.server.another person's key gets 404 on every session route, the same as a missing session

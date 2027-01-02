@@ -1,0 +1,96 @@
+namespace nodeproto
+
+// What the node tells the server in place of a log entry the server's check would refuse
+// (`Body.problem`): a body that is always taken, at the entry's own position, so the server
+// acknowledges that position as always and never drops the machine for it. The entry on the
+// node's disk keeps its real body; what goes in its place is worked out from it again each time it
+// is sent, so every send says the same. A person reads what Mend could not show, in words, where
+// it was; the turn goes on, but where the agent waits for what nobody would see.
+
+/// What a person reads in place of what Mend could not show.
+pub const UNTOLD_WORDS: str = "Mend couldn't show part of what the agent did here. Its work is in the workspace."
+/// What a person reads where the agent asked something Mend could not pass on: the turn ends.
+pub const UNTOLD_ASK_WORDS: str = "Mend couldn't pass on what the agent asked, so this turn ended here. Its work is in the workspace."
+/// A turn's end whose reason could not be told.
+pub const UNTOLD_END_REASON: str = "the turn ended; Mend couldn't pass on the agent's words for why"
+/// A checkpoint's reason that could not be told.
+pub const UNTOLD_CHECKPOINT: str = "Mend couldn't pass on why no checkpoint was made"
+/// A refused login's words that could not be told.
+pub const UNTOLD_LOGIN: str = "the agent refused its login, in words Mend couldn't pass on"
+/// An answer's reason that could not be told.
+pub const UNTOLD_ANSWER: str = "Mend couldn't pass on why the answer did not reach the agent"
+
+/// What goes to the server for one log entry.
+@derive(Eq, Show)
+pub enum Told {
+    /// It is taken as it is.
+    As
+    /// `body` goes in its place, and the turn goes on. `says` is whether a person reads words for
+    /// it; one that is not the agent's words is a record only.
+    Instead { body: Body, says: bool }
+    /// `body` goes in its place, and the node ends the session's open turn: the agent waits for
+    /// what nobody would see.
+    InsteadEnding { body: Body }
+}
+
+/// The notice a person reads at position `pos` in place of what Mend could not show.
+pub fn untold_notice(pos: u64, words: str) -> Body {
+    .Item { id: "mend-untold-$pos", kind: "notice", status: "finished", agent_type: "mend", title: "Not shown", text: words.clone(), failed: false, data: "", cut: false }
+}
+
+/// What goes to the server for entry `b` at position `pos`: as it is when the server takes it, and
+/// otherwise, by who waits for it, what goes in its place. Pure, and total: every kind has its
+/// own arm.
+pub fn told(b: Body, pos: u64) -> Told {
+    if b.problem() is .None { return .As }
+    match b {
+        // Nothing of these can fail; each kind keeps its own arm all the same.
+        .Taken => .Instead { body: .Taken, says: false },
+        .Saving => .Instead { body: .Saving, says: false },
+        .Usage { .. } => .Instead { body: .Usage { input: 0, output: 0, cached: 0, reasoning: 0 }, says: false },
+        // The agent's words and what it did: a notice where they were, and the turn goes on.
+        .Text { .. } | .Item { .. } | .Thread { .. } => .Instead { body: untold_notice(pos, UNTOLD_WORDS), says: true },
+        // The server settles the turn on it: never a notice, or the turn would run on for ever.
+        .Ended { outcome, .. } => .Instead { body: .Ended { outcome, reason: UNTOLD_END_REASON }, says: false },
+        // The turn's checkpoint, with its capture: only its reason could fail.
+        .Checkpoint { n, .. } => .Instead { body: .Checkpoint { n, why: UNTOLD_CHECKPOINT }, says: false },
+        // Not the agent's words: the server takes no base rather than a wrong one, of the same
+        // repository of a session of several when its name is one the server takes.
+        .Base { repository, .. } => .Instead { body: .Base { commit: "", repository: if repo_name_ok(repository) { repository.clone() } else { "" } }, says: false },
+        // The agent waits for an answer nobody would see: the turn ends, in words.
+        .Request { .. } => .InsteadEnding { body: untold_notice(pos, UNTOLD_ASK_WORDS) },
+        // The server's request waits for it to close: it closes, without the words.
+        .Answered { id, delivered, .. } => if !id.is_empty() && id.len() <= MAX_REASON { .Instead { body: .Answered { id: id.clone(), delivered, why: UNTOLD_ANSWER }, says: false } } else { .Instead { body: untold_notice(pos, UNTOLD_WORDS), says: true } },
+        // The person's login waits to be marked refused: it is, without the agent's words.
+        .LoginRefused { version, .. } => .Instead { body: .LoginRefused { version, why: UNTOLD_LOGIN }, says: false },
+    }
+}
+
+/// What goes to the server in place of `b`: its replacement, or itself.
+pub fn told_body(b: Body, pos: u64) -> Body {
+    match told(b, pos) {
+        .As => b.clone(),
+        .Instead { body, .. } => body,
+        .InsteadEnding { body } => body,
+    }
+}
+
+/// The turn's outcome as `pkg/session` has it.
+pub fn session_outcome(o: Outcome) -> session.Outcome {
+    match o {
+        .Completed => .Completed,
+        .Failed => .Failed,
+        .Interrupted => .Interrupted,
+    }
+}
+
+/// What an entry does to its turn on the server (pkg/store's `apply_entries`): `.Taken`
+/// acknowledges it, `.Ended` settles it with its outcome, and every other kind only adds to what
+/// the turn says. Pure, and total.
+pub fn turn_event(b: Body) -> Option<session.Event> {
+    match b {
+        .Taken => .Some(.Acknowledge),
+        .Ended { outcome, .. } => .Some(.Settle { outcome: session_outcome(outcome) }),
+        .Text { .. } | .Checkpoint { .. } | .Base { .. } | .Thread { .. } | .Item { .. } | .Usage { .. } | .Request { .. } | .Answered { .. } | .LoginRefused { .. } | .Saving => .None,
+    }
+}

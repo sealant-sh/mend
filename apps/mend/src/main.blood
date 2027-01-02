@@ -342,6 +342,13 @@ priv fn project_add(mut io: Io, at: Endpoint, name: str, repositories: Vec<str>,
         fail done(2)
     }
     io.hold = true
+    // Each address looked at first, as the console does: what it found is said, and the project is
+    // added all the same, the person's call. A server without the look (404) says nothing.
+    let found: Vec<api.AddressCheck> = []
+    for url in repositories {
+        let looked = try call_json<api.AddressCheck>(mut io, at, .Post, api.Route.CheckAddress.pattern(), std.json.encode(api.AddressCheckDraft { url: url.clone() }), 200)
+        if looked is .Ok(c) { found.push(c) }
+    }
     let made = call_json<api.Project>(mut io, at, .Post, api.Route.CreateProject.pattern(), std.json.encode(draft), 201)?
     io.hold = false
     if json {
@@ -350,8 +357,18 @@ priv fn project_add(mut io: Io, at: Endpoint, name: str, repositories: Vec<str>,
         let count = made.repositories.len()
         let repos = if count == 1 { "1 repository" } else { "$count repositories" }
         say("added project ${clean_text(made.name)} (${short_ids([made.id.clone()]).get_cloned(0) ?? ""}) with $repos, ${if made.shared { "shared with the organization" } else { "yours alone to see" }}.")
+        for c in found { if !address_words(c).is_empty() { say(address_words(c)) } }
     }
     0
+}
+
+/// What `mend project add` says of a look at one of its addresses, or "": the server's words, and
+/// for one that needs a login the command that connects one.
+pub fn address_words(c: api.AddressCheck) -> str {
+    if c.words.is_empty() || c.reach == "readable" || c.reach == "local" { return "" }
+    let said = "${clean_text(c.words)}."
+    if c.reach != "private" || c.host.is_empty() { return said }
+    refused_text(said, api.forge_connect_command(if c.host.contains("gitlab") { "gitlab" } else { "github" }, c.host))
 }
 
 priv fn list_projects(mut io: Io, at: Endpoint) -> Vec<api.Project> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { Trouble } {

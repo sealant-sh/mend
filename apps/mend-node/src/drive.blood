@@ -33,6 +33,11 @@ priv struct Run {
 
 /// Our turn that the agent's turn `theirs` belongs to. An agent may report items before it says
 /// the turn began, and only one turn runs at a time.
+/// Whether turn `turn` ends because what its agent asked could not be told (`SlotMsg.Untold`).
+priv fn untold_turn(s: Slot, turn: str) -> bool {
+    match (s.st.turns.find { t => t.turn == turn }) { .Some(t) => t.untold, .None => false }
+}
+
 priv fn turn_for(r: Run, theirs: str) -> Option<str> {
     if r.active is .Some((ours, t)) && t == theirs { return .Some(ours.clone()) }
     if r.active is .None && r.starting is .Some((_, ours)) { return .Some(ours.clone()) }
@@ -186,7 +191,13 @@ pub fn broker_all(mut s: Slot) -> bool needs { std.Log, runtime.Runtime, std.sys
     runtime.Runtime.broker(s.st.workspace, secrets, git, version, .None)?
     let repos: u64 = 0
     for g in git { repos += g.repos.len() }
-    std.Log.log(.Info, "node.drive", "session ${s.st.session}: the workspace's proxy was given ${git.len()} Git binding(s) for $repos repositories, of version ${git_version_held(s.git, any_git)}", [.Str(telemetry.SESSION_ID, s.st.session), .Uint(telemetry.COUNT, repos)])
+    // Given again every `BROKER_AGAIN_MS`, in case the proxy started again without it: said only
+    // when what it was given differs from the last time.
+    let said = broker_said(git.len(), repos, git_version_held(s.git, any_git), secrets.len())
+    if said != s.broker_said {
+        std.Log.log(.Info, "node.drive", "session ${s.st.session}: the workspace's proxy was given ${git.len()} Git binding(s) for $repos repositories, of version ${git_version_held(s.git, any_git)}", [.Str(telemetry.SESSION_ID, s.st.session), .Uint(telemetry.COUNT, repos)])
+        s.broker_said = said
+    }
     s.brokered_ms = now_ms()
     // What the proxy holds of each part, so a restart waits for each it held: the agent's login,
     // the Git lends, the project's Brokered secrets.
@@ -198,6 +209,10 @@ pub fn broker_all(mut s: Slot) -> bool needs { std.Log, runtime.Runtime, std.sys
 
 /// The proxy's secrets for the login: what it puts in place of each placeholder, with the Git
 /// logins beside them.
+/// What a proxy is given, as far as it is said (`Slot.broker_said`): the Git bindings, their
+/// repositories and version, and how many secrets, never a secret. Pure.
+pub fn broker_said(bindings: u64, repos: u64, version: u64, secrets: u64) -> str { "$bindings|$repos|$version|$secrets" }
+
 priv fn put_brokered(mut s: Slot, l: LoginNow) needs { std.Log, runtime.Runtime, std.sys.Clock } fails { Lost } {
     let _ = l
     let _ = broker_all(mut s) catch { e => fail Lost { why: "giving the workspace's proxy the login: ${show_runtime(e)}" } }
@@ -443,11 +458,62 @@ priv fn finish(mut s: Slot, r: Run, mut c: guesthost.Conn<runtime.Channel>, up: 
     // the server makes a commit of; its diffs come from there. The commit the code started from
     // goes first: the server keeps the first it hears.
     if base_to_say(base) { log_entry(mut s, up, turn, .Base { commit: base.clone() }, NO_SRC)? }
-    let (n, why) = mark_now(mut c)
+    let (n, why) = mark_turn(mut s, mut c, up, turn)?
     if n == 0 { std.Log.log(.Warn, "node.drive", "session ${s.st.session}: no checkpoint after turn $turn: $why", [.Str(telemetry.SESSION_ID, s.st.session)]) }
     log_entry(mut s, up, turn, .Checkpoint { n, why: nodeproto.clip_keep_end(why, nodeproto.MAX_REASON) }, NO_SRC)?
     let ended = t.finish(outcome) ?? session.NodeTurn { held: .Ended { outcome } }
     turn_to(mut s, up, i, ended, reason)?
+}
+
+/// How long a turn's checkpoint is waited for before the turn says it is being saved.
+pub const CHECKPOINT_SAY_MS: u64 = 10_000
+
+/// How long one try of a turn's checkpoint is waited for in all, as `mark_now` waits.
+priv const CHECKPOINT_MS: u64 = 600_000
+
+/// The turn's checkpoint, as `mark_now` saves it, on the same one call. It says in the turn's log,
+/// once, when it has not come after `CHECKPOINT_SAY_MS`: the agent has finished and its checkpoint
+/// is being saved (`Saving`), which its person reads in place of "running".
+priv fn mark_turn(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, turn: str) -> (u64, str) needs { std.sys.Clock, std.sys.Fs } fails { Broke } {
+    let said = false
+    // A save the shipper raced is dropped and asked again: twice.
+    for _ in 0u64..3 {
+        let sent = try c.send(.Save { final_save: false, stop: 0, mark: true })
+        let id = match sent {
+            .Ok(i) => i,
+            .Err(e) => return (0, "the workspace did not save: ${show_error(e)}"),
+        }
+        let waited: u64 = 0
+        let got: Option<guestproto.Reply> = .None
+        while got.is_none() {
+            let wait = if said { CHECKPOINT_MS.saturating_sub(waited) } else { std.num.min(CHECKPOINT_SAY_MS, CHECKPOINT_MS) }
+            let res = try c.reply_within(id, std.num.max(wait, 1))
+            let say = !said && waited + wait < CHECKPOINT_MS
+            match res {
+                .Ok(r) => got = .Some(r.clone()),
+                .Err(.Timeout { .. }) if say => {
+                    log_entry(mut s, up, turn, .Saving, NO_SRC)?
+                    said = true
+                    waited += wait
+                },
+                .Err(e) => return (0, "the workspace did not save: ${show_error(e)}"),
+            }
+        }
+        match got ?? .Done {
+            .Saved { heads } => {
+                for h in heads { if h.chain == "repo" { return (h.n, "") } }
+                return (0, "the workspace saved no repository")
+            },
+            .Failed { error: .Frozen } => return (0, "the workspace is stopped: its final save is what lands"),
+            .Failed { error: .NoKeep } => return (0, "the workspace has not been told what to save"),
+            .Failed { error: .Closed } => return (0, "the workspace is being removed"),
+            .Failed { error: .NotSaved { detail, .. } } => {
+                if !detail.contains("raced the shipper") { return (0, "the workspace could not save: $detail") }
+            },
+            other => return (0, "the workspace did not save: ${std.text.show(other)}"),
+        }
+    }
+    (0, "the workspace's saves kept racing its shipper")
 }
 
 /// Says the agent's conversation id to the server, once, for a workspace on another node.
@@ -605,7 +671,7 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
                 if r.active is .Some((ours, theirs)) && theirs == turn_id {
                     let (o, reason, refused) = match outcome {
                         .Completed => (session.Outcome.Completed, "", false),
-                        .Interrupted => (session.Outcome.Interrupted, "$who stopped the turn", false),
+                        .Interrupted => (session.Outcome.Interrupted, if untold_turn(s, ours) { nodeproto.UNTOLD_ASK_WORDS } else { "$who stopped the turn" }, false),
                         .Failed { reason, login } => (session.Outcome.Failed, if login { "$who: the provider refused the login: $reason" } else { "$who: $reason" }, login),
                     }
                     finish(mut s, r, mut c, up, base, ours, o, reason, refused)?

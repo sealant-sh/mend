@@ -151,13 +151,25 @@ priv fn without_object_time(l: str) -> str {
 /// a `node_modules`, a file whose name is not UTF-8, and a sparse one.
 pub const WORK: str = "set -e; cd /workspace/repo; export GIT_OPTIONAL_LOCKS=0; git config user.email a@example.com; git config user.name agent; printf 'node_modules/\\n*.log\\n' > .gitignore; printf 'one\\n' > one.txt; git add -A; git commit -qm one; printf 'two\\n' > two.txt; git add two.txt; git commit -qm two; printf 'stashed\\n' >> one.txt; git stash -q; printf 'untracked\\n' > untracked.txt; printf 'ignored\\n' > debug.log; mkdir -p node_modules/pkg/lib; printf 'module.exports = 1\\n' > node_modules/pkg/index.js; head -c 200000 /dev/urandom > node_modules/pkg/lib/blob.bin; printf 'x' > \"$$(printf 'caf\\351.txt')\"; truncate -s 5M sparse.bin; printf 'end' >> sparse.bin"
 
-/// Each chain's place, as the workspace on node A says it: `chain n=N ...` lines.
-priv fn chain_places(r: Rig, sid: str) -> Map<str, u64> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+/// What `mend-node saves` says of the workspace of session `sid` on node A, as it says it.
+priv fn chain_lines(r: Rig, sid: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let ws = "s-${sid.replace("-", "")}"
-    let out: Map<str, u64> = Map.new()
     let shown = try run_limited(r, node_tool(r, ["saves", ws]), "mend-node saves")
-    let .Ok(o) = shown else { return out }
-    for l in o.stdout.lines() {
+    match shown {
+        .Ok(o) => o.stdout.clone(),
+        .Err(e) => "(mend-node saves: ${std.text.show(e.kind)})",
+    }
+}
+
+/// Each chain's place, as the workspace on node A says it: `chain n=N ...` lines. A chain with a
+/// save pending or queued to ship is left out.
+priv fn chain_places(r: Rig, sid: str) -> Map<str, u64> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    places_of(chain_lines(r, sid))
+}
+
+priv fn places_of(said: str) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for l in said.lines() {
         let words = l.split(" ")
         if words.len() < 2 || !words[1].starts_with("n=") { continue }
         let n: Option<u64> = try std.num.parse_u64(words[1][2..].clone())
@@ -170,16 +182,29 @@ priv fn chain_places(r: Rig, sid: str) -> Map<str, u64> needs { std.sys.Env, std
 /// Waits until every chain of the workspace on node A has saved past `since` and shipped all it
 /// holds, twice in a row three seconds apart: what it has is on the server.
 priv fn wait_shipped(r: Rig, sid: str, since: Map<str, u64>, ms: u64) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    wait_shipped_past(r, sid, since, [], ms)
+}
+
+/// `wait_shipped`, with only the chains `moved` held to have saved past `since` (every chain when
+/// it is empty): a turn whose work changed no build directory moves no bulk chain, since a
+/// checkpoint saves the repository alone. Every chain, moved or not, must have nothing pending and
+/// nothing queued, the same twice in a row. One that gives up says each chain's place and `since`.
+priv fn wait_shipped_past(r: Rig, sid: str, since: Map<str, u64>, moved: Vec<str>, ms: u64) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let deadline = now_ns() + ms * 1_000_000
     let last: Map<str, u64> = Map.new()
     loop {
-        let now = chain_places(r, sid)
+        let said = chain_lines(r, sid)
+        let now = places_of(said)
         let past = now.len() == 3
-        now.for_each({ c, n => if n <= (since.lookup(c) ?? 0) { past = false } })
+        now.for_each({ c, n => if (moved.is_empty() || moved.contains(c)) && n <= (since.lookup(c) ?? 0) { past = false } })
+        for c in moved { if now.lookup(c) is .None { past = false } }
         if past && now == last { return true }
         last = now
-        if now_ns() > deadline { return false }
-        sleep_ms(3_000)
+        if now_ns() > deadline {
+            std.sys.Stdio.eprintln("wait_shipped gave up after $ms ms: chains that must move past since: ${if moved.is_empty() { "all" } else { std.text.join(moved, ", ") }}; since ${std.text.show(since)}; the workspace says:\n$said")
+            return false
+        }
+        sleep_ms(3_000) // wait: the same places twice, three seconds apart, is how it knows nothing more is saving; there is no event for it
     }
 }
 

@@ -457,13 +457,18 @@ pub fn save_chain(state: str, def: ChainDef, kind: capture.format.CaptureKind, s
 
 /// For tests (`MEND_GUEST_TEST_STALL_FILE`): a worker that finds a count above 0 in that file takes
 /// one from it and then sits still, reading, writing and computing nothing, until it is ended.
-priv fn stall_for_tests() needs { std.sys.Env, std.sys.Fs, Sys } {
+/// With `MEND_GUEST_TEST_STALL_CHAIN`, or a second word in the file (`N PREFIX`), only a worker of a
+/// chain whose name starts so.
+priv fn stall_for_tests(chain: str) needs { std.sys.Env, std.sys.Fs, Sys } {
     let path = std.sys.Env.var("MEND_GUEST_TEST_STALL_FILE") ?? ""
     if path.is_empty() { return }
-    let n: Option<u64> = try std.num.parse_u64((std.sys.Fs.read_text(path) ?? "").trim())
+    let words = (std.sys.Fs.read_text(path) ?? "").trim().split(" ")
+    let only = words.get_cloned(1) ?? (std.sys.Env.var("MEND_GUEST_TEST_STALL_CHAIN") ?? "")
+    if !only.is_empty() && !chain.starts_with(only) { return }
+    let n: Option<u64> = try std.num.parse_u64(words.get_cloned(0) ?? "")
     let left = n ?? 0
     if left == 0 { return }
-    let _ = try std.sys.Fs.write(path, std.bytes.of_str("${left - 1}\n")) // discard: a test's hook; its test reads what the guest says of the stall
+    let _ = try std.sys.Fs.write(path, std.bytes.of_str("${left - 1}${if words.len() > 1 { " $only" } else { "" }}\n")) // discard: a test's hook; its test reads what the guest says of the stall
     // Until it is ended: no worker sits here for ever in a run people use, which sets no file.
     while true { let _ = Sys.sleep_ms(3_600_000) }
 }
@@ -472,7 +477,7 @@ priv fn stall_for_tests() needs { std.sys.Env, std.sys.Fs, Sys } {
 pub fn run_save(state: str, chain: str, final_save: bool, stop: u64, run: str, mark: bool) -> u8 needs { std.Log, capture.disk.Sys, czstd.Sys, std.tasks.Tasks, std.sys.Env, std.sys.Fs, Sys } {
     let slow: Option<u64> = try std.num.parse_u64(std.sys.Env.var("MEND_GUEST_SLOW_MS") ?? "0")
     let slow_ms = slow ?? 0
-    stall_for_tests()
+    stall_for_tests(chain)
     // An automatic save gives way to the workspace; a final one has the machine to itself.
     if !final_save { let _ = Sys.give_way(500) } else { let _ = Sys.give_way(300) }
     let .Some(k) = read_keep(state) else {
@@ -485,7 +490,10 @@ pub fn run_save(state: str, chain: str, final_save: bool, stop: u64, run: str, m
     for def in chain_defs(k) {
         if chain != "all" && def.name != chain { continue }
         // A checkpoint marks the repository's save alone: the others are saved as they would be.
-        worst = std.num.max(worst, save_chain(state, def, kind, stop, slow_ms, run, mark && def.name == "repo"))
+        // A test slows one chain's saves alone (`MEND_GUEST_TEST_SLOW_CHAIN`), or every chain's.
+        let only = std.sys.Env.var("MEND_GUEST_TEST_SLOW_CHAIN") ?? ""
+        let slow = if only.is_empty() || def.name.starts_with(only) { slow_ms } else { 0 }
+        worst = std.num.max(worst, save_chain(state, def, kind, stop, slow, run, mark && def.name == "repo"))
     }
     worst
 }

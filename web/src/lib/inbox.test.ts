@@ -45,6 +45,10 @@ describe("the inbox's groups", () => {
     expect(groupOf(s({ state: "waiting", waiting_on: "machine", waiting_reason: "no_machine" }), ME, NOW)).toBe("running");
     expect(groupOf(s({ state: "waiting", waiting_on: "server", waiting_reason: "git_probe" }), ME, NOW)).toBe("running");
     expect(groupOf(s({ state: "waiting", waiting_on: "other", waiting_reason: "a_newer_reason" }), ME, NOW)).toBe("running");
+    // A turn whose agent has finished while its checkpoint is saved asks nobody: it stays with the
+    // running ones, said in its own words, for its owner too.
+    expect(groupOf(s({ state: "waiting", waiting_on: "machine", waiting_reason: "checkpointing" }), ME, NOW)).toBe("running");
+    expect(stateWord(s({ state: "waiting", waiting_on: "machine", waiting_reason: "checkpointing" }), ME)).toBe("Finished, saving its checkpoint");
   });
 
   it("puts a server that keeps no logins on its operator, whoever owns the session", () => {

@@ -118,6 +118,23 @@ test "an SSH address of a repository is refused with the https address to use, a
     assert ProjectDraft { name: "web", repositories: ["https://github.com/o/r.git"] }.problem() == ""
 }
 
+test "an address copied without its scheme is refused with the https address meant, and a relative path is refused with the rule" {
+    for (bare, meant) in [("github.com/acme/shop", "https://github.com/acme/shop"), ("gitlab.example.org/group/sub/app.git", "https://gitlab.example.org/group/sub/app.git"), (" github.com/acme/shop ", "https://github.com/acme/shop")] {
+        std.test.assert_eq(bare, meant_url(bare), meant)
+        std.test.assert_eq(bare, ProjectDraft { name: "web", repositories: [bare.clone()] }.problem(), "a repository's address starts with its scheme: give $meant")
+    }
+    let rule = "a repository is an https:// address, or an absolute path on the machine Mend runs on (one that starts with /)"
+    for relative in ["shop", "./shop", "../shop", "~/src/shop", "acme/shop", "C:\\work\\repo", "github.com", "github.com/", ".hidden/x", "a b.com/x/y"] {
+        std.test.assert_eq(relative, meant_url(relative), "")
+        std.test.assert_eq(relative, ProjectDraft { name: "web", repositories: [relative.clone()] }.problem(), rule)
+    }
+    // What was taken before still is.
+    for ok in ["https://github.com/acme/shop", "http://git.example/o/r", "/srv/repos/app", "file:///srv/repo.git"] {
+        std.test.assert_eq(ok, ProjectDraft { name: "web", repositories: [ok.clone()] }.problem(), "")
+        std.test.assert_eq(ok, meant_url(ok), "")
+    }
+}
+
 test "what a refusal says fits what was refused, names a command only where one helps, and never its count" {
     let listed = refused_words("not_listed", "pypi.org", "web")
     assert listed == "pypi.org is not on this project's network policy. An owner can allow it."

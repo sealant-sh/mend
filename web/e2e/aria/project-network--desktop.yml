@@ -17,6 +17,7 @@
 - group "Which sessions":
   - button "All projects" [pressed]
   - button "Mine"
+- status
 - button "Done 1"
 - list:
   - listitem:

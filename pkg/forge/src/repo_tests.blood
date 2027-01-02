@@ -53,3 +53,16 @@ test "a login is lent only where its person agreed, and a repository anyone can 
     assert plan(RepoFacts { has_login: true, own_naming: false, consent: .None, reach: .Unclear }) == .Ask
     assert Reach.parse("public") == .Public && Reach.parse("anything") == .Unknown && Reach.Unclear.name() == "unclear"
 }
+
+test "an address looked at before a project is added: a refusal is private without a login, not found with one, and no answer is said apart from a slow one" {
+    let u = repo_url("https://forge.test/acme/shop.git") ?? RepoUrl { host: "", port: 443, path: "" }
+    assert check_reach(.Git, false) == "readable" && check_reach(.Git, true) == "readable" && check_words(.Git, true, u, 4) == ""
+    assert check_reach(.Refused, false) == "private"
+    assert check_words(.Refused, false, u, 4) == "forge.test needs a login to read it: it is private, or no repository is there, which it answers alike. Connect a Git login for forge.test, and Mend reads it with yours"
+    assert check_reach(.Refused, true) == "not_found"
+    assert check_words(.Refused, true, u, 4) == "your Git login for forge.test reads no repository at /acme/shop.git: check the address, and that the login may read it"
+    assert check_reach(.NoAnswer { why: "its name has no address" }, true) == "unreachable"
+    assert check_words(.NoAnswer { why: "its name has no address" }, false, u, 4) == "Mend couldn't reach forge.test: its name has no address"
+    assert check_reach(.Slow, false) == "unclear" && check_words(.Slow, false, u, 4) == "Mend couldn't tell whether it can read it: forge.test didn't answer within 4 s"
+    assert check_reach(.Other { why: "500" }, false) == "unclear"
+}

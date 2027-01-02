@@ -2,7 +2,9 @@
   - link "Back to Inbox":
     - /url: /
   - heading "Add the discount rule" [level=1]
+  - button "Rename the session"
   - paragraph: checkout · Codex
+  - status
   - text: Waiting on you
   - tablist "What to show":
     - tab "Conversation" [selected]

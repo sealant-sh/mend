@@ -93,6 +93,17 @@ export class LiveInbox {
     this.upsert(s);
   }
 
+  /**
+   * A new name the server took for session `id`: only the title of the row the list holds now,
+   * so a newer row the feed brought while the rename was out keeps all else it says. Nothing for a
+   * row that is gone. The feed's next frame settles it.
+   */
+  retitle(id: string, title: string) {
+    const now = this.state.sessions.get(id);
+    if (now === undefined || now.title === title) return;
+    this.upsert({ ...now, title });
+  }
+
   start() {
     this.stopped = false;
     void this.run();

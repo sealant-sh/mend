@@ -14,6 +14,25 @@ priv fn pull_id_numbered(port: u16, key: str, sid: str, number: u64) -> str need
     match (l.pull_requests.find { p => p.number == number }) { .Some(p) => p.id.clone(), .None => "" }
 }
 
+/// Session `sid`'s list of pull requests as the server says it, or "".
+priv fn pull_list(port: u16, key: str, sid: str) -> str needs { std.sys.Net, std.sys.Clock } {
+    (try call(port, "GET", "/sessions/$sid/pull-requests", key, "")).ok().map { move r => r.body } ?? ""
+}
+
+/// The id of session `sid`'s pull request numbered `number`, once the server has it, within
+/// `ms`, or ""; with the list it read last. The server writes a number only once the forge's
+/// answer comes back, so the forge may have one the server doesn't have yet.
+priv fn pull_id_waited(port: u16, key: str, sid: str, number: u64, ms: u64) -> (str, str) needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let body = pull_list(port, key, sid)
+        let v: Option<api.PullRequestList> = try std.json.decode<api.PullRequestList>(body)
+        if v is .Some(l) && (l.pull_requests.find { p => p.number == number }) is .Some(p) { return (p.id.clone(), body) }
+        if now_ns() > deadline { return ("", body) }
+        sleep_ms(500)
+    }
+}
+
 priv fn gh_pulls(f: LendForge) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(std.path.join(f.dir, "pulls.json")) ?? "[]" }
 
 /// The command `mend pr --show` prints to merge the open one at its head, or "".
@@ -271,8 +290,12 @@ test "a pull request on GitHub from a landing: made once with the commit's words
                 let fresh = sh_run("$at pr $sid --title 'To be moved' --base main --no-wait </dev/null")?
                 // Asked and not waited for: the test waits, until GitHub has it and the server reads it open.
                 check(mut failures, wait_for_ms(120_000, { => count_of(gh_pulls(f), "\"number\"") > was }), "65: GitHub gets the one asked with --no-wait")
-                let asked_id = pull_id_numbered(port, r.key, sid, was + 1)
-                check(mut failures, pull_becomes(port, r.key, sid, asked_id, "open", 120_000) is .Some(_), "65: the server reads it open")
+                let asked_n = was + 1
+                let (asked_id, asked_list) = pull_id_waited(port, r.key, sid, asked_n, 120_000)
+                check(mut failures, !asked_id.is_empty(), "65: the server has #$asked_n once GitHub answers; the list it read last: $asked_list")
+                if !asked_id.is_empty() {
+                    check(mut failures, pull_becomes(port, r.key, sid, asked_id, "open", 120_000) is .Some(_), "65: the server reads it open: id $asked_id; the list it read last: ${pull_list(port, r.key, sid)}")
+                }
                 check(mut failures, fresh.status == (std.sys.Exit.Code { code: 0 }), "65: a new one is asked: ${fresh.stdout}${fresh.stderr}")
                 // The head seen before the branch moved: refused, however soon the server reads it.
                 let (cmd2, shown2) = shown_merge(at, sid, 120_000)
