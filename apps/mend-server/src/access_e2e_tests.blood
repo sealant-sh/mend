@@ -229,6 +229,8 @@ priv fn walk_body(r: api.Route, w: World, asker: Who) -> str {
         .DeleteAccount => r#"{"code":"000000","password":"not the password"}"#,
         .OperatorDeletePerson => r#"{"code":"000000"}"#,
         .OpenSsh => r#"{"pubkey":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestKeyForWalk000000000000000000000000"}"#,
+        .DeleteOrg => r#"{"code":"000000","password":"not the password"}"#,
+        .OperatorDeleteOrg => r#"{"code":"000000"}"#,
         _ => "",
     }
 }
@@ -324,6 +326,7 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .AccountDeletion | .DeleteAccount => .Some(.DeleteAccount),
         .GetOrg => .Some(.ReadOrg),
         .RenameOrg => .Some(.RenameOrg),
+        .OrgDeletion | .DeleteOrg => .Some(.DeleteOrg),
         .CreateInvitation => .Some(.Invite),
         .ListInvitations => .Some(.ListInvites),
         .RevokeInvitation => .Some(.RevokeInvite),
@@ -355,8 +358,8 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .ConnectGitLogin => .Some(.ConnectLogin),
         .RemoveGitLogin => .Some(.RemoveLogin),
         .AnswerGit => .Some(.AnswerGit),
-        .OperatorOrgs | .OperatorPeople | .OperatorPersonDeletion | .OperatorReports => .Some(.OperatorRead),
-        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson | .SetReports => .Some(.OperatorWrite),
+        .OperatorOrgs | .OperatorPeople | .OperatorPersonDeletion | .OperatorOrgDeletion | .OperatorReports => .Some(.OperatorRead),
+        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorDeleteOrg | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson | .SetReports => .Some(.OperatorWrite),
         .ServerReports => .Some(.ReadOrg),
         .ListMachines => .Some(.ListMachines),
         .ChangeMachine => .Some(.ManageMachine),

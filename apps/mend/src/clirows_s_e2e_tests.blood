@@ -676,6 +676,33 @@ test "cli rows S: each command that needs only a server, run as built" {
             check(mut failures, ok(ddone) && !json_of(ddone.out).is_empty(), "19b: mend account delete confirms and deletes Dan: $ddone")
             let dan_after = as(cli, dan, ["whoami"], "")?
             check(mut failures, dan_after.code != 0, "19b: Dan's saved key is refused right after mend account delete: $dan_after")
+            // 32b: operator deletes the second organization (`oid`, preview --json then confirm --discard-unsaved).
+            let ood_prev: Vec<str> = ["operator", "org", "delete", oid.clone(), "--json"]
+            for x in p { ood_prev.push(x.clone()) }
+            let ooprev = as(cli, ada, ood_prev, "")?
+            let ocode = top_str(ooprev.out, "code")
+            check(mut failures, ooprev.code == 2 && !ocode.is_empty(), "32b: mend operator org delete preview gives a code: $ooprev")
+            let ood_go: Vec<str> = ["operator", "org", "delete", oid.clone(), "--confirm", ocode, "--discard-unsaved", "--json"]
+            for x in p { ood_go.push(x.clone()) }
+            let oodone = as(cli, ada, ood_go, "")?
+            check(mut failures, ok(oodone) && !json_of(oodone.out).is_empty(), "32b: mend operator org delete deletes second org: $oodone")
+            // 32c: owner deletes their own organization (`mend org delete`) on a fresh third org.
+            let o3_add: Vec<str> = ["operator", "org", "add", "third"]
+            for x in p { o3_add.push(x.clone()) }
+            let o3_link = link_in("${as(cli, ada, o3_add, "")?.out}")
+            let eve_file = std.path.join(root, "eve.join")
+            std.sys.Fs.write(eve_file, std.bytes.of_str("$o3_link\neve-pass-0123456789\n"))?
+            let eve = who(root, "eve", "")
+            let _ = as(cli, eve, ["join", "--name", "Eve", "--login", "eve", "--password-file", eve_file], "")?
+            let eve_pw = std.path.join(root, "eve.pw")
+            std.sys.Fs.write(eve_pw, std.bytes.of_str("eve-pass-0123456789\n"))?
+            let eprev = as(cli, eve, ["org", "delete", "--json", "--login", "eve", "--password-file", eve_pw.clone()], "")?
+            let ecode = top_str(eprev.out, "code")
+            check(mut failures, eprev.code == 2 && !ecode.is_empty(), "32c: mend org delete preview gives a code: $eprev")
+            let edone = as(cli, eve, ["org", "delete", "--confirm", ecode, "--discard-unsaved", "--json", "--login", "eve", "--password-file", eve_pw], "")?
+            check(mut failures, ok(edone) && !json_of(edone.out).is_empty(), "32c: mend org delete confirms and deletes third org: $edone")
+            let eve_after = as(cli, eve, ["whoami"], "")?
+            check(mut failures, eve_after.code != 0, "32c: Eve's org key is refused right after mend org delete: $eve_after")
             // 3: the browser's approval, done as a browser does: signed in on the page, then approved.
             let bro = who(root, "browser", "")
             let started = spawn_cli(cli, bro.env, ["login", at.clone(), "--browser"], "")?

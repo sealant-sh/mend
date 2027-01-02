@@ -692,6 +692,15 @@ pub fn TermBook.stop_person(mut b: TermBook, person: str, why: str, now_ms: u64)
     out
 }
 
+/// The stops for every terminal in organization `org`, because `why`.
+pub fn TermBook.stop_org(mut b: TermBook, org: str, why: str, now_ms: u64) -> Vec<TermStop> {
+    let ids: Vec<str> = []
+    for e in b.entries { if e.who.org == org { ids.push(e.id.clone()) } }
+    let out: Vec<TermStop> = []
+    for id in ids { if b.stop(id, why, now_ms) is .Some(s) { out.push(s.clone()) } }
+    out
+}
+
 /// What `ended_by` did with a node's word.
 @derive(Copy, Eq, Show)
 pub enum NodeSaid { NotMine, Closed, Noted }

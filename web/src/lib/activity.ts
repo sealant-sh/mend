@@ -48,6 +48,7 @@ const SAYS: Readonly<Record<string, (e: AuditEvent, d: Detail) => string>> = {
   "organization.created": (_e, d) => `made the organization${text(d, "name") === "" ? "" : ` ${text(d, "name")}`}.`,
   "organization.renamed": (_e, d) => (text(d, "from") !== "" && text(d, "to") !== "" ? `renamed the organization from ${text(d, "from")} to ${text(d, "to")}.` : "renamed the organization."),
   "organization.limit_set": (_e, d) => `set how many sessions the organization may have open at once to ${num(d, "max_open_sessions") ?? "a new limit"}.`,
+  "organization.deleted": (_e, d) => `deleted the organization${text(d, "name") === "" ? "" : ` ${text(d, "name")}`}.`,
   "invitation.created": (_e, d) => `made an invitation to join as ${role(text(d, "role") || "member")}${lasting(num(d, "days"))}.`,
   "invitation.revoked": () => "revoked an invitation.",
   "invitation.accepted": (_e, d) => `joined by an invitation, as ${role(text(d, "role") || "member")}.`,

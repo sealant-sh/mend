@@ -8,10 +8,10 @@ namespace mend.server
 pub fn is_people_route(r: api.Route) -> bool {
     match r {
         .SignIn | .SignOut | .Me | .SwitchOrg | .ChangePassword | .AccountDeletion | .DeleteAccount | .UseReset | .LookInvitation | .AcceptInvitation
-        | .GetOrg | .RenameOrg | .FirstRun | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
+        | .GetOrg | .RenameOrg | .OrgDeletion | .DeleteOrg | .FirstRun | .CreateInvitation | .ListInvitations | .RevokeInvitation | .ChangeRole | .RemoveMember | .Leave | .ResetLink
         | .Audit | .Departed | .ShareProject | .RenameProject | .TakeOver | .NetworkPolicy | .SetNetwork | .ListKeys | .CreateKey | .RevokeKey
         | .StartApproval | .PollApproval | .ApprovePage | .ApproveForm
-        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorPersonDeletion | .OperatorDeletePerson => true,
+        | .OperatorOrgs | .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorOrgDeletion | .OperatorDeleteOrg | .OperatorPeople | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorPersonDeletion | .OperatorDeletePerson => true,
         _ => false,
     }
 }
@@ -47,6 +47,7 @@ pub fn people_access(r: api.Route) -> RouteAccess {
         .FirstRun => RouteAccess.Open,
         .Me | .GetOrg => .Asks { action: .ReadOrg, subject: .Caller },
         .RenameOrg => .Asks { action: .RenameOrg, subject: .Caller },
+        .OrgDeletion | .DeleteOrg => .Asks { action: .DeleteOrg, subject: .Caller },
         .SwitchOrg => .Asks { action: .SwitchOrg, subject: .Caller },
         .ChangePassword => .Asks { action: .ChangePassword, subject: .Caller },
         .AccountDeletion | .DeleteAccount => .Asks { action: .DeleteAccount, subject: .Caller },
@@ -67,8 +68,8 @@ pub fn people_access(r: api.Route) -> RouteAccess {
         .ListKeys => .Asks { action: .ListKeys, subject: .Caller },
         .CreateKey => .Asks { action: .CreateKey, subject: .Caller },
         .RevokeKey => .Asks { action: .RevokeKey, subject: .Caller },
-        .OperatorOrgs | .OperatorPeople | .OperatorPersonDeletion => .Asks { action: .OperatorRead, subject: .Caller },
-        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson => .Asks { action: .OperatorWrite, subject: .Caller },
+        .OperatorOrgs | .OperatorPeople | .OperatorPersonDeletion | .OperatorOrgDeletion => .Asks { action: .OperatorRead, subject: .Caller },
+        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorDeleteOrg | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson => .Asks { action: .OperatorWrite, subject: .Caller },
         _ => RouteAccess.Open,
     }
 }
@@ -247,6 +248,25 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
                 .NotFound => not_found(),
             }
         },
+        .OrgDeletion => {
+            let .Some(p) = store.org_deletion(g)? else { return not_found() }
+            json_reply(200, org_deletion_view(p))
+        },
+        .DeleteOrg => {
+            let d = match move read_body<api.OrgDeletionDraft>(req) { .Ok(d) => d, .Err(r) => return r }
+            if d.code.len() > 16 { return error_reply(400, "invalid", "a code") }
+            if d.password.expose().len() > api.MAX_PASSWORD_BYTES { return error_reply(400, "invalid", "a password has at most ${api.MAX_PASSWORD_BYTES} bytes") }
+            let .Some(acct) = store.account_of(a.person)? else { return not_found() }
+            if !acct.password_hash.is_empty() {
+                if !Hub.hash_begin(HASH_SLOTS) { return busy_hashing() }
+                let checked = checked_password(d.password, acct.password_hash)
+                Hub.hash_end()
+                if checked == Checked.Unable { return short_of_memory("server.auth.delete_org") }
+                if checked != Checked.Right && checked != Checked.RightOld { return error_reply(403, "wrong_password", "that is not your current password") }
+            }
+            let res = store.delete_org(g, d.code, d.discard_unsaved, "the organization was deleted; its sessions are deleted with it.")?
+            org_deleted_outcome(a.org, res, true)
+        },
         .RenameProject => {
             let d = match move read_body<api.RenameDraft>(req) { .Ok(d) => d, .Err(r) => return r }
             let problem = d.problem()
@@ -335,6 +355,20 @@ pub fn answer_people(route: api.Route, meta: http.RequestMeta, req: http.Request
             let .Some(token) = new_token() else { return error_reply(503, "unavailable", "no randomness") }
             if !api.is_uuid(oid) || !store.operator_invite_owner(g, oid, token_hash(token), store.INVITATION_DAYS)? { return not_found() }
             json_reply(201, api.Link { token: token.expose().to_owned(), link: "${link_base()}/join#${token.expose()}", expires_in_hours: (store.INVITATION_DAYS * 24).to_u64() })
+        },
+        .OperatorOrgDeletion => {
+            let oid = req.param(0) ?? ""
+            if !api.is_uuid(oid) { return not_found() }
+            let .Some(p) = store.operator_org_deletion(g, oid)? else { return not_found() }
+            json_reply(200, org_deletion_view(p))
+        },
+        .OperatorDeleteOrg => {
+            let oid = req.param(0) ?? ""
+            if !api.is_uuid(oid) { return not_found() }
+            let d = match move read_body<api.DeletionDraft>(req) { .Ok(d) => d, .Err(r) => return r }
+            if d.code.len() > 16 { return error_reply(400, "invalid", "a code") }
+            let res = store.operator_delete_org(g, oid, d.code, d.discard_unsaved, "the organization was deleted by the operator; its sessions are deleted with it.")?
+            org_deleted_outcome(oid, res, a.org == oid)
         },
         .OperatorReset => {
             let pid = req.param(0) ?? ""
@@ -440,11 +474,54 @@ priv fn account_deleted_outcome(person: str, res: store.AccountDeleted, clear_co
         .SoleOwner { orgs } => {
             let names: Vec<str> = []
             for o in orgs { names.push(o.name.clone()) }
-            conflict("sole_owner", "cannot delete this account: it is the sole owner of ${std.text.join(names, ", ")}. Add another owner or delete the organization first")
+            conflict("sole_owner", "cannot delete this account: it is the sole owner of ${std.text.join(names, ", ")}. Add another owner or delete the organization first (`mend org delete`)")
         },
         .LastOperator => conflict("last_operator", "cannot delete this account: it is the server's last enabled operator"),
         .Operator => conflict("operator", "an operator's account cannot be deleted here"),
         .Changed => conflict("changed", "the account changed since the deletion preview was shown: preview the deletion again and confirm the new code"),
+        .Busy { why } => conflict("busy", why),
+        .Unsaved { what } => conflict("unsaved", "a workspace holds work that is not saved, which would go: ${std.text.join(what, "; ")}. Stop its session so it saves, or confirm again with discard_unsaved"),
+        .NotFound => not_found(),
+    }
+}
+
+priv fn org_deletion_view(p: store.OrgDeletion) -> api.OrgDeletion {
+    api.OrgDeletion {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        projects: p.projects.to_u64(),
+        sessions: p.sessions.to_u64(),
+        live_sessions: p.live_sessions.to_u64(),
+        machines: p.machines.to_u64(),
+        members: p.members.to_u64(),
+        last_organization: p.last_organization,
+        busy: p.busy.clone(),
+        unsaved: p.unsaved.clone(),
+        lost: p.lost.clone(),
+        code: p.code.clone(),
+    }
+}
+
+priv fn org_deleted_outcome(org: str, res: store.OrgDeleted, clear_cookie: bool) -> http.Outcome needs { std.Log, Hub, std.sys.Clock } {
+    match res {
+        .Done { projects, sessions, machines, members_removed, credentials, deleted_sessions } => {
+            std.Log.log(.Info, "server.deletion", "an organization was deleted, with $projects project(s) and $sessions session(s)", [.Str(telemetry.OUTCOME, "deleted"), .Uint(telemetry.COUNT, projects)])
+            end_streams(credentials)
+            let _ = Hub.end_access("", org, "")
+            Hub.stop_org_terminals(org, "access", now_ms())
+            for sid in deleted_sessions { Hub.changed(sid) }
+            Hub.tokens_changed()
+            Hub.kick()
+            let body = api.OrgDeleted { projects, sessions, machines, members_removed }
+            if clear_cookie {
+                let w = Hub.web()
+                .Reply(http.Response.json(200, body).with_header("Set-Cookie", set_cookie(session_cookie_name(w.secure), std.Redacted.new(""), 0, w.secure)))
+            } else {
+                json_reply(200, body)
+            }
+        },
+        .LastOrganization => conflict("last_organization", "cannot delete this organization: it is the server's only remaining organization"),
+        .Changed => conflict("changed", "the organization changed since the deletion preview was shown: preview the deletion again and confirm the new code"),
         .Busy { why } => conflict("busy", why),
         .Unsaved { what } => conflict("unsaved", "a workspace holds work that is not saved, which would go: ${std.text.join(what, "; ")}. Stop its session so it saves, or confirm again with discard_unsaved"),
         .NotFound => not_found(),

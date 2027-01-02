@@ -92,6 +92,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `operator disable` | | | S | | cli rows S |
 | `operator enable` | | | S | | cli rows S |
 | `operator org add` | | | S | | cli rows S |
+| `operator org delete` | `--confirm` `--discard-unsaved` `--json` | | S | indented | cli rows S |
 | `operator org invite` | | | S | | cli rows S |
 | `operator org limit` | | | S | | cli rows S |
 | `operator orgs\|people` | `--json` | | S | indented | cli rows S |
@@ -99,6 +100,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `operator errors on\|off` | `--yes` | | S | | cli rows S |
 | `operator reset` | | | S | | cli rows S |
 | `org` | `--json` | | S | indented | cli rows S |
+| `org delete` | `--confirm` `--discard-unsaved` `--json` | | S | indented | cli rows S |
 | `password` | | | S | | cli rows S |
 | `password reset` | | | S | | cli rows S |
 | `pr` | `--base` `--body` `--head` `--json` `--list` `--merge` `--method` `--no-wait` `--pull` `--show` `--title` | `--merge` asking yes in a terminal: no test has a terminal; `--repository`: a session of several repositories; `several_landing_e2e_tests` runs `mend pr`, `mend pr --show` and `mend pr --list` on a session of several | F | object | a pull request on GitHub from a landing |

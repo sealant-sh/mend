@@ -12,6 +12,7 @@ mend.server.links are used once, a key that expires ends its open stream, and a 
 mend.server.measured: a feeder pass of access checks over 64 terminals beside 64 event streams
 mend.server.no password, cookie, key or link is in any table, event, audit row, error or log
 mend.server.one invitation accepted eight times at once makes one member, and two owners demoting each other at once leave one owner
+mend.server.organization deletion over HTTP enforces password and last_organization, revokes member access immediately, and hides the organization
 mend.server.something in another organization answers in the time a missing thing does
 mend.server.ten thousand wrong passwords and a hundred sign-ins at once: others' requests stay fast and the server's memory stays bounded
 mend.server.the relay's one thread: viewers that never read, the smallest frames and pings unread hold up no one, a key sent with the upgrade is echoed, and a stopped server records its terminals

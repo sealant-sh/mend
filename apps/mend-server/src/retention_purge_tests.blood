@@ -138,3 +138,63 @@ test "a deleted project that cannot be purged is said and passed over, and the p
         assert recs.any({ r => r.target == "server.retention" && r.fields.any({ f => f.key == telemetry.ERROR_PLACE && f.value is .Str(v) && v == "server.retention.project_purge" }) && r.fields.any({ f => f.key == telemetry.PROJECT_ID && f.value is .Str(v) && v == older }) })
     }
 }
+
+/// Makes the purge of organization `oid` fail, as a row nothing deletes would: its last write refused.
+priv fn fail_org_purge_of(oid: str) -> str {
+    std.text.join([
+        "CREATE FUNCTION test_fail_org_purge() RETURNS trigger LANGUAGE plpgsql AS $$$$",
+        "BEGIN",
+        "    RAISE EXCEPTION 'planted failure' USING ERRCODE = '23503';",
+        "END $$$$;",
+        "CREATE TRIGGER test_fail_org_purge BEFORE UPDATE OF purged_at ON organizations FOR EACH ROW",
+        "    WHEN (NEW.id = '$oid'::uuid AND NEW.purged_at IS NOT NULL) EXECUTE FUNCTION test_fail_org_purge();",
+    ], "\n")
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "a deleted organization that cannot be purged is said and passed over, and the organizations after it are purged in the same look" {
+    let buf = log.Ring.Buffer.new(512)
+    defer buf.close()
+    provide { std.sys.Host, std.tasks.PoolTasks, ossl.Sys, Hub.Memory, std.Log.Null, log.Ring(buf) } {
+        let .Some(url) = server_database_url("org purge passed over") else {
+            assert server_database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let got = try {
+            let (older, newer) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let a = sql"INSERT INTO organizations (name, deleted_at) VALUES ('OldOrg', now() - interval '1 hour') RETURNING id::text".scalar<str>()?
+                let b = sql"INSERT INTO organizations (name, deleted_at) VALUES ('NewOrg', now()) RETURNING id::text".scalar<str>()?
+                (a, b)
+            }
+            let opened = provide { tls.Disabled, crypto.Unaudited } { try pg.connect(config) }
+            let planted = match move opened {
+                .Ok(admin) => {
+                    let ran = provide { tls.Disabled } { try admin.simple_query(fail_org_purge_of(older)) }
+                    provide { tls.Disabled } { admin.close() }
+                    ran.is_ok()
+                },
+                .Err(_) => false,
+            }
+            assert planted
+            let looked = try retention_once(pool, .None, 0, 0)
+            let purged = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                (sql"SELECT purged_at IS NOT NULL FROM organizations WHERE id = $older::uuid".scalar<bool>()?, sql"SELECT purged_at IS NOT NULL FROM organizations WHERE id = $newer::uuid".scalar<bool>()?)
+            }
+            (looked.is_ok(), purged, older)
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        let (looked_ok, (older_purged, newer_purged), older) = got?
+        assert looked_ok
+        assert !older_purged
+        assert newer_purged
+        let recs = buf.snapshot()
+        assert recs.any({ r => r.target == "server.retention" && r.fields.any({ f => f.key == telemetry.ERROR_PLACE && f.value is .Str(v) && v == "server.retention.org_purge" }) && r.fields.any({ f => f.key == telemetry.ORG_ID && f.value is .Str(v) && v == older }) })
+    }
+}

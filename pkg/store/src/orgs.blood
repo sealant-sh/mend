@@ -84,7 +84,7 @@ pub struct InvitationLook {
 /// What the holder of an invitation's link reads before accepting: whose it is, as what, and
 /// whether it is still open. Nothing else of the organization.
 pub fn invitation_look(token_sha256: Vec<u8>) -> Option<InvitationLook> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT o.name AS org_name, i.role, CASE WHEN i.accepted_at IS NOT NULL THEN 'accepted' WHEN i.revoked_at IS NOT NULL THEN 'revoked' WHEN i.expires_at <= now() THEN 'expired' ELSE 'open' END AS state FROM invitations i JOIN organizations o ON o.id = i.organization_id WHERE i.token_sha256 = $token_sha256".query_opt<InvitationLook>()?
+    sql"SELECT o.name AS org_name, i.role, CASE WHEN i.accepted_at IS NOT NULL THEN 'accepted' WHEN i.revoked_at IS NOT NULL THEN 'revoked' WHEN i.expires_at <= now() THEN 'expired' ELSE 'open' END AS state FROM invitations i JOIN organizations o ON o.id = i.organization_id WHERE i.token_sha256 = $token_sha256 AND o.deleted_at IS NULL".query_opt<InvitationLook>()?
 }
 
 /// What accepting an invitation came to.

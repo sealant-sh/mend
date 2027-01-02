@@ -119,6 +119,8 @@ store.never removed: unsaved, an ask open, a refused removal, and a workspace th
 store.one landing of a session at a time, its mark heard only from the session's node, and each step taken once
 store.one server holds the engine lease and a closed connection frees it
 store.operator deletes a non-operator account and is refused on sole owners
+store.operator deletes an organization and is refused on the last remaining organization
+store.organization deletion enforces last_organization, busy, unsaved, changed, wipes org data, and purges cleanly in step 6c
 store.pairing: a code approved once makes one machine with the machine's own token, and nothing of it works again
 store.pairing: a person's guesses at full speed stop at the limit, and everyone's together
 store.pairing: two approvals of one code at once make one machine, the approver's
