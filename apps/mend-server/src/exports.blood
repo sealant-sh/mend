@@ -28,7 +28,9 @@ pub const EXPORT_TORN_WORDS: str = "the workspace's work did not reach the serve
 /// Where the server keeps export bundles while they are sent and pushed: its own, 0700.
 pub fn export_dir(r: Repos) -> str { std.path.join(r.dir, "exports") }
 
-pub fn export_file(r: Repos, session: str, ask: u64) -> str { std.path.join(export_dir(r), "$session-$ask.bundle") }
+pub fn export_file(r: Repos, session: str, ask: u64, repo_name: str = "") -> str {
+    if repo_name.is_empty() { std.path.join(export_dir(r), "$session-$ask.bundle") } else { std.path.join(export_dir(r), "$session-$ask-$repo_name.bundle") }
+}
 
 /// Why a part of `len` bytes at `offset`, said to have SHA-256 `given` and having `actual`, may not
 /// be written into a bundle of at most `max`, with `free` bytes left on the disk (`None`: not
@@ -64,8 +66,15 @@ pub fn df_free(out: str) -> Option<u64> {
 }
 
 /// Writes the part `body` of export `ask` of session `session` at `offset`, from node `node`.
-pub fn take_export_part(r: Repos, node: str, session: str, ask: u64, offset: u64, body: [u8], given: str) -> http.Outcome needs { std.Log, sql.Db, std.sys.Fs, std.sys.Process } fails { sql.Error } {
-    let .Some(_) = store.export_sending(session, node, ask.to_i64())? else {
+/// For a session of several repositories, `repo_name` names the repository part in
+/// `stale_export_parts` (and is validated against it before any path is touched).
+pub fn take_export_part(r: Repos, node: str, session: str, ask: u64, offset: u64, body: [u8], given: str, repo_name: str = "") -> http.Outcome needs { std.Log, sql.Db, std.sys.Fs, std.sys.Process } fails { sql.Error } {
+    let ok_sending = if repo_name.is_empty() {
+        store.export_sending(session, node, ask.to_i64())?.is_some()
+    } else {
+        store.export_part_sending(session, node, ask.to_i64(), repo_name)?.is_some()
+    }
+    if !ok_sending {
         return export_refuse(409, "ended", "this export is not asked of this node any more")
     }
     let actual = std.enc.hex_str(std.crypto.sha256(body).to_vec().view_of())
@@ -81,7 +90,7 @@ pub fn take_export_part(r: Repos, node: str, session: str, ask: u64, offset: u64
         std.Log.log(.Warn, "server.exports", "a part of export $ask of session $session refused: $problem", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "export.part"), .Str(telemetry.ERROR_PLACE, "server.exports.take_export_part")])
         return export_refuse(if problem.contains("short of disk") { 507 } else { 400 }, "part", problem)
     }
-    let path = export_file(r, session, ask)
+    let path = export_file(r, session, ask, repo_name)
     let wrote = try write_part(path, offset, body)
     if wrote is .Err(e) {
         std.Log.log(.Error, "server.exports", "cannot write a part of export $ask of session $session: ${std.text.show(e.kind)}", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.ERROR_KIND, "io.failed"), .Str(telemetry.ERROR_PLACE, "server.exports.take_export_part")])
@@ -165,9 +174,59 @@ pub fn lacks_base(said: str) -> bool { said.contains("lacks these prerequisite c
 
 pub const EXPORT_BASE_WORDS: str = "the workspace's work builds on commits that neither the server nor the project's repository on the forge has any more, so it cannot be pushed as a branch there: ask again from a workspace whose clone is newer, or push it from the workspace yourself"
 
+/// The node's word on a multi-repository export: validates each `uploaded` part's bundle size on
+/// disk (marking any torn part `failed` and removing its file), recomputes the overall state if
+/// every uploaded part was torn, and records all parts in one transaction.
+pub fn export_several_reported(repos: Option<Repos>, node: str, word: nodeproto.ExportWord) -> bool needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    let ins: Vec<store.ExportPartIn> = []
+    let any_uploaded = false
+    let ok_names: Vec<str> = []
+    let bad_notes: Vec<str> = []
+    for p in word.parts {
+        if p.state == "uploaded" {
+            let torn = match repos {
+                .Some(r) => {
+                    let path = export_file(r, word.session, word.ask, p.repository)
+                    let size = match try std.sys.Fs.stat(path) { .Ok(st) => st.len, .Err(_) => 0 }
+                    if size != p.bytes || p.bytes == 0 || p.sha256.len() != 64 || p.commit.len() < 40 {
+                        let _ = try std.sys.Fs.remove(path) // discard: a torn bundle is the server's own, and is removed again by the sweep
+                        true
+                    } else { false }
+                },
+                .None => true,
+            }
+            if torn {
+                bad_notes.push("${p.repository}: $EXPORT_TORN_WORDS")
+                ins.push(store.ExportPartIn { name: p.repository.clone(), state: "failed", why: EXPORT_TORN_WORDS })
+            } else {
+                any_uploaded = true
+                ins.push(store.ExportPartIn { name: p.repository.clone(), state: "uploaded", commit: p.commit.clone(), bytes: p.bytes.to_i64(), sha256: p.sha256.clone() })
+            }
+        } else {
+            if p.state == "exported" { ok_names.push(p.repository.clone()) }
+            else if p.state == "failed" { bad_notes.push("${p.repository}: ${p.why}") }
+            ins.push(store.ExportPartIn { name: p.repository.clone(), state: p.state.clone(), commit: p.commit.clone(), bytes: p.bytes.to_i64(), sha256: p.sha256.clone(), why: p.why.clone() })
+        }
+    }
+    let (state, why) = if any_uploaded {
+        ("uploaded", "")
+    } else if !ok_names.is_empty() && bad_notes.is_empty() {
+        ("exported", "")
+    } else if !ok_names.is_empty() {
+        ("partial", "exported ${std.text.join(ok_names, ", ")}; ${std.text.join(bad_notes, "; ")}")
+    } else if !bad_notes.is_empty() {
+        ("failed", std.text.join(bad_notes, "; "))
+    } else {
+        ("failed", if word.why.is_empty() { "none of the session's repositories was in the workspace" } else { word.why.clone() })
+    }
+    store.report_several_export(word.session, node, word.workspace, word.ask.to_i64(), state, why, ins)?
+}
+
 /// Pushes uploaded export `e` with the Git login of the person who asked. Returns whether it did
 /// anything with it.
 pub fn push_export(r: Repos, logins: Option<LoginKey>, e: store.UploadedExport) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let parts = store.export_parts_of(e.session_id, e.node_id, e.workspace, e.ask)?
+    if !parts.is_empty() { return push_several_export(r, logins, e, parts)? }
     let ask = e.ask.to_u64()
     let path = export_file(r, e.session_id, ask)
     let sp = std.Log.span_at(.Info, "server.exports", .None, "export.push", [.Str(telemetry.SESSION_ID, e.session_id)])
@@ -178,6 +237,109 @@ pub fn push_export(r: Repos, logins: Option<LoginKey>, e: store.UploadedExport) 
     std.Log.log(.Info, "server.exports", "export ${e.ask} of session ${e.session_id}: $state ${e.branch} $commit $why", [.Str(telemetry.SESSION_ID, e.session_id), .Str(telemetry.OUTCOME, state)])
     if settled { Hub.changed(e.session_id) }
     true
+}
+
+/// Pushes every `uploaded` part of a multi-repository export, committing each part's outcome on
+/// its own row before the next begins, and checking `branch_at` first so crash recovery pushes
+/// nothing twice. Finalizes `stale_workspaces.export_state` as `exported`, `partial`, `refused`,
+/// or `failed`.
+priv fn push_several_export(r: Repos, logins: Option<LoginKey>, e: store.UploadedExport, parts: Vec<store.ExportPartRow>) -> bool needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let sp = std.Log.span_at(.Info, "server.exports", .None, "export.push", [.Str(telemetry.SESSION_ID, e.session_id)])
+    defer sp.end()
+    let ask = e.ask.to_u64()
+    let c = store.change_by_id(e.session_id)?
+    let allowed = if c.is_none() || e.by_id.is_empty() { false } else { store.may_still(e.by_id, access.Action.Export, e.session_id)? }
+    let session_repos = store.session_repositories_of(e.session_id)?
+    for p in parts {
+        if p.state != "uploaded" { continue }
+        let path = export_file(r, e.session_id, ask, p.name)
+        let (st, commit, why) = if c is .Some(ch) && allowed {
+            let repo_id = (session_repos.find { sr => sr.position == p.repository }).map({ move sr => sr.repository_id }) ?? ""
+            let current_url = store.session_repo_url(e.session_id, p.name)?
+            let url = if current_url.is_empty() { p.repo_url.clone() } else { current_url }
+            export_part_outcome(r, logins, ch, e, p, repo_id, url, path)?
+        } else {
+            ("failed", "", if c.is_none() { "the session is gone" } else if e.by_id.is_empty() { "the person who asked for it is gone" } else { "the person who asked for it can no longer export this session: nothing was pushed" })
+        }
+        let _ = try std.sys.Fs.remove(path) // discard: the bundle is the server's own; the sweep removes it again if it stays
+        let _ = store.export_part_settle(e.session_id, e.node_id, e.workspace, e.ask, p.repository, st, commit, why)?
+    }
+    let done = store.export_parts_of(e.session_id, e.node_id, e.workspace, e.ask)?
+    if done.any({ p => p.state == "uploaded" }) { return true }
+    let ok_names: Vec<str> = []
+    let refused_notes: Vec<str> = []
+    let failed_notes: Vec<str> = []
+    for p in done {
+        if p.state == "exported" { ok_names.push(p.name.clone()) }
+        else if p.state == "refused" { refused_notes.push("${p.name} refused: ${p.why}") }
+        else if p.state == "failed" { failed_notes.push("${p.name} failed: ${p.why}") }
+    }
+    let bad: Vec<str> = []
+    for x in refused_notes { bad.push(x.clone()) }
+    for x in failed_notes { bad.push(x.clone()) }
+    let (state, why) = if !ok_names.is_empty() && bad.is_empty() {
+        ("exported", "")
+    } else if !ok_names.is_empty() {
+        ("partial", "exported ${std.text.join(ok_names, ", ")}; ${std.text.join(bad, "; ")}")
+    } else if !refused_notes.is_empty() && failed_notes.is_empty() {
+        ("refused", std.text.join(refused_notes, "; "))
+    } else if !bad.is_empty() {
+        ("failed", std.text.join(bad, "; "))
+    } else {
+        ("failed", "none of the session's repositories was in the workspace")
+    }
+    let settled = store.settle_export(e, state, "", why)?
+    std.Log.log(.Info, "server.exports", "export ${e.ask} of session ${e.session_id}: $state ${e.branch} $why", [.Str(telemetry.SESSION_ID, e.session_id), .Str(telemetry.OUTCOME, state)])
+    if settled { Hub.changed(e.session_id) }
+    true
+}
+
+priv fn export_part_outcome(r: Repos, logins: Option<LoginKey>, c: store.ChangeOf, e: store.UploadedExport, p: store.ExportPartRow, repo_id: str, repo_url: str, path: str) -> (str, str, str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    if !gitrepo.is_url(repo_url) { return ("failed", "", "repository ${p.name} is no longer reached by URL: ask again") }
+    let size = match try std.sys.Fs.stat(path) { .Ok(st) => st.len.to_i64(), .Err(_) => -1 }
+    let digest = file_sha256(path) ?? ""
+    if size != p.bytes || digest != p.sha256 { return ("failed", "", EXPORT_TORN_WORDS) }
+    let d = push_decision(e.by_id, e.session_id, repo_url)?
+    if d.plan != .Push { return ("refused", "", d.words) }
+    let target = match d.url { .Some(u) => u.text(), .None => repo_url.clone() }
+    let login: Result<gitrepo.Login, str> = match logins {
+        .Some(k) => push_login(k, r.git, d, e.session_id),
+        .None => .Err("this server has no key for Git logins, so it pushes to no URL: its operator must start it with one. Nothing was pushed"),
+    }
+    if login is .Err(w) { return ("refused", "", w.clone()) }
+    let cp = store.newest_checkpoint(e.session_id, false, p.repository)?
+    let algo = if p.commit_id.len() == 64 { gitdata.Algo.Sha256 } else { gitdata.Algo.Sha1 }
+    let dir = match cp {
+        .Some(x) => repo_of_checkpoint(r, c.project_id, x),
+        .None => std.path.join(r.dir, repo_name(c.project_id, "", algo, if p.repository == 1 { "" } else { repo_id })),
+    }
+    let made = gitrepo.init(r.git, dir, if dir.contains("-sha256") { .Sha256 } else { .Sha1 })
+    if !made.ok() { return ("failed", "", "the server's repository could not be made: ${made.why()}") }
+    let refname = "refs/mend/exported/${e.session_id}/${e.ask}-${p.repository}"
+    let upstream = "refs/mend/upstream/${e.session_id}/${e.ask}-${p.repository}"
+    let got = take_bundle(r, dir, path, refname, upstream, target, login)
+    for (name, oid) in gitrepo.list_refs(r.git, dir, "$upstream/") {
+        let _ = gitrepo.run(r.git, dir, ["update-ref", "-d", name.clone(), oid.clone()], "", 4_096, [])
+    }
+    if !got.is_empty() { return ("failed", "", got) }
+    let at = gitrepo.read_ref(r.git, dir, refname)
+    if at != p.commit_id {
+        let _ = gitrepo.run(r.git, dir, ["update-ref", "-d", refname.clone()], "", 4_096, [])
+        return ("failed", "", "the bundle holds ${short_id(at)}, and the node said ${short_id(p.commit_id)}")
+    }
+    let outcome = if gitrepo.branch_at(r.git, target, e.branch, login) == p.commit_id { ("exported", p.commit_id.clone(), "") } else {
+        match gitrepo.push(r.git, target, dir, refname, e.branch, login) {
+            .Pushed => ("exported", p.commit_id.clone(), ""),
+            .Diverged { why } => ("refused", "", "${e.branch} in ${p.name} on the forge has commits this export does not have, and is never forced: ask again for a new branch. git: ${forge.scrub(why, [])}"),
+            .Refused { why } => ("refused", "", why.clone()),
+            .Failed { why } => if gitrepo.branch_at(r.git, target, e.branch, login) == p.commit_id { ("exported", p.commit_id.clone(), "") } else {
+                let (s, w) = push_failed_words(why, e.branch)
+                (s, "", w)
+            },
+        }
+    }
+    let _ = gitrepo.run(r.git, dir, ["update-ref", "-d", refname.clone()], "", 4_096, [])
+    outcome
 }
 
 priv fn export_outcome(r: Repos, logins: Option<LoginKey>, e: store.UploadedExport, path: str) -> (str, str, str) needs { std.Log, sql.Db, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
@@ -276,8 +438,7 @@ pub fn sweep_exports(r: Repos, send_secs: i64) needs { std.Log, sql.Db, Hub, std
     // The files first, then the exports that read them: one asked and begun in between is live
     // by then, never taken for a leftover.
     let listed = (try std.sys.Fs.list(export_dir(r))).ok() ?? []
-    let live: Vec<str> = []
-    for x in store.exports_live()? { live.push("${x.session_id}-${x.ask}.bundle") }
+    let live = store.exports_live_files()?
     for f in listed {
         if live.contains(f.name) { continue }
         let gone = try std.sys.Fs.remove(std.path.join(export_dir(r), f.name))

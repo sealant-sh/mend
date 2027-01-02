@@ -22,7 +22,8 @@ namespace node
 pub const EXPORT_MAX: u64 = 1_073_741_824
 
 priv const EXPORT_SCRIPT: str = r#"set -eu
-cd /workspace/repo
+dir="${MEND_EXPORT_DIR:-/workspace/repo}"
+cd "$dir"
 idx=$(mktemp /tmp/mend-export-XXXXXX.index)
 trap 'rm -f "$idx"' EXIT
 export GIT_INDEX_FILE="$idx"
@@ -42,8 +43,15 @@ printf '%s\n' "$commit"
 "#
 
 /// Exports what workspace `workspace` holds as `branch`, and tells the server how it went under
-/// `ask`.
-pub fn export_stale(cfg: Serve, session: str, workspace: str, paused: str, ask: u64, branch: str, inc: u64, wask: u64) needs { linux.Sys, std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+/// `ask`. For a session of several repositories (`repos` non-empty), exports each repository from
+/// `/workspace/repo/<name>` into its own repository under the same branch name.
+pub fn export_stale(cfg: Serve, session: str, workspace: str, paused: str, repos: Vec<SessRepo>, ask: u64, branch: str, inc: u64, wask: u64) needs { linux.Sys, std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    if !repos.is_empty() {
+        let word = export_several_stale(cfg.ctx, cfg.reach, session, workspace, paused, repos, ask, branch, inc, wask)
+        std.Log.log(.Info, "node.export", "session $session: export $ask of $workspace (${word.parts.len()} repos) as $branch: ${word.state} ${word.why}", [.Str(telemetry.SESSION_ID, session)])
+        let _ = tell_server(cfg.reach, "/node/export", word, "session $session's export $ask")
+        return
+    }
     let done = try export_to_branch(cfg.ctx, cfg.reach, session, workspace, paused, ask, branch, inc, wask)
     let word = match done {
         .Ok(.Here(commit)) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "exported", commit },
@@ -114,8 +122,11 @@ priv fn export_to_branch(ctx: Ctx, reach: Reach, session: str, workspace: str, p
     .Here(commit)
 }
 
-/// Where the part of export `ask`'s bundle at `offset` goes on the server.
-pub fn export_part_path(session: str, ask: u64, offset: u64) -> str { "/node/export/$session/$ask?offset=$offset" }
+/// Where the part of export `ask`'s bundle at `offset` goes on the server; `repository` is empty
+/// for a session of one, or the repository's name for a session of several.
+pub fn export_part_path(session: str, ask: u64, offset: u64, repository: str = "") -> str {
+    if repository.is_empty() { "/node/export/$session/$ask?offset=$offset" } else { "/node/export/$session/$ask?offset=$offset&repository=$repository" }
+}
 
 /// The bundle's parts: (offset, end) of each, `part` bytes at most, the last shorter.
 pub fn export_parts(total: u64, part: u64) -> Vec<(u64, u64)> {
@@ -132,13 +143,13 @@ pub fn export_parts(total: u64, part: u64) -> Vec<(u64, u64)> {
 
 /// Sends `bundle` to the server in parts, each with its SHA-256, which the server checks as it
 /// writes it, and each tried three times. Returns the whole bundle's SHA-256.
-priv fn send_export_bundle(reach: Reach, session: str, ask: u64, bundle: [u8]) -> str needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Broke } {
+priv fn send_export_bundle(reach: Reach, session: str, ask: u64, bundle: [u8], repository: str = "") -> str needs { ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Broke } {
     let whole = std.crypto.Sha256.new()
     for (from, to) in export_parts(bundle.len(), reach.export_part) {
         let part = bundle[from..to]
         whole.update(part)
         let digest = std.enc.hex_str(std.crypto.sha256(part).to_vec().view_of())
-        let u = server_url(reach.server, reach.server_ca_file, reach.server_hosts_file, export_part_path(session, ask, from))?
+        let u = server_url(reach.server, reach.server_ca_file, reach.server_hosts_file, export_part_path(session, ask, from, repository))?
         let why = ""
         let sent = false
         for attempt in 0u64..3 {
@@ -174,11 +185,11 @@ priv fn export_fetch(repo: str, bundle: str, branch: str) -> std.sys.Command {
     cmd
 }
 
-/// Makes the export's commit and bundle in the workspace, and reads the bundle out.
-priv fn export_in(mut c: guesthost.Conn<runtime.Channel>, user: str, ask: u64) -> (str, Vec<u8>) needs { std.sys.Clock, std.sys.Random } fails { Broke } {
+/// Makes the export's commit and bundle in `repo_dir` of the workspace, and reads the bundle out.
+priv fn export_in(mut c: guesthost.Conn<runtime.Channel>, user: str, ask: u64, repo_dir: str = "/workspace/repo") -> (str, Vec<u8>) needs { std.sys.Clock, std.sys.Random } fails { Broke } {
     // A final save stopped every process: the export's git must run, and the agent stays paused.
     let _ = try c.thaw() // discard: a guest with nothing stopped refuses a thaw; one that stays stopped makes the export's git below fail, and that is said
-    let made = exec(mut c, user, ["sh", "-c", EXPORT_SCRIPT], "/", ["MEND_EXPORT_ASK=$ask"])?
+    let made = exec(mut c, user, ["sh", "-c", EXPORT_SCRIPT], "/", ["MEND_EXPORT_ASK=$ask", "MEND_EXPORT_DIR=$repo_dir"])?
     if !made.ok() { fail broke("making the export in the workspace: ${made.why()}") }
     let commit = (made.out.to_str() ?? "").trim()
     if commit.len() != 40 && commit.len() != 64 { fail broke("the workspace's git said '$commit' for the export's commit") }
@@ -189,4 +200,126 @@ priv fn export_in(mut c: guesthost.Conn<runtime.Channel>, user: str, ask: u64) -
     if !read.ok() || read.out.len() != n { fail broke("the export's bundle could not be read whole") }
     let _ = exec(mut c, user, ["rm", "-f", "/tmp/mend-export.bundle"], "/", [])?
     (commit, std.bytes.Bytes.into_vec(move read.out))
+}
+
+/// Fetches a local export bundle into `repo_path` as `branch` and verifies the tip equals `commit`.
+priv fn fetch_local_export(dir: str, repo_path: str, ask: u64, tag: str, branch: str, commit: str, bundle: [u8]) needs { std.sys.Process, std.sys.Fs } fails { Broke } {
+    let repo = std.sys.Fs.resolve(repo_path) catch { _ => fail broke("no repository at $repo_path") }
+    let tmp = std.path.join(dir, "export-$ask-$tag.bundle")
+    std.sys.Fs.write_atomic(tmp, bundle) catch { e => fail io("write", e) }
+    let out = try std.sys.Process.run_status(export_fetch(repo, tmp, branch))
+    let _ = try std.sys.Fs.remove(tmp) // discard: a bundle left here is the workspace's own data, in its directory, and goes with it
+    let .Ok(o) = out else { fail broke("cannot run git in $repo_path") }
+    if o.status != (std.sys.Exit.Code { code: 0 }) { fail broke("git fetch of the export into $repo_path: ${o.stderr.trim()}") }
+    let tip = std.sys.command("git")
+    tip.args = ["-C", repo.clone(), "rev-parse", "--verify", "--quiet", "refs/heads/$branch"]
+    let at = (try std.sys.Process.run_status(tip)).ok() ?? fail broke("cannot run git in $repo_path")
+    if at.stdout.trim() != commit { fail broke("the branch $branch is at '${at.stdout.trim()}', and the workspace said $commit") }
+}
+
+/// Exports every repository of a stale workspace of a session of several repositories. Opens the
+/// workspace once, delivers `wask` once, exports each repository from `/workspace/repo/<name>`
+/// (marking missing or removed directories `gone`, and never letting one broken repository stop
+/// exporting the others), pauses the agent and hangs up once.
+priv fn export_several_stale(ctx: Ctx, reach: Reach, session: str, workspace: str, paused: str, repos: Vec<SessRepo>, ask: u64, branch: str, inc: u64, wask: u64) -> nodeproto.ExportWord needs { linux.Sys, std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } {
+    match try export_several_run(ctx, reach, session, workspace, paused, repos, ask, branch, inc, wask) {
+        .Ok(w) => w,
+        .Err(b) => nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state: "failed", why: b.why.clone() },
+    }
+}
+
+priv fn export_several_run(ctx: Ctx, reach: Reach, session: str, workspace: str, paused: str, repos: Vec<SessRepo>, ask: u64, branch: str, inc: u64, wask: u64) -> nodeproto.ExportWord needs { linux.Sys, std.sys.Threads, std.Log, runtime.Runtime, ossl.Sys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+    if !nodeproto.export_branch_ok(branch) { fail broke("$branch is not a branch an export goes to") }
+    let dir = workspace_dir(ctx.root, workspace)
+    let .Some(rec) = load_workspace(dir)? else { fail broke("this node has no workspace $workspace") }
+    let (_, c) = open_workspace(ctx, Want { id: workspace.clone(), image: rec.image.clone(), repo: rec.repo.clone(), user: rec.user.clone() })?
+    if wask > 0 {
+        match deliver_ask(ctx.root, workspace, inc, wask, true, mut c) {
+            .Taken => {},
+            .Refused { why } => {
+                hang_up(c)
+                fail broke("the workspace takes no export now: $why")
+            },
+            .Failed { why } => {
+                hang_up(c)
+                fail broke("the workspace's guest: $why")
+            },
+        }
+    }
+    let _ = try c.thaw() // discard: a guest with nothing stopped refuses a thaw; one that stays stopped makes git fail below, and that is said
+    let extracted: Vec<(SessRepo, Result<Option<(str, Vec<u8>)>, str>)> = []
+    for repo in repos {
+        if !nodeproto.repo_name_ok(repo.name) {
+            extracted.push((repo.clone(), .Err("'${repo.name}' is not a valid repository directory name")))
+            continue
+        }
+        let rdir = "/workspace/repo/${repo.name}"
+        let probe = try exec(mut c, rec.user, ["sh", "-c", "test -d \"$1\" && test ! -L \"$1\" && test -e \"$1/.git\"", "_", rdir.clone()], "/", [])
+        let present = match probe { .Ok(o) => o.ok(), .Err(_) => false }
+        if !present {
+            extracted.push((repo.clone(), .Ok(.None)))
+            continue
+        }
+        let made = try export_in(mut c, rec.user, ask, rdir)
+        match move made {
+            .Ok(pair) => extracted.push((repo.clone(), .Ok(.Some(pair)))),
+            .Err(b) => extracted.push((repo.clone(), .Err(b.why.clone()))),
+        }
+    }
+    if !paused.is_empty() {
+        let again = try c.done(.Signal { name: paused.clone(), signal: .Stop })
+        if again is .Err(e) { std.Log.log(.Error, "node.export", "workspace $workspace: its agent $paused was let go on by the export and cannot be paused again: ${std.text.show(e)}", [.Str(telemetry.ERROR_KIND, "failed"), .Str(telemetry.ERROR_PLACE, "node.export.export_several_stale")]) }
+    }
+    hang_up(c)
+
+    let parts: Vec<nodeproto.ExportPartWord> = []
+    let any_uploaded = false
+    let ok_names: Vec<str> = []
+    let fail_notes: Vec<str> = []
+    for (repo, res) in move extracted {
+        match move res {
+            .Ok(.None) => parts.push(nodeproto.ExportPartWord { repository: repo.name.clone(), state: "gone", why: "${repo.name} was not in the workspace" }),
+            .Err(why) => {
+                fail_notes.push("${repo.name}: $why")
+                parts.push(nodeproto.ExportPartWord { repository: repo.name.clone(), state: "failed", why })
+            },
+            .Ok(.Some((commit, bundle))) => {
+                if is_url(repo.url) {
+                    match try send_export_bundle(reach, session, ask, bundle.view_of(), repo.name) {
+                        .Ok(sha) => {
+                            any_uploaded = true
+                            parts.push(nodeproto.ExportPartWord { repository: repo.name.clone(), state: "uploaded", commit, bytes: bundle.len(), sha256: sha })
+                        },
+                        .Err(b) => {
+                            fail_notes.push("${repo.name}: ${b.why}")
+                            parts.push(nodeproto.ExportPartWord { repository: repo.name.clone(), state: "failed", why: b.why.clone() })
+                        },
+                    }
+                } else {
+                    match try fetch_local_export(dir, repo.url, ask, repo.name, branch, commit, bundle.view_of()) {
+                        .Ok(()) => {
+                            ok_names.push(repo.name.clone())
+                            parts.push(nodeproto.ExportPartWord { repository: repo.name.clone(), state: "exported", commit })
+                        },
+                        .Err(b) => {
+                            fail_notes.push("${repo.name}: ${b.why}")
+                            parts.push(nodeproto.ExportPartWord { repository: repo.name.clone(), state: "failed", why: b.why.clone() })
+                        },
+                    }
+                }
+            },
+        }
+    }
+    let (state, why) = if any_uploaded {
+        ("uploaded", "")
+    } else if !ok_names.is_empty() && fail_notes.is_empty() {
+        ("exported", "")
+    } else if !ok_names.is_empty() {
+        ("partial", "exported ${std.text.join(ok_names, ", ")}; ${std.text.join(fail_notes, "; ")}")
+    } else if !fail_notes.is_empty() {
+        ("failed", std.text.join(fail_notes, "; "))
+    } else {
+        ("failed", "none of the session's repositories was in the workspace")
+    }
+    nodeproto.ExportWord { session: session.clone(), workspace: workspace.clone(), ask, state, why, parts }
 }

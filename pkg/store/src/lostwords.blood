@@ -134,11 +134,43 @@ pub fn earlier_words(chain: str, chains: Vec<str>, at: str) -> str {
     "${sentence_start(part_name(chain, chains))} goes back to its save at $at. What was saved of it after that isn't used, and can't be gone back to."
 }
 
-/// Why an export of a stale workspace of a session of several is refused, and what is true of its
-/// work then: when its code was last saved (`at`, "" for never), and that anything since is only in
-/// the workspace, which is left as it is. An export is for work that could not be saved, so it
-/// never says the work is in its saves. Pure.
-pub fn several_export_refusal(at: str) -> str {
-    let saved = if at.is_empty() { "Nothing of its code was ever saved" } else { "Its code was last saved at $at" }
-    "This session has several repositories, and exporting them isn't offered yet. $saved; anything done in the workspace since is only there, and the workspace is left as it is."
+/// One repository's export state for `discard_words_several`.
+@derive(Eq, Show)
+pub struct ExportedPart {
+    pub name: str
+    pub state: str
+    pub commit: str = ""
+}
+
+/// What discarding a workspace of a session of several repositories loses when an export of it
+/// ended `exported` or `partial`. On `exported`, names each exported repository and commit and
+/// notes files in no repository are not in any branch. On `partial`, explicitly names which
+/// repositories were exported and warns which repositories were NOT exported and will be lost.
+pub fn discard_words_several(machine: str, parts: Vec<PartSave>, unsaved: i64, branch: str, state: str, exported_parts: Vec<ExportedPart>, saved: bool) -> str {
+    let on = "this workspace on $machine"
+    let stay = "The session's saves, and its branches, stay as they are."
+    if saved { return "Nothing: everything $on did is saved, and its saves stay." }
+    if state != "exported" && state != "partial" {
+        return discard_words(machine, parts, unsaved, .None, false)
+    }
+    let ok: Vec<str> = []
+    let missing: Vec<str> = []
+    let lost: Vec<str> = []
+    for p in exported_parts {
+        if p.state == "exported" {
+            let short = p.commit[0..std.num.min(p.commit.len(), 7)].clone()
+            ok.push(if short.is_empty() { p.name.clone() } else { "${p.name} ($short)" })
+        } else if p.state == "gone" {
+            missing.push(p.name.clone())
+        } else {
+            lost.push(p.name.clone())
+        }
+    }
+    let gone_note = if missing.is_empty() { "" } else { " ${listed_words(missing)} ${if missing.len() == 1 { "was" } else { "were" }} not in the workspace." }
+    if state == "exported" && lost.is_empty() && !ok.is_empty() {
+        return "Its commits, files and stashes for ${listed_words(ok)} are on branch $branch of each repository.$gone_note Discarding $on loses only files in no repository and what a branch can't hold: ignored files such as node_modules and .env, other branches and tags, an operation in progress, and the agent's conversation in it. $stay"
+    }
+    let kept = if ok.is_empty() { "No repository was exported." } else { "Only ${listed_words(ok)} ${if ok.len() == 1 { "was" } else { "were" }} exported to branch $branch." }
+    let unexported = if lost.is_empty() { "" } else { " ${listed_words(lost)} ${if lost.len() == 1 { "was" } else { "were" }} NOT exported: discarding $on loses any unsaved work there for good." }
+    "$kept$unexported$gone_note Files in no repository and what a branch can't hold go too. $stay"
 }

@@ -1603,7 +1603,7 @@
             ]
           },
           "409": {
-            "description": "Conflict: git_login, git_consent, git_without, busy, discarded, several, operation_reused",
+            "description": "Conflict: git_login, git_consent, git_without, busy, discarded, operation_reused",
             "content": {
               "application/json": {
                 "schema": {
@@ -1617,7 +1617,6 @@
               "git_without",
               "busy",
               "discarded",
-              "several",
               "operation_reused"
             ]
           },
@@ -13168,7 +13167,7 @@
                 "export": {
                   "type": "string",
                   "default": "",
-                  "description": "Its last export: `asked`, `uploaded` (to a repository by URL: the server has the work and\npushes it), `exported`, `refused` or `failed`, the branch, its commit and why."
+                  "description": "Its last export: `asked`, `uploaded` (to a repository by URL: the server has the work and\npushes it), `exported`, `partial` (some repositories of a session of several exported and\nothers did not), `refused` or `failed`, the branch, its commit and why."
                 },
                 "branch": {
                   "type": "string",
@@ -13181,6 +13180,36 @@
                 "export_why": {
                   "type": "string",
                   "default": ""
+                },
+                "export_parts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "repository": {
+                        "type": "string",
+                        "description": "The repository's name in the session (`api`, `web`)."
+                      },
+                      "state": {
+                        "type": "string",
+                        "description": "`pending`, `uploaded`, `exported`, `gone`, `refused` or `failed`."
+                      },
+                      "commit": {
+                        "type": "string",
+                        "default": ""
+                      },
+                      "why": {
+                        "type": "string",
+                        "default": ""
+                      }
+                    },
+                    "required": [
+                      "repository",
+                      "state"
+                    ],
+                    "description": "One repository's part of an export of a stale workspace of a session of several repositories."
+                  },
+                  "description": "Of a session of several repositories, each repository's part of the last export."
                 }
               },
               "required": [
@@ -18581,6 +18610,36 @@
           "reason": {
             "type": "string",
             "default": ""
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "description": "The repository's name in the session (`api`, `web`)."
+                },
+                "state": {
+                  "type": "string",
+                  "description": "`pending`, `uploaded`, `exported`, `gone`, `refused` or `failed`."
+                },
+                "commit": {
+                  "type": "string",
+                  "default": ""
+                },
+                "why": {
+                  "type": "string",
+                  "default": ""
+                }
+              },
+              "required": [
+                "repository",
+                "state"
+              ],
+              "description": "One repository's part of an export of a stale workspace of a session of several repositories."
+            },
+            "description": "Of a session of several repositories, each repository's part of the export."
           }
         },
         "required": [

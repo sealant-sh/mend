@@ -504,9 +504,10 @@ priv fn machine_name(node: str) -> str needs { sql.Db } fails { sql.Error } {
     if named.is_empty() { node.clone() } else { named }
 }
 
-/// The last export asked of workspace `w`, while it is stale: its state, branch and commit.
+/// The last export asked of workspace `w`, while it is stale: its ask, state, branch and commit.
 @derive(sql.Row, Eq, Show)
 priv struct ExportOf {
+    export_ask: i64
     export_state: str
     export_branch: str
     export_commit: str
@@ -516,12 +517,20 @@ priv fn export_of(w: WsRow) -> Option<ExportOf> needs { sql.Db } fails { sql.Err
     let sid = w.session_id.clone()
     let n = w.node_id.clone()
     let name = w.name.clone()
-    sql"SELECT export_state, export_branch, export_commit FROM stale_workspaces WHERE session_id = $sid::uuid AND node_id = $n AND workspace = $name".query_opt<ExportOf>()?
+    sql"SELECT export_ask, export_state, export_branch, export_commit FROM stale_workspaces WHERE session_id = $sid::uuid AND node_id = $n AND workspace = $name".query_opt<ExportOf>()?
 }
 
 /// What of an export of a workspace changes what discarding it loses: "" when none was asked.
-priv fn export_mark(e: Option<ExportOf>) -> str {
-    match e { .Some(x) => if x.export_state.is_empty() { "" } else { "${x.export_state}:${x.export_branch}:${x.export_commit}" }, .None => "" }
+priv fn export_mark(w: WsRow, e: Option<ExportOf>) -> str needs { sql.Db } fails { sql.Error } {
+    match e {
+        .Some(x) => if x.export_state.is_empty() { "" } else {
+            let parts = export_parts_of(w.session_id, w.node_id, w.name, x.export_ask)?
+            let ps: Vec<str> = []
+            for p in parts { ps.push("${p.name}=${p.state}:${p.commit_id}") }
+            if ps.is_empty() { "${x.export_state}:${x.export_branch}:${x.export_commit}" } else { "${x.export_state}:${x.export_branch}:${std.text.join(ps, ",")}" }
+        },
+        .None => "",
+    }
 }
 
 /// What discarding `w` would lose, as its owner reads it (`discard_words`).
@@ -529,7 +538,16 @@ priv fn lost_of(w: WsRow) -> str needs { sql.Db } fails { sql.Error } {
     let sid = w.session_id.clone()
     let n = w.node_id.clone()
     let unsaved = sql"SELECT coalesce(max(unsaved), 0)::bigint FROM stale_workspaces WHERE session_id = $sid::uuid AND node_id = $n".scalar<i64>()?
-    let exported: Option<(str, str)> = match export_of(w)? { .Some(e) => if e.export_state == "exported" { .Some((e.export_branch.clone(), e.export_commit.clone())) } else { .None }, .None => .None }
+    let ex = export_of(w)?
+    if ex is .Some(e) && e.export_ask > 0 {
+        let rows = export_parts_of(sid, n, w.name, e.export_ask)?
+        if !rows.is_empty() {
+            let ep: Vec<ExportedPart> = []
+            for r in rows { ep.push(ExportedPart { name: r.name.clone(), state: r.state.clone(), commit: r.commit_id.clone() }) }
+            return discard_words_several(machine_name(n)?, parts_saved(w)?, unsaved, e.export_branch, e.export_state, ep, w.saved && !w.row().asked())
+        }
+    }
+    let exported: Option<(str, str)> = match ex { .Some(e) => if e.export_state == "exported" { .Some((e.export_branch.clone(), e.export_commit.clone())) } else { .None }, .None => .None }
     discard_words(machine_name(n)?, parts_saved(w)?, unsaved, exported, w.saved && !w.row().asked())
 }
 
@@ -542,7 +560,7 @@ pub fn discard_preview(g: access.Grant, id: str, workspace: str, node: str) -> O
     let rows = sql"${sql.frag(select)} WHERE session_id = $id::uuid AND removal <> 'removed' AND (name = $workspace OR $workspace = '') AND (node_id = $node OR $node = '' OR node_id IN (SELECT n.id::text FROM nodes n WHERE n.name = $node)) ORDER BY created_at".query_as<WsRow>()?
     if rows.len() != 1 { return .None }
     let w = rows[0].clone()
-    let mark = export_mark(export_of(w)?)
+    let mark = export_mark(w, export_of(w)?)?
     .Some(DiscardPreview { id: w.id.clone(), node: w.node_id.clone(), machine: w.machine.clone(), workspace: w.name.clone(), label: removal.label(w.row()), lost: lost_of(w)?, code: discard_code(w, mark) })
 }
 
@@ -578,14 +596,23 @@ pub fn discard(g: access.Grant, id: str, ws: str, code: str) -> Discarded needs 
         // never loses it. Under the session's lock, which an export's ask takes too.
         let wnode = w.node_id.clone()
         let wname = w.name.clone()
-        let ex = tx.query_opt<ExportOf>(sql"SELECT export_state, export_branch, export_commit FROM stale_workspaces WHERE session_id = $id::uuid AND node_id = $wnode AND workspace = $wname")?
+        let ex = tx.query_opt<ExportOf>(sql"SELECT export_ask, export_state, export_branch, export_commit FROM stale_workspaces WHERE session_id = $id::uuid AND node_id = $wnode AND workspace = $wname")?
         if ex is .Some(e) && (e.export_state == "asked" || e.export_state == "uploaded") { return Discarded.Exporting { branch: e.export_branch.clone() } }
         // A turn running there comes before the code: it saves as it goes, so any code is soon
         // out of date, and "it changed, look again" would send the person round in a circle. A
         // wrong code in the middle of a turn is busy too, the answer that helps.
         let busy = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM turns WHERE session_id = $id::uuid AND phase IN ('sending', 'running'))")?
         if busy && placed == w.node_id { return Discarded.Busy }
-        if discard_code(w, export_mark(ex)) != code { return Discarded.Changed }
+        let mark = match ex {
+            .Some(x) => if x.export_state.is_empty() { "" } else {
+                let parts = tx.query_as<ExportPartRow>(sql"SELECT repository, name, repo_url, state, commit_id, bytes, sha256, why FROM stale_export_parts WHERE session_id = $id::uuid AND node_id = $wnode AND workspace = $wname AND ask = ${x.export_ask} ORDER BY repository")?
+                let ps: Vec<str> = []
+                for p in parts { ps.push("${p.name}=${p.state}:${p.commit_id}") }
+                if ps.is_empty() { "${x.export_state}:${x.export_branch}:${x.export_commit}" } else { "${x.export_state}:${x.export_branch}:${std.text.join(ps, ",")}" }
+            },
+            .None => "",
+        }
+        if discard_code(w, mark) != code { return Discarded.Changed }
         let r = w.row()
         let next = r.discard()
         if next != r {

@@ -314,6 +314,10 @@ def gh_pull_doc(owner, repo, p, host):
     }
 
 
+GH_LOCK = None
+GL_LOCK = None
+
+
 async def gh_pulls(writer, method, target, auth, body_in):
     from urllib.parse import urlsplit, parse_qs, unquote
     try:
@@ -335,81 +339,82 @@ async def gh_pulls(writer, method, target, auth, body_in):
     owner, repo = parts[0], parts[1]
     host = "forge.test"
     store = os.path.join(DIR, "pulls.json")
-    try:
-        with open(store) as f:
-            pulls = json.load(f)
-    except (OSError, ValueError):
-        pulls = []
-    mine = [p for p in pulls if p["owner"] == owner and p["repo"] == repo]
-    if len(parts) == 2 and method == "GET" and os.path.exists(os.path.join(DIR, "repo-read-down")):
-        gh_reply(writer, 502, {"message": "Server Error"})
-    elif len(parts) == 2 and method == "GET":
-        gh_reply(writer, 200, {"id": 1, "name": repo, "full_name": f"{owner}/{repo}", "private": owner == "private", "default_branch": gl_file("repo-default", "main"), "allow_merge_commit": "merge" in gh_methods(), "allow_squash_merge": "squash" in gh_methods(), "allow_rebase_merge": "rebase" in gh_methods()})
-    elif len(parts) == 3 and parts[2] == "pulls" and method == "GET":
-        head = query.get("head", [""])[0]
-        base = query.get("base", [""])[0]
-        state = query.get("state", ["open"])[0]
-        out = [gh_pull_doc(owner, repo, p, host) for p in mine
-               if (not head or f"{owner}:{p['head']}" == head) and (not base or p["base"] == base) and (state == "all" or p["state"] == state)]
-        gh_reply(writer, 200, out)
-    elif len(parts) == 3 and parts[2] == "pulls" and method == "POST":
-        ask = json.loads(body_in or b"{}")
-        head, base = ask.get("head", ""), ask.get("base", "")
-        if any(p["head"] == head and p["base"] == base and p["state"] == "open" for p in mine):
-            gh_reply(writer, 422, {"message": "Validation Failed", "errors": [{"resource": "PullRequest", "code": "custom", "message": f"A pull request already exists for {owner}:{head}."}], "documentation_url": "https://docs.github.com/rest/pulls/pulls#create-a-pull-request", "status": "422"})
-        else:
-            git = os.path.join(DIR, "smart", owner, repo + ".git")
-            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": DIR}
-            proc = await asyncio.create_subprocess_exec("git", "-C", git, "rev-parse", "--verify", "--quiet", f"refs/heads/{head}", env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-            sha, _ = await proc.communicate()
-            base_ok = await (await asyncio.create_subprocess_exec("git", "-C", git, "rev-parse", "--verify", "--quiet", f"refs/heads/{base}", env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)).wait() == 0
-            if not base_ok:
-                gh_reply(writer, 422, {"message": "Validation Failed", "errors": [{"resource": "PullRequest", "field": "base", "code": "invalid"}], "status": "422"})
-            elif not sha.strip():
-                gh_reply(writer, 422, {"message": "Validation Failed", "errors": [{"resource": "PullRequest", "code": "custom", "message": f"No commits between {base} and {head}"}], "status": "422"})
+    async with GH_LOCK:
+        try:
+            with open(store) as f:
+                pulls = json.load(f)
+        except (OSError, ValueError):
+            pulls = []
+        mine = [p for p in pulls if p["owner"] == owner and p["repo"] == repo]
+        if len(parts) == 2 and method == "GET" and os.path.exists(os.path.join(DIR, "repo-read-down")):
+            gh_reply(writer, 502, {"message": "Server Error"})
+        elif len(parts) == 2 and method == "GET":
+            gh_reply(writer, 200, {"id": 1, "name": repo, "full_name": f"{owner}/{repo}", "private": owner == "private", "default_branch": gl_file("repo-default", "main"), "allow_merge_commit": "merge" in gh_methods(), "allow_squash_merge": "squash" in gh_methods(), "allow_rebase_merge": "rebase" in gh_methods()})
+        elif len(parts) == 3 and parts[2] == "pulls" and method == "GET":
+            head = query.get("head", [""])[0]
+            base = query.get("base", [""])[0]
+            state = query.get("state", ["open"])[0]
+            out = [gh_pull_doc(owner, repo, p, host) for p in mine
+                   if (not head or f"{owner}:{p['head']}" == head) and (not base or p["base"] == base) and (state == "all" or p["state"] == state)]
+            gh_reply(writer, 200, out)
+        elif len(parts) == 3 and parts[2] == "pulls" and method == "POST":
+            ask = json.loads(body_in or b"{}")
+            head, base = ask.get("head", ""), ask.get("base", "")
+            if any(p["head"] == head and p["base"] == base and p["state"] == "open" for p in mine):
+                gh_reply(writer, 422, {"message": "Validation Failed", "errors": [{"resource": "PullRequest", "code": "custom", "message": f"A pull request already exists for {owner}:{head}."}], "documentation_url": "https://docs.github.com/rest/pulls/pulls#create-a-pull-request", "status": "422"})
             else:
-                number = max([p["number"] for p in pulls] + [0]) + 1
-                p = {"owner": owner, "repo": repo, "number": number, "state": "open", "title": ask.get("title", ""), "body": ask.get("body", ""), "head": head, "base": base, "sha": sha.decode().strip(), "merged_at": None}
-                pulls.append(p)
+                git = os.path.join(DIR, "smart", owner, repo + ".git")
+                env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": DIR}
+                proc = await asyncio.create_subprocess_exec("git", "-C", git, "rev-parse", "--verify", "--quiet", f"refs/heads/{head}", env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                sha, _ = await proc.communicate()
+                base_ok = await (await asyncio.create_subprocess_exec("git", "-C", git, "rev-parse", "--verify", "--quiet", f"refs/heads/{base}", env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)).wait() == 0
+                if not base_ok:
+                    gh_reply(writer, 422, {"message": "Validation Failed", "errors": [{"resource": "PullRequest", "field": "base", "code": "invalid"}], "status": "422"})
+                elif not sha.strip():
+                    gh_reply(writer, 422, {"message": "Validation Failed", "errors": [{"resource": "PullRequest", "code": "custom", "message": f"No commits between {base} and {head}"}], "status": "422"})
+                else:
+                    number = max([p["number"] for p in pulls] + [0]) + 1
+                    p = {"owner": owner, "repo": repo, "number": number, "state": "open", "title": ask.get("title", ""), "body": ask.get("body", ""), "head": head, "base": base, "sha": sha.decode().strip(), "merged_at": None}
+                    pulls.append(p)
+                    with open(store + ".tmp", "w") as f:
+                        json.dump(pulls, f)
+                    os.replace(store + ".tmp", store)
+                    gh_reply(writer, 201, gh_pull_doc(owner, repo, p, host))
+        elif len(parts) == 5 and parts[2] == "pulls" and parts[3].isdigit() and parts[4] == "merge" and method == "PUT":
+            # GitHub's "Merge a pull request": 405 while it may not be merged (DIR/merge-blocked holds
+            # why), 409 when `sha` is not its head, 422 for a method the repository does not allow.
+            ask = json.loads(body_in or b"{}")
+            found = [p for p in mine if p["number"] == int(parts[3])]
+            blocked = os.path.join(DIR, "merge-blocked")
+            if not found:
+                gh_reply(writer, 404, {"message": "Not Found"})
+            elif found[0]["state"] != "open":
+                gh_reply(writer, 405, {"message": "Pull Request is not mergeable"})
+            elif os.path.exists(blocked):
+                with open(blocked) as f:
+                    gh_reply(writer, 405, {"message": f.read().strip()})
+            elif ask.get("sha") and ask["sha"] != gh_head(owner, repo, found[0]["head"]):
+                gh_reply(writer, 409, {"message": "Head branch was modified. Review and try the merge again."})
+            elif ask.get("merge_method", "merge") not in gh_methods():
+                gh_reply(writer, 422, {"message": f"{ask.get('merge_method', 'merge').capitalize()} merges are not allowed on this repository."})
+            else:
+                p = found[0]
+                sha = hashlib.sha1(f"{p['sha']}:{p['base']}:{ask.get('merge_method', 'merge')}".encode()).hexdigest()
+                p.update(state="closed", merged_at="2026-12-31T12:00:00Z", merge_commit_sha=sha, merge_method=ask.get("merge_method", "merge"))
                 with open(store + ".tmp", "w") as f:
                     json.dump(pulls, f)
                 os.replace(store + ".tmp", store)
-                gh_reply(writer, 201, gh_pull_doc(owner, repo, p, host))
-    elif len(parts) == 5 and parts[2] == "pulls" and parts[3].isdigit() and parts[4] == "merge" and method == "PUT":
-        # GitHub's "Merge a pull request": 405 while it may not be merged (DIR/merge-blocked holds
-        # why), 409 when `sha` is not its head, 422 for a method the repository does not allow.
-        ask = json.loads(body_in or b"{}")
-        found = [p for p in mine if p["number"] == int(parts[3])]
-        blocked = os.path.join(DIR, "merge-blocked")
-        if not found:
-            gh_reply(writer, 404, {"message": "Not Found"})
-        elif found[0]["state"] != "open":
-            gh_reply(writer, 405, {"message": "Pull Request is not mergeable"})
-        elif os.path.exists(blocked):
-            with open(blocked) as f:
-                gh_reply(writer, 405, {"message": f.read().strip()})
-        elif ask.get("sha") and ask["sha"] != gh_head(owner, repo, found[0]["head"]):
-            gh_reply(writer, 409, {"message": "Head branch was modified. Review and try the merge again."})
-        elif ask.get("merge_method", "merge") not in gh_methods():
-            gh_reply(writer, 422, {"message": f"{ask.get('merge_method', 'merge').capitalize()} merges are not allowed on this repository."})
-        else:
-            p = found[0]
-            sha = hashlib.sha1(f"{p['sha']}:{p['base']}:{ask.get('merge_method', 'merge')}".encode()).hexdigest()
-            p.update(state="closed", merged_at="2026-12-31T12:00:00Z", merge_commit_sha=sha, merge_method=ask.get("merge_method", "merge"))
-            with open(store + ".tmp", "w") as f:
-                json.dump(pulls, f)
-            os.replace(store + ".tmp", store)
-            gh_reply(writer, 200, {"sha": sha, "merged": True, "message": "Pull Request successfully merged"})
-    elif len(parts) == 4 and parts[2] == "pulls" and parts[3].isdigit() and method == "GET" and os.path.exists(os.path.join(DIR, "pull-read-down")):
-        gh_reply(writer, 502, {"message": "Server Error"})
-    elif len(parts) == 4 and parts[2] == "pulls" and parts[3].isdigit() and method == "GET":
-        found = [p for p in mine if p["number"] == int(parts[3])]
-        if found:
-            gh_reply(writer, 200, gh_pull_doc(owner, repo, found[0], host))
+                gh_reply(writer, 200, {"sha": sha, "merged": True, "message": "Pull Request successfully merged"})
+        elif len(parts) == 4 and parts[2] == "pulls" and parts[3].isdigit() and method == "GET" and os.path.exists(os.path.join(DIR, "pull-read-down")):
+            gh_reply(writer, 502, {"message": "Server Error"})
+        elif len(parts) == 4 and parts[2] == "pulls" and parts[3].isdigit() and method == "GET":
+            found = [p for p in mine if p["number"] == int(parts[3])]
+            if found:
+                gh_reply(writer, 200, gh_pull_doc(owner, repo, found[0], host))
+            else:
+                gh_reply(writer, 404, {"message": "Not Found"})
         else:
             gh_reply(writer, 404, {"message": "Not Found"})
-    else:
-        gh_reply(writer, 404, {"message": "Not Found"})
     await writer.drain()
 
 
@@ -464,77 +469,78 @@ async def gl_api(writer, method, target, token_in, body_in):
         return
     host = "forge.test"
     store = os.path.join(DIR, "mrs.json")
-    try:
-        with open(store) as f:
-            mrs = json.load(f)
-    except (OSError, ValueError):
-        mrs = []
-    mine = [m for m in mrs if m["project"] == project]
+    async with GL_LOCK:
+        try:
+            with open(store) as f:
+                mrs = json.load(f)
+        except (OSError, ValueError):
+            mrs = []
+        mine = [m for m in mrs if m["project"] == project]
 
-    def keep():
-        with open(store + ".tmp", "w") as f:
-            json.dump(mrs, f)
-        os.replace(store + ".tmp", store)
+        def keep():
+            with open(store + ".tmp", "w") as f:
+                json.dump(mrs, f)
+            os.replace(store + ".tmp", store)
 
-    if len(parts) == 1 and method == "GET":
-        gl_reply(writer, 200, {"id": 7, "path_with_namespace": project, "default_branch": "main", "merge_method": gl_file("gl-merge-method", "merge"), "squash_option": gl_file("gl-squash-option", "default_off")})
-    elif len(parts) == 4 and parts[1] == "repository" and parts[2] == "branches" and method == "GET":
-        name = unquote(parts[3])
-        head = gh_head(owner, repo, name)
-        if head:
-            gl_reply(writer, 200, {"name": name, "commit": {"id": head}})
+        if len(parts) == 1 and method == "GET":
+            gl_reply(writer, 200, {"id": 7, "path_with_namespace": project, "default_branch": "main", "merge_method": gl_file("gl-merge-method", "merge"), "squash_option": gl_file("gl-squash-option", "default_off")})
+        elif len(parts) == 4 and parts[1] == "repository" and parts[2] == "branches" and method == "GET":
+            name = unquote(parts[3])
+            head = gh_head(owner, repo, name)
+            if head:
+                gl_reply(writer, 200, {"name": name, "commit": {"id": head}})
+            else:
+                gl_reply(writer, 404, {"message": "404 Branch Not Found"})
+        elif len(parts) == 2 and parts[1] == "merge_requests" and method == "GET":
+            source = query.get("source_branch", [""])[0]
+            target_branch = query.get("target_branch", [""])[0]
+            state = query.get("state", ["all"])[0]
+            out = [gl_mr_doc(project, m, host) for m in mine
+                   if (not source or m["source_branch"] == source) and (not target_branch or m["target_branch"] == target_branch) and (state == "all" or m["state"] == state)]
+            gl_reply(writer, 200, out)
+        elif len(parts) == 2 and parts[1] == "merge_requests" and method == "POST":
+            ask = json.loads(body_in or b"{}")
+            source, target_branch = ask.get("source_branch", ""), ask.get("target_branch", "")
+            if any(m["source_branch"] == source and m["target_branch"] == target_branch and m["state"] == "opened" and m.get("source_project_id", 7) == 7 for m in mine):
+                gl_reply(writer, 409, {"message": [f"Another open merge request already exists for this source branch: !{mine[0]['iid']}"]})
+            elif not gh_head(owner, repo, source):
+                gl_reply(writer, 400, {"message": {"source_branch": ["is invalid"]}})
+            else:
+                iid = max([m["iid"] for m in mine] + [0]) + 1
+                m = {"project": project, "iid": iid, "state": "opened", "title": ask.get("title", ""), "description": ask.get("description", ""), "source_branch": source, "target_branch": target_branch, "sha": gh_head(owner, repo, source)}
+                mrs.append(m)
+                keep()
+                gl_reply(writer, 201, gl_mr_doc(project, m, host))
+        elif len(parts) == 4 and parts[1] == "merge_requests" and parts[2].isdigit() and parts[3] == "merge" and method == "PUT":
+            ask = json.loads(body_in or b"{}")
+            found = [m for m in mine if m["iid"] == int(parts[2])]
+            if not found:
+                gl_reply(writer, 404, {"message": "404 Not found"})
+            elif found[0]["state"] != "opened" or gl_file("gl-mr-status", "mergeable") != "mergeable" or os.path.exists(os.path.join(DIR, "gl-locked")):
+                gl_reply(writer, 405, {"message": "405 Method Not Allowed"})
+            elif ask.get("sha") and ask["sha"] != gh_head(owner, repo, found[0]["source_branch"]):
+                gl_reply(writer, 409, {"message": "SHA does not match HEAD of source branch"})
+            elif os.path.exists(os.path.join(DIR, "gl-merge-unmerged")):
+                m = found[0]
+                m["merge_asked"] = ask
+                keep()
+                gl_reply(writer, 200, gl_mr_doc(project, m, host))
+            else:
+                m = found[0]
+                sha = hashlib.sha1(f"{m['sha']}:{m['target_branch']}:{ask.get('squash')}".encode()).hexdigest()
+                m.update(state="merged", merge_commit_sha=sha, merge_asked=ask)
+                if ask.get("squash"):
+                    m["squash_commit_sha"] = hashlib.sha1(f"squash:{m['sha']}".encode()).hexdigest()
+                keep()
+                gl_reply(writer, 200, gl_mr_doc(project, m, host))
+        elif len(parts) == 3 and parts[1] == "merge_requests" and parts[2].isdigit() and method == "GET":
+            found = [m for m in mine if m["iid"] == int(parts[2])]
+            if found:
+                gl_reply(writer, 200, gl_mr_doc(project, found[0], host))
+            else:
+                gl_reply(writer, 404, {"message": "404 Not found"})
         else:
-            gl_reply(writer, 404, {"message": "404 Branch Not Found"})
-    elif len(parts) == 2 and parts[1] == "merge_requests" and method == "GET":
-        source = query.get("source_branch", [""])[0]
-        target_branch = query.get("target_branch", [""])[0]
-        state = query.get("state", ["all"])[0]
-        out = [gl_mr_doc(project, m, host) for m in mine
-               if (not source or m["source_branch"] == source) and (not target_branch or m["target_branch"] == target_branch) and (state == "all" or m["state"] == state)]
-        gl_reply(writer, 200, out)
-    elif len(parts) == 2 and parts[1] == "merge_requests" and method == "POST":
-        ask = json.loads(body_in or b"{}")
-        source, target_branch = ask.get("source_branch", ""), ask.get("target_branch", "")
-        if any(m["source_branch"] == source and m["target_branch"] == target_branch and m["state"] == "opened" and m.get("source_project_id", 7) == 7 for m in mine):
-            gl_reply(writer, 409, {"message": [f"Another open merge request already exists for this source branch: !{mine[0]['iid']}"]})
-        elif not gh_head(owner, repo, source):
-            gl_reply(writer, 400, {"message": {"source_branch": ["is invalid"]}})
-        else:
-            iid = max([m["iid"] for m in mine] + [0]) + 1
-            m = {"project": project, "iid": iid, "state": "opened", "title": ask.get("title", ""), "description": ask.get("description", ""), "source_branch": source, "target_branch": target_branch, "sha": gh_head(owner, repo, source)}
-            mrs.append(m)
-            keep()
-            gl_reply(writer, 201, gl_mr_doc(project, m, host))
-    elif len(parts) == 4 and parts[1] == "merge_requests" and parts[2].isdigit() and parts[3] == "merge" and method == "PUT":
-        ask = json.loads(body_in or b"{}")
-        found = [m for m in mine if m["iid"] == int(parts[2])]
-        if not found:
-            gl_reply(writer, 404, {"message": "404 Not found"})
-        elif found[0]["state"] != "opened" or gl_file("gl-mr-status", "mergeable") != "mergeable" or os.path.exists(os.path.join(DIR, "gl-locked")):
-            gl_reply(writer, 405, {"message": "405 Method Not Allowed"})
-        elif ask.get("sha") and ask["sha"] != gh_head(owner, repo, found[0]["source_branch"]):
-            gl_reply(writer, 409, {"message": "SHA does not match HEAD of source branch"})
-        elif os.path.exists(os.path.join(DIR, "gl-merge-unmerged")):
-            m = found[0]
-            m["merge_asked"] = ask
-            keep()
-            gl_reply(writer, 200, gl_mr_doc(project, m, host))
-        else:
-            m = found[0]
-            sha = hashlib.sha1(f"{m['sha']}:{m['target_branch']}:{ask.get('squash')}".encode()).hexdigest()
-            m.update(state="merged", merge_commit_sha=sha, merge_asked=ask)
-            if ask.get("squash"):
-                m["squash_commit_sha"] = hashlib.sha1(f"squash:{m['sha']}".encode()).hexdigest()
-            keep()
-            gl_reply(writer, 200, gl_mr_doc(project, m, host))
-    elif len(parts) == 3 and parts[1] == "merge_requests" and parts[2].isdigit() and method == "GET":
-        found = [m for m in mine if m["iid"] == int(parts[2])]
-        if found:
-            gl_reply(writer, 200, gl_mr_doc(project, found[0], host))
-        else:
-            gl_reply(writer, 404, {"message": "404 Not found"})
-    else:
-        gl_reply(writer, 404, {"message": "404 Not Found"})
+            gl_reply(writer, 404, {"message": "404 Not Found"})
     await writer.drain()
 
 
@@ -747,6 +753,9 @@ class Echo(asyncio.DatagramProtocol):
 
 
 async def main():
+    global GH_LOCK, GL_LOCK
+    GH_LOCK = asyncio.Lock()
+    GL_LOCK = asyncio.Lock()
     loop = asyncio.get_running_loop()
     dns_t, _ = await loop.create_datagram_endpoint(Dns, local_addr=(ADDRESS, FIXED[0]))
     http = await asyncio.start_server(lambda r, w: serve_http(r, w, "http"), ADDRESS, FIXED[1])

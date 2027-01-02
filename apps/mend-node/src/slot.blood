@@ -788,7 +788,7 @@ priv fn serve_session(mut s: Slot, slot: u64, inbox: std.sync.Channel<SlotMsg>, 
         if !s.exports.is_empty() {
             let (ask, branch, wask) = s.exports.remove(0) ?? (0, "", 0)
             if ask > 0 {
-                export_stale(s.cfg, s.st.session, s.st.workspace, s.st.paused, ask, branch, s.st.inc, wask)
+                export_stale(s.cfg, s.st.session, s.st.workspace, s.st.paused, s.st.repos, ask, branch, s.st.inc, wask)
             }
             continue
         }

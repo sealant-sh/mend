@@ -595,7 +595,17 @@ priv fn show_saves(s: api.Saves) -> str {
     }
     for w in s.stale {
         out.push("workspace ${clean_text(w.workspace)}: ${clean_text(w.label)}; ${w.unsaved} captures of its work no chain has\n")
-        if w.export == "exported" { out.push("  exported as ${clean_text(w.branch)} (${clean_text(w.commit)})\n") }
+        if w.export == "exported" {
+            if w.export_parts.is_empty() {
+                out.push("  exported as ${clean_text(w.branch)} (${clean_text(w.commit)})\n")
+            } else {
+                out.push("  exported as ${clean_text(w.branch)}:\n")
+                for p in w.export_parts { out.push("    ${clean_text(p.repository)}: ${clean_text(p.state)}${if p.commit.is_empty() { "" } else { " (${clean_text(p.commit)})" }}${if p.why.is_empty() { "" } else { " · ${clean_text(p.why)}" }}\n") }
+            }
+        } else if w.export == "partial" {
+            out.push("  partially exported as ${clean_text(w.branch)}: ${clean_text(w.export_why)}\n")
+            for p in w.export_parts { out.push("    ${clean_text(p.repository)}: ${clean_text(p.state)}${if p.commit.is_empty() { "" } else { " (${clean_text(p.commit)})" }}${if p.why.is_empty() { "" } else { " · ${clean_text(p.why)}" }}\n") }
+        }
         else if w.export == "failed" { out.push("  its export failed: ${clean_text(w.export_why)}\n") }
         else if w.export == "refused" { out.push("  its export was refused: ${clean_text(w.export_why)}\n") }
         else if w.export == "asked" { out.push("  exporting as ${clean_text(w.branch)}\n") }
@@ -622,11 +632,27 @@ priv fn export(mut io: Io, at: Endpoint, wanted: str, workspace: str, json: bool
         let s = call_json<api.Saves>(mut io, at, .Get, api.Route.Saves.path_for(session.id), "", 200)?
         let .Some(w) = s.stale.find { x => x.workspace == workspace } else { fail Trouble.Status { status: 404, code: "not_found", message: "the session no longer has a stale workspace $workspace" } }
         if w.export == "exported" {
-            if json { out_text("${std.json.encode(w)}\n") } else { out_text("exported as ${clean_text(w.branch)} (${clean_text(w.commit)})\n") }
+            if json {
+                out_text("${std.json.encode(w)}\n")
+            } else if w.export_parts.is_empty() {
+                out_text("exported as ${clean_text(w.branch)} (${clean_text(w.commit)})\n")
+            } else {
+                out_text("exported as ${clean_text(w.branch)}:\n")
+                for p in w.export_parts { if p.state == "exported" { out_text("  ${clean_text(p.repository)}: ${clean_text(p.commit)}\n") } }
+                for p in w.export_parts { if p.state != "exported" { out_text("  ${clean_text(p.repository)}: ${clean_text(p.state)}${if p.why.is_empty() { "" } else { " · ${clean_text(p.why)}" }}\n") } }
+            }
             return 0
         }
-        if w.export == "failed" || w.export == "refused" {
-            if json { out_text("${std.json.encode(w)}\n") } else { say("the export ${if w.export == "refused" { "was refused" } else { "failed" }}: ${clean_text(w.export_why)}") }
+        if w.export == "partial" || w.export == "failed" || w.export == "refused" {
+            if json {
+                out_text("${std.json.encode(w)}\n")
+            } else if w.export == "partial" {
+                say("partially exported as ${clean_text(w.branch)}: ${clean_text(w.export_why)}")
+                for p in w.export_parts { if p.state == "exported" { say("  ${clean_text(p.repository)}: exported (${clean_text(p.commit)})") } }
+                for p in w.export_parts { if p.state != "exported" { say("  ${clean_text(p.repository)}: ${clean_text(p.state)}${if p.why.is_empty() { "" } else { " · ${clean_text(p.why)}" }}") } }
+            } else {
+                say("the export ${if w.export == "refused" { "was refused" } else { "failed" }}: ${clean_text(w.export_why)}")
+            }
             return 3
         }
         if now_ms() >= deadline {

@@ -294,10 +294,10 @@ priv fn several_moved(name: str, first: str) -> bool needs { linux.Sys, std.sys.
             } else {
                 failures.push("the api-only landing was not taken: ${alone.status} ${alone.body}")
             }
-            // An export is refused, saying when the code was last saved and that the workspace is
-            // left as it is.
+            // Multi-repository export is no longer refused with 409 several (PR 5c; tested end to
+            // end in `several_export_e2e_tests`), so an unknown workspace name answers 404.
             let ex = call(port, "POST", "/sessions/${s.sid}/export", r.key, "{\"workspace\":\"any\"}")?
-            check(mut failures, ex.status == 409 && ex.body.contains("\"several\"") && ex.body.contains("exporting them isn't offered yet") && ex.body.contains("last saved at") && ex.body.contains("left as it is"), "an export is refused in true words: ${ex.status} ${ex.body}")
+            check(mut failures, ex.status == 404 && ex.body.contains("\"not_found\""), "unknown stale workspace answers 404: ${ex.status} ${ex.body}")
         }
     }
     check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
