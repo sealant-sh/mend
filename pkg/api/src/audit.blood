@@ -34,6 +34,8 @@ pub enum AuditAction {
     AccountDisabled
     /// The operator enabled a disabled account again.
     AccountEnabled
+    /// An account was permanently deleted and anonymized.
+    AccountDeleted
     /// The server's error reports turned on, for a destination, or off (docs/blood-error-reporting.md).
     ServerErrorReportingChanged
     /// An access key was made.
@@ -87,7 +89,7 @@ pub enum AuditAction {
 }
 
 pub fn AuditAction.all() -> Vec<AuditAction> {
-    [.OrganizationCreated, .OrganizationLimitSet, .OrganizationRenamed, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccountEnabled, .ServerErrorReportingChanged, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectRenamed, .ProjectTakenOver, .ProjectRepositoryChanged, .ProjectDeleted, .ProjectNetworkChanged, .ProjectEnvChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff, .TerminalOpened, .TerminalClosed, .AgentToolCalled]
+    [.OrganizationCreated, .OrganizationLimitSet, .OrganizationRenamed, .InvitationCreated, .InvitationRevoked, .InvitationAccepted, .MemberAdded, .MemberRoleChanged, .MemberRemoved, .MemberLeft, .MemberPasswordResetIssued, .RecoveryPasswordResetIssued, .AccountPasswordChanged, .AccountDisabled, .AccountEnabled, .AccountDeleted, .ServerErrorReportingChanged, .AccessKeyCreated, .AccessKeyRevoked, .ProjectVisibilityChanged, .ProjectRenamed, .ProjectTakenOver, .ProjectRepositoryChanged, .ProjectDeleted, .ProjectNetworkChanged, .ProjectEnvChanged, .GitLoginConsented, .SessionStoppedNoAccess, .MachinePaired, .MachineRenamed, .MachineDrained, .MachineUndrained, .MachineLimited, .MachineForgotten, .MachineRemoved, .MachineCutOff, .TerminalOpened, .TerminalClosed, .AgentToolCalled]
 }
 
 /// The code an audit row holds, and `AuditEvent.action` says.
@@ -107,6 +109,7 @@ pub fn AuditAction.code(a: AuditAction) -> str {
         .AccountPasswordChanged => "account.password_changed",
         .AccountDisabled => "account.disabled",
         .AccountEnabled => "account.enabled",
+        .AccountDeleted => "account.deleted",
         .ServerErrorReportingChanged => "server.error_reporting_changed",
         .AccessKeyCreated => "access_key.created",
         .AccessKeyRevoked => "access_key.revoked",
@@ -154,7 +157,7 @@ pub fn AuditAction.subject(a: AuditAction) -> AuditSubject {
     match a {
         .OrganizationCreated | .OrganizationLimitSet | .OrganizationRenamed => .Organization,
         .InvitationCreated | .InvitationRevoked | .InvitationAccepted => .Invitation,
-        .MemberAdded | .MemberRoleChanged | .MemberRemoved | .MemberLeft | .MemberPasswordResetIssued | .RecoveryPasswordResetIssued | .AccountPasswordChanged | .AccountDisabled | .AccountEnabled => .Person,
+        .MemberAdded | .MemberRoleChanged | .MemberRemoved | .MemberLeft | .MemberPasswordResetIssued | .RecoveryPasswordResetIssued | .AccountPasswordChanged | .AccountDisabled | .AccountEnabled | .AccountDeleted => .Person,
         .AccessKeyCreated | .AccessKeyRevoked => .Key,
         .ProjectVisibilityChanged | .ProjectRenamed | .ProjectTakenOver | .ProjectRepositoryChanged | .ProjectDeleted | .ProjectNetworkChanged | .ProjectEnvChanged | .GitLoginConsented => .Project,
         .SessionStoppedNoAccess | .TerminalOpened | .TerminalClosed | .AgentToolCalled => .SessionOwner,

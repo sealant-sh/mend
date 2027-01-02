@@ -9,7 +9,7 @@ namespace store
 
 priv fn org_lock(tx: sql.Tx, org: str) -> bool needs { sql.Db } fails { sql.Error } {
     if !is_uuid_text(org) { return false }
-    tx.scalar_opt<str>(sql"SELECT id::text FROM organizations WHERE id = $org::uuid FOR UPDATE")?.is_some()
+    tx.scalar_opt<str>(sql"SELECT id::text FROM organizations WHERE id = $org::uuid AND deleted_at IS NULL FOR UPDATE")?.is_some()
 }
 
 // Invitations.
@@ -145,7 +145,7 @@ pub fn accept_invitation_as(token_sha256: Vec<u8>, person: str, key: Option<Vec<
             .Ok(i) => i,
             .Err(a) => return a,
         }
-        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid AND disabled_at IS NULL FOR UPDATE")? else { return Accepted.Unknown }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid AND disabled_at IS NULL AND deleted_at IS NULL FOR UPDATE")? else { return Accepted.Unknown }
         join_by(tx, inv, person, key, key_name)?
     })?
 }
@@ -294,12 +294,12 @@ pub struct StoppedRow {
 /// the sessions stopped. The removal route calls it at once; the retention thread calls it too,
 /// so a server killed between a removal and its stops stops them when it comes back.
 pub fn stop_sessions_without_access(limit: i64) -> Vec<StoppedRow> needs { sql.Db } fails { sql.Error } {
-    let due = sql"SELECT s.id::text AS session, s.owner_id::text AS owner, p.organization_id::text AS org FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id WHERE s.deleted_at IS NULL AND (o.disabled_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = s.owner_id)) AND (s.save_state = 'live' OR EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled' AND NOT t.stop)) ORDER BY s.created_at LIMIT $limit".query_as<StoppedRow>()?
+    let due = sql"SELECT s.id::text AS session, s.owner_id::text AS owner, p.organization_id::text AS org FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id WHERE s.deleted_at IS NULL AND (o.disabled_at IS NOT NULL OR o.deleted_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = s.owner_id)) AND (s.save_state = 'live' OR EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled' AND NOT t.stop)) ORDER BY s.created_at LIMIT $limit".query_as<StoppedRow>()?
     let out: Vec<StoppedRow> = []
     for d in due {
         let sid = d.session.clone()
         let stopped = sql.tx({ mut tx =>
-            let .Some(_) = tx.scalar_opt<str>(sql"SELECT s.id::text FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id WHERE s.id = $sid::uuid AND s.deleted_at IS NULL AND (o.disabled_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = s.owner_id)) FOR UPDATE OF s")? else { return false }
+            let .Some(_) = tx.scalar_opt<str>(sql"SELECT s.id::text FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id WHERE s.id = $sid::uuid AND s.deleted_at IS NULL AND (o.disabled_at IS NOT NULL OR o.deleted_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = s.owner_id)) FOR UPDATE OF s")? else { return false }
             // Their prompts still queued never run: no one may send them now.
             let _ = stop_in(tx, sid, .NoAccess)?
             let org = d.org.clone()
@@ -329,7 +329,7 @@ pub struct DepartedSession {
 pub fn departed_sessions(g: access.Grant) -> Vec<DepartedSession> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.ListOrphans { return [] }
     let org = g.org()
-    sql"SELECT s.owner_id::text AS person, o.name, s.id::text AS session, s.save_state AS save, s.save_why AS why, coalesce((SELECT string_agg(DISTINCT x.node_id, ',') FROM workspaces x WHERE x.session_id = s.id AND x.removal <> 'removed'), '') AS on FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id WHERE p.organization_id = $org::uuid AND s.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = s.owner_id AND o.disabled_at IS NULL) ORDER BY o.name, s.created_at LIMIT 500".query_as<DepartedSession>()?
+    sql"SELECT s.owner_id::text AS person, o.name, s.id::text AS session, s.save_state AS save, s.save_why AS why, coalesce((SELECT string_agg(DISTINCT x.node_id, ',') FROM workspaces x WHERE x.session_id = s.id AND x.removal <> 'removed'), '') AS on FROM sessions s JOIN projects p ON p.id = s.project_id JOIN people o ON o.id = s.owner_id WHERE p.organization_id = $org::uuid AND s.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = s.owner_id AND o.disabled_at IS NULL AND o.deleted_at IS NULL) ORDER BY o.name, s.created_at LIMIT 500".query_as<DepartedSession>()?
 }
 
 // Password resets.
@@ -384,7 +384,7 @@ pub fn login_from_name(name: str) -> str {
 /// unique among logins (`login_from_name`, then `-2`, `-3`), so the link can say whom they sign in as.
 pub fn first_link(person: str, token_sha256: Vec<u8>) -> FirstLink needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
-        let rows = tx.query_as<FirstRow>(sql"SELECT name, coalesce(login, '') AS login, password_hash IS NOT NULL AS has FROM people WHERE id = $person::uuid AND disabled_at IS NULL FOR UPDATE")?
+        let rows = tx.query_as<FirstRow>(sql"SELECT name, coalesce(login, '') AS login, password_hash IS NOT NULL AS has FROM people WHERE id = $person::uuid AND disabled_at IS NULL AND deleted_at IS NULL FOR UPDATE")?
         let .Some(row) = rows.get_cloned(0) else { return FirstLink.NotFound }
         if row.has { return FirstLink.HasPassword }
         let login = row.login.clone()
@@ -411,7 +411,7 @@ priv struct FirstRow { name: str, login: str, has: bool }
 
 /// Whether the server waits for its first password: nobody has one yet.
 pub fn first_run() -> bool needs { sql.Db } fails { sql.Error } {
-    sql"SELECT NOT EXISTS (SELECT 1 FROM people WHERE password_hash IS NOT NULL)".scalar<bool>()?
+    sql"SELECT NOT EXISTS (SELECT 1 FROM people WHERE password_hash IS NOT NULL AND deleted_at IS NULL)".scalar<bool>()?
 }
 
 /// The operator's reset link for any account (`OperatorWrite`), recorded in each of its
@@ -421,7 +421,7 @@ pub fn operator_reset(g: access.Grant, person: str, token_sha256: Vec<u8>) -> bo
     let by = g.person()
     sql.tx({ mut tx =>
         if !hold_operator(tx, g)? { return false }
-        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid FOR UPDATE")? else { return false }
+        let .Some(_) = tx.scalar_opt<str>(sql"SELECT id::text FROM people WHERE id = $person::uuid AND deleted_at IS NULL FOR UPDATE")? else { return false }
         new_reset(tx, person, by, token_sha256)?
         for o in tx.query_as<IdRow>(sql"SELECT organization_id::text AS id FROM memberships WHERE person_id = $person::uuid")? { audit(tx, o.id, by, api.AuditAction.RecoveryPasswordResetIssued, person, sql"jsonb_build_object('by', 'operator')")? }
         audit(tx, "", by, api.AuditAction.RecoveryPasswordResetIssued, person, sql"'{}'::jsonb")?
@@ -433,7 +433,7 @@ pub fn operator_reset(g: access.Grant, person: str, token_sha256: Vec<u8>) -> bo
 /// give, by `access`'s rule for `ResetLink`. A link given for a plain member stops working once
 /// they own an organization, belong to another, or its maker is no longer an owner of theirs:
 /// else whoever holds it would take an account they may no longer reset.
-const RESET_STANDS: str = "r.used_at IS NULL AND r.revoked_at IS NULL AND r.expires_at > now() AND p.disabled_at IS NULL AND EXISTS (SELECT 1 FROM people c WHERE c.id = r.created_by AND c.disabled_at IS NULL AND (c.operator OR (NOT p.operator AND (SELECT count(*) FROM memberships x WHERE x.person_id = p.id) = 1 AND EXISTS (SELECT 1 FROM memberships t JOIN memberships o ON o.organization_id = t.organization_id WHERE t.person_id = p.id AND t.role <> 'owner' AND o.person_id = c.id AND o.role = 'owner'))))"
+const RESET_STANDS: str = "r.used_at IS NULL AND r.revoked_at IS NULL AND r.expires_at > now() AND p.disabled_at IS NULL AND p.deleted_at IS NULL AND EXISTS (SELECT 1 FROM people c WHERE c.id = r.created_by AND c.disabled_at IS NULL AND c.deleted_at IS NULL AND (c.operator OR (NOT p.operator AND (SELECT count(*) FROM memberships x WHERE x.person_id = p.id) = 1 AND EXISTS (SELECT 1 FROM memberships t JOIN memberships o ON o.organization_id = t.organization_id WHERE t.person_id = p.id AND t.role <> 'owner' AND o.person_id = c.id AND o.role = 'owner'))))"
 
 /// Uses reset link `token_sha256`, once: sets the password to `password_hash` and ends every
 /// sign-in of the account, in one transaction, so a link is never spent for nothing. Returns the
@@ -561,7 +561,7 @@ pub struct OrphanRow {
 pub fn orphan_projects(g: access.Grant) -> Vec<OrphanRow> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.ListOrphans { return [] }
     let org = g.org()
-    sql"SELECT p.id::text AS id, p.name, p.owner_id::text AS creator, c.name AS creator_name FROM projects p JOIN people c ON c.id = p.owner_id WHERE p.organization_id = $org::uuid AND NOT p.shared AND p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND c.disabled_at IS NULL) ORDER BY p.created_at LIMIT 500".query_as<OrphanRow>()?
+    sql"SELECT p.id::text AS id, p.name, p.owner_id::text AS creator, c.name AS creator_name FROM projects p JOIN people c ON c.id = p.owner_id WHERE p.organization_id = $org::uuid AND NOT p.shared AND p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.organization_id = p.organization_id AND m.person_id = p.owner_id AND c.disabled_at IS NULL AND c.deleted_at IS NULL) ORDER BY p.created_at LIMIT 500".query_as<OrphanRow>()?
 }
 
 /// An owner takes over the private project `g` is for (`TakeOver`): it becomes theirs, recorded.
@@ -744,7 +744,7 @@ priv struct ApprovalKey { id: str, key: Vec<u8> }
 priv fn hold_operator(tx: sql.Tx, g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } {
     let person = g.person()
     if !is_uuid_text(person) { return false }
-    tx.scalar_opt<bool>(sql"SELECT operator FROM people WHERE id = $person::uuid AND disabled_at IS NULL FOR SHARE")? == .Some(true) && g.action().kind() == access.Kind.Server
+    tx.scalar_opt<bool>(sql"SELECT operator FROM people WHERE id = $person::uuid AND disabled_at IS NULL AND deleted_at IS NULL FOR SHARE")? == .Some(true) && g.action().kind() == access.Kind.Server
 }
 
 @derive(sql.Row, Eq, Show)
@@ -763,7 +763,7 @@ pub struct OrgCount {
 pub fn operator_orgs(g: access.Grant) -> Vec<OrgCount> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.OperatorRead { return [] }
     let made = iso("o.created_at")
-    sql"SELECT o.id::text AS id, o.name, (SELECT count(*) FROM memberships m WHERE m.organization_id = o.id)::bigint AS members, (SELECT count(*) FROM memberships m WHERE m.organization_id = o.id AND m.role = 'owner')::bigint AS owners, (SELECT count(*) FROM sessions s JOIN projects p ON p.id = s.project_id WHERE p.organization_id = o.id AND s.deleted_at IS NULL AND s.save_state <> 'saved')::bigint AS open_sessions, coalesce(o.max_open_sessions, -1)::bigint AS max_open_sessions, ${sql.frag(made)} AS created_at FROM organizations o ORDER BY o.created_at, o.id".query_as<OrgCount>()?
+    sql"SELECT o.id::text AS id, o.name, (SELECT count(*) FROM memberships m WHERE m.organization_id = o.id)::bigint AS members, (SELECT count(*) FROM memberships m WHERE m.organization_id = o.id AND m.role = 'owner')::bigint AS owners, (SELECT count(*) FROM sessions s JOIN projects p ON p.id = s.project_id WHERE p.organization_id = o.id AND s.deleted_at IS NULL AND s.save_state <> 'saved')::bigint AS open_sessions, coalesce(o.max_open_sessions, -1)::bigint AS max_open_sessions, ${sql.frag(made)} AS created_at FROM organizations o WHERE o.deleted_at IS NULL ORDER BY o.created_at, o.id".query_as<OrgCount>()?
 }
 
 @derive(sql.Row, Eq, Show)
@@ -779,7 +779,7 @@ pub struct PersonCount {
 /// Every account (`OperatorRead`): names, how many organizations, and whether it is enabled.
 pub fn operator_people(g: access.Grant) -> Vec<PersonCount> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.OperatorRead { return [] }
-    sql"SELECT p.id::text AS id, p.name, coalesce(p.login, '') AS login, (SELECT count(*) FROM memberships m WHERE m.person_id = p.id)::bigint AS organizations, p.operator, p.disabled_at IS NOT NULL AS disabled FROM people p ORDER BY p.created_at, p.id LIMIT 5000".query_as<PersonCount>()?
+    sql"SELECT p.id::text AS id, p.name, coalesce(p.login, '') AS login, (SELECT count(*) FROM memberships m WHERE m.person_id = p.id)::bigint AS organizations, p.operator, p.disabled_at IS NOT NULL AS disabled FROM people p WHERE p.deleted_at IS NULL ORDER BY p.created_at, p.id LIMIT 5000".query_as<PersonCount>()?
 }
 
 /// The operator makes an empty organization named `name` and an invitation for its first owner,
@@ -847,7 +847,7 @@ pub fn disable_person(g: access.Grant, person: str) -> Disabled needs { sql.Db }
     let by = g.person()
     sql.tx({ mut tx =>
         if !hold_operator(tx, g)? { return Disabled.NotFound }
-        let .Some(op) = tx.scalar_opt<bool>(sql"SELECT operator FROM people WHERE id = $person::uuid AND disabled_at IS NULL FOR UPDATE")? else { return Disabled.NotFound }
+        let .Some(op) = tx.scalar_opt<bool>(sql"SELECT operator FROM people WHERE id = $person::uuid AND disabled_at IS NULL AND deleted_at IS NULL FOR UPDATE")? else { return Disabled.NotFound }
         if op { return Disabled.Operator }
         let _ = tx.exec(sql"UPDATE people SET disabled_at = now() WHERE id = $person::uuid")?
         let creds: Vec<str> = []
@@ -870,7 +870,7 @@ pub fn enable_person(g: access.Grant, person: str) -> Enabled needs { sql.Db } f
     let by = g.person()
     sql.tx({ mut tx =>
         if !hold_operator(tx, g)? { return Enabled.NotFound }
-        let .Some(row) = tx.query_opt<DisabledRow>(sql"SELECT operator, disabled_at IS NOT NULL AS disabled FROM people WHERE id = $person::uuid FOR UPDATE")? else { return Enabled.NotFound }
+        let .Some(row) = tx.query_opt<DisabledRow>(sql"SELECT operator, disabled_at IS NOT NULL AS disabled FROM people WHERE id = $person::uuid AND deleted_at IS NULL FOR UPDATE")? else { return Enabled.NotFound }
         if row.operator { return Enabled.Operator }
         if !row.disabled { return Enabled.NotDisabled }
         let creds = revoke_secrets(tx, person, "disabled")?

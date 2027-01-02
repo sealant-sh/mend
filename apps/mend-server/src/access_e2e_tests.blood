@@ -226,6 +226,8 @@ priv fn walk_body(r: api.Route, w: World, asker: Who) -> str {
         .OperatorLimit => r#"{"max_open_sessions":3}"#,
         .SwitchOrg => "{\"organization\":\"${w.orgs[if asker.org == w.orgs[0] { 1 } else { 0 }]}\"}",
         .ChangePassword => r#"{"old":"not the password","new":"a new long password"}"#,
+        .DeleteAccount => r#"{"code":"000000","password":"not the password"}"#,
+        .OperatorDeletePerson => r#"{"code":"000000"}"#,
         _ => "",
     }
 }
@@ -271,7 +273,9 @@ priv fn probes(w: World, asker: Who) -> Vec<Probe> {
                         out.push(Probe { route: r, method: method.clone(), path, body: body.clone(), target: .Some(access.Target.Own { person: asker.id.clone() }) })
                     },
                     .Server => {
-                        let path = if r.pattern().contains("{id}") { r.path_for(w.orgs[1]) } else { r.pattern() }
+                        let person_route = r == api.Route.OperatorPersonDeletion || r == api.Route.OperatorDeletePerson || r == api.Route.OperatorReset || r == api.Route.OperatorDisable || r == api.Route.OperatorEnable
+                        let id = if person_route { w.people[1].id } else { w.orgs[1] }
+                        let path = if r.pattern().contains("{id}") { r.path_for(id) } else { r.pattern() }
                         out.push(Probe { route: r, method: method.clone(), path, body: body.clone(), target: .Some(access.Target.Server) })
                     },
                     .Machine => (),
@@ -316,6 +320,7 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .Me => .Some(.ReadOrg),
         .SwitchOrg => .Some(.SwitchOrg),
         .ChangePassword => .Some(.ChangePassword),
+        .AccountDeletion | .DeleteAccount => .Some(.DeleteAccount),
         .GetOrg => .Some(.ReadOrg),
         .RenameOrg => .Some(.RenameOrg),
         .CreateInvitation => .Some(.Invite),
@@ -349,8 +354,8 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .ConnectGitLogin => .Some(.ConnectLogin),
         .RemoveGitLogin => .Some(.RemoveLogin),
         .AnswerGit => .Some(.AnswerGit),
-        .OperatorOrgs | .OperatorPeople | .OperatorReports => .Some(.OperatorRead),
-        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable | .SetReports => .Some(.OperatorWrite),
+        .OperatorOrgs | .OperatorPeople | .OperatorPersonDeletion | .OperatorReports => .Some(.OperatorRead),
+        .OperatorCreateOrg | .OperatorLimit | .OperatorInviteOwner | .OperatorReset | .OperatorDisable | .OperatorEnable | .OperatorDeletePerson | .SetReports => .Some(.OperatorWrite),
         .ServerReports => .Some(.ReadOrg),
         .ListMachines => .Some(.ListMachines),
         .ChangeMachine => .Some(.ManageMachine),

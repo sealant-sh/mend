@@ -1,0 +1,115 @@
+namespace mend.server
+
+// End-to-end HTTP tests for Phase 4.4 account deletion (self-deletion and operator deletion):
+// password verification, sole_owner / last_operator / operator guards, immediate credential
+// revocation (cookie + access key), private project erasure vs shared project preservation,
+// audit trail and login reuse.
+
+@tag("db")
+@tag("access")
+test "account deletion over HTTP enforces password and guards, revokes access immediately, keeps shared work and releases login" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "account deletion over HTTP enforces password and guards, revokes access immediately, keeps shared work and releases login"
+        let .Some((url, bin)) = needs_server(name) else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let failures: Vec<str> = []
+        let seeded: Option<(str, str)> = try seed_ada(bin, db_url, pool, mut failures)
+        let started: Result<Server, std.sys.IoError> = if seeded.is_some() { try start_server(bin, db_url, []) } else { .Err(std.sys.IoError { kind: .NotFound, path: "first person" }) }
+        let srv = match move started {
+            .Ok(s) => s,
+            .Err(e) => {
+                provide { tls.Disabled } { pool.close() }
+                store.drop_scratch(base, db)?
+                fail e
+            },
+        }
+        let (ada_key, ada_id) = seeded ?? ("", "")
+        let ran = try {
+            let w = build_world(srv.port, ada_key, ada_id, mut failures)?
+            let ada = w.people[0].clone()
+            let carol = w.people[1].clone()
+            let bob = w.people[2].clone()
+            let dan = w.people[3].clone()
+            // 1. Access key is refused on GET and POST /auth/me/deletion (needs_sign_in).
+            let key_prev = send(w.port, "GET", "/auth/me/deletion", carol.key, "", "", "")?
+            check(mut failures, key_prev.status == 403, "key refused on GET /auth/me/deletion: ${key_prev.status} ${key_prev.body}")
+            let key_del = send(w.port, "POST", "/auth/me/deletion", carol.key, "", "", r#"{"code":"000000","password":"carol's long password"}"#)?
+            check(mut failures, key_del.status == 403, "key refused on POST /auth/me/deletion: ${key_del.status} ${key_del.body}")
+            // 2. Wrong password on POST /auth/me/deletion returns 403 wrong_password and changes nothing.
+            let c_prev = send(w.port, "GET", "/auth/me/deletion", "", carol.cookie, w.origin, "")?
+            check(mut failures, c_prev.status == 200, "Carol previews own deletion: ${c_prev.status} ${c_prev.body}")
+            let c_code = json_field(c_prev.body, "code")
+            check(mut failures, !c_code.is_empty(), "Carol preview has code: ${c_prev.body}")
+            let wrong_pw = send(w.port, "POST", "/auth/me/deletion", "", carol.cookie, w.origin, "{\"code\":\"$c_code\",\"password\":\"wrong password here\"}")?
+            check(mut failures, wrong_pw.status == 403 && wrong_pw.body.contains("wrong_password"), "wrong password refused: ${wrong_pw.status} ${wrong_pw.body}")
+            // 3. Sole owner (Bob of Bee) is refused with 409 sole_owner.
+            let b_prev = send(w.port, "GET", "/auth/me/deletion", "", bob.cookie, w.origin, "")?
+            let b_code = json_field(b_prev.body, "code")
+            let b_del = send(w.port, "POST", "/auth/me/deletion", "", bob.cookie, w.origin, "{\"code\":\"$b_code\",\"password\":\"${bob.password}\"}")?
+            check(mut failures, b_del.status == 409 && b_del.body.contains("sole_owner"), "Bob sole owner refused: ${b_del.status} ${b_del.body}")
+            // 4. Operator cannot delete an operator via /operator/people/{id}/deletion (409 operator).
+            let op_ada_prev = send(w.port, "GET", "/operator/people/${ada.id}/deletion", "", ada.cookie, w.origin, "")?
+            check(mut failures, op_ada_prev.status == 200, "operator previews Ada: ${op_ada_prev.status} ${op_ada_prev.body}")
+            let op_ada_code = json_field(op_ada_prev.body, "code")
+            let op_ada_del = send(w.port, "POST", "/operator/people/${ada.id}/deletion", "", ada.cookie, w.origin, "{\"code\":\"$op_ada_code\"}")?
+            check(mut failures, op_ada_del.status == 409 && op_ada_del.body.contains("operator"), "operator delete refuses operator: ${op_ada_del.status} ${op_ada_del.body}")
+            // 5. Last operator (Ada, even after making Carol a second owner of org A) is refused with 409 last_operator.
+            let promote = send(w.port, "POST", "/org/members/${carol.id}/role", "", ada.cookie, w.origin, r#"{"role":"owner"}"#)?
+            check(mut failures, promote.status == 200, "Carol promoted to owner: ${promote.status} ${promote.body}")
+            let a_prev = send(w.port, "GET", "/auth/me/deletion", "", ada.cookie, w.origin, "")?
+            let a_code = json_field(a_prev.body, "code")
+            let a_del = send(w.port, "POST", "/auth/me/deletion", "", ada.cookie, w.origin, "{\"code\":\"$a_code\",\"password\":\"${ada.password}\"}")?
+            check(mut failures, a_del.status == 409 && a_del.body.contains("last_operator"), "Ada last operator refused: ${a_del.status} ${a_del.body}")
+            // Demote Carol back to member so she can delete her own account cleanly.
+            let demote = send(w.port, "POST", "/org/members/${carol.id}/role", "", ada.cookie, w.origin, r#"{"role":"member"}"#)?
+            check(mut failures, demote.status == 200, "Carol demoted back: ${demote.status} ${demote.body}")
+            // 6. Carol deletes her own account with right password and confirmation code.
+            let c_prev2 = send(w.port, "GET", "/auth/me/deletion", "", carol.cookie, w.origin, "")?
+            let c_code2 = json_field(c_prev2.body, "code")
+            let c_del = send(w.port, "POST", "/auth/me/deletion", "", carol.cookie, w.origin, "{\"code\":\"$c_code2\",\"password\":\"${carol.password}\"}")?
+            check(mut failures, c_del.status == 200, "Carol deletes own account: ${c_del.status} ${c_del.body}")
+            check(mut failures, c_del.head.lower().contains("max-age=0"), "self-delete clears session cookie: ${c_del.head}")
+            let c_res = (try std.json.decode<api.AccountDeleted>(c_del.body)).ok()
+            check(mut failures, c_res == .Some(api.AccountDeleted { private_projects: 1, private_sessions: 1, shared_sessions_stopped: 1, personal_machines: 0 }), "Carol deletion counts match: ${c_del.body}")
+            // Immediate revocation: Carol's key and cookie both return 401 right away.
+            let c_key_after = send(w.port, "GET", "/auth/me", carol.key, "", "", "")?
+            let c_cookie_after = send(w.port, "GET", "/auth/me", "", carol.cookie, w.origin, "")?
+            check(mut failures, c_key_after.status == 401 && c_cookie_after.status == 401, "Carol's key and cookie immediately return 401: key=${c_key_after.status}, cookie=${c_cookie_after.status}")
+            // Carol's shared session in Ada's shared project (sessions[1]) stays visible to Ada and is stopped.
+            let shared_sess = send(w.port, "GET", "/sessions/${w.sessions[1].id}", ada.key, "", "", "")?
+            check(mut failures, shared_sess.status == 200, "Carol's shared session stays for org A: ${shared_sess.status} ${shared_sess.body}")
+            // Audit log in org A has account.deleted with anonymized name.
+            let aud = send(w.port, "GET", "/org/audit", ada.key, "", "", "")?
+            check(mut failures, aud.status == 200 && aud.body.contains("account.deleted") && aud.body.contains("Deleted account"), "org A audit log shows account.deleted: ${aud.body}")
+            // Login "carol" can be registered again by a new invitation.
+            let inv = send(w.port, "POST", "/org/invitations", "", ada.cookie, w.origin, r#"{"role":"member"}"#)?
+            let (carol2, _, _) = accept_new(w.port, json_field(inv.body, "token"), "Carol Reborn", "carol", "brand new long password")?
+            check(mut failures, api.is_uuid(carol2) && carol2 != carol.id, "login carol is reusable after deletion: $carol2")
+            // 7. Operator (Ada) deletes Dan (member of org B).
+            let d_prev = send(w.port, "GET", "/operator/people/${dan.id}/deletion", "", ada.cookie, w.origin, "")?
+            check(mut failures, d_prev.status == 200, "operator previews Dan: ${d_prev.status} ${d_prev.body}")
+            let d_code = json_field(d_prev.body, "code")
+            let d_del = send(w.port, "POST", "/operator/people/${dan.id}/deletion", "", ada.cookie, w.origin, "{\"code\":\"$d_code\"}")?
+            check(mut failures, d_del.status == 200, "operator deletes Dan: ${d_del.status} ${d_del.body}")
+            let d_key_after = send(w.port, "GET", "/auth/me", dan.key, "", "", "")?
+            let d_cookie_after = send(w.port, "GET", "/auth/me", "", dan.cookie, w.origin, "")?
+            check(mut failures, d_key_after.status == 401 && d_cookie_after.status == 401, "Dan's key and cookie immediately return 401: key=${d_key_after.status}, cookie=${d_cookie_after.status}")
+            let people_after = send(w.port, "GET", "/operator/people", "", ada.cookie, w.origin, "")?
+            check(mut failures, people_after.status == 200 && !people_after.body.contains(dan.id) && !people_after.body.contains(carol.id), "deleted people absent from /operator/people: ${people_after.body}")
+        }
+        let stopped = try stop_server(move srv)
+        provide { tls.Disabled } { pool.close() }
+        let log = match stopped { .Ok((_, l)) => l, .Err(_) => "" }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran.err())}")
+        check(mut failures, !log.contains("long password") && !log.contains("mend_session="), "the server's log holds no password and no cookie")
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}

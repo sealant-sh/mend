@@ -88,6 +88,8 @@ store.a waiting summary says who must act and why: an owner, the operator, a mac
 store.a workspace that never held its worktree is abandoned once the session is elsewhere, never placed on again until it is removed, and takes nothing
 store.a workspace that never held its worktree, which its node keeps for good, is asked no more until its owner discards it, and then goes
 store.a workspace's machine is said by its name, and a discard finds it by that name or its id
+store.account deletion enforces sole_owner, last_operator, operator guard, busy, unsaved and changed
+store.account deletion erases private work and secrets, drains personal machines, keeps shared work and audit trail, and releases login
 store.after a restore with touches from the future, old cursors are stale and a new one does not send those rows at every look
 store.an agent's call of land starts one landing, asks once, takes only yes or no, and knows what was declined in its turn
 store.an agent's list of models is its session's owner's, from the node the session is on, the newest kept, and read by them alone
@@ -116,6 +118,7 @@ store.migration 33 gives each session of several its project's repositories, and
 store.never removed: unsaved, an ask open, a refused removal, and a workspace that lost its worktree goes at once once saved
 store.one landing of a session at a time, its mark heard only from the session's node, and each step taken once
 store.one server holds the engine lease and a closed connection frees it
+store.operator deletes a non-operator account and is refused on sole owners
 store.pairing: a code approved once makes one machine with the machine's own token, and nothing of it works again
 store.pairing: a person's guesses at full speed stop at the limit, and everyone's together
 store.pairing: two approvals of one code at once make one machine, the approver's

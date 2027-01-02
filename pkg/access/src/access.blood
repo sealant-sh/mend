@@ -75,6 +75,8 @@ pub enum Action {
     ListOrphans
     /// Its name, changed: what its members and whoever it invites read.
     RenameOrg
+    /// The organization, with every project, session and machine in it, deleted.
+    DeleteOrg
     // A project's.
     ReadProject
     /// Say whether one's own Git login may be used for a project's repositories: anyone who sees
@@ -137,6 +139,8 @@ pub enum Action {
     CreateKey
     RevokeKey
     ChangePassword
+    /// Permanently delete one's own account: never by key.
+    DeleteAccount
     SignOut
     /// Act in another organization one belongs to.
     SwitchOrg
@@ -166,11 +170,11 @@ pub enum Action {
 }
 
 pub fn Action.all() -> Vec<Action> {
-    [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans, .RenameOrg,
+    [.ListProjects, .CreateProject, .ListSessions, .ReadOrg, .Invite, .ListInvites, .RevokeInvite, .ReadAudit, .ListOrphans, .RenameOrg, .DeleteOrg,
      .ReadProject, .AnswerGit, .CreateSession, .ShareProject, .RenameProject, .DeleteProject, .ChangeRepository, .TakeOver, .ReadNetwork, .ChangeNetwork, .ReadEnv, .ChangeEnv,
      .ReadSession, .Steer, .RenameSession, .StopSession, .Land, .UseTool, .MergePullRequest, .Export, .Discard, .DeleteSession, .Recover, .OpenTerminal, .OpenSsh,
      .ChangeRole, .RemoveMember, .Leave, .ResetLink,
-     .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .SignOut, .SwitchOrg, .ApproveMachine, .ConnectLogin, .ListLogins, .RemoveLogin,
+     .ListKeys, .CreateKey, .RevokeKey, .ChangePassword, .DeleteAccount, .SignOut, .SwitchOrg, .ApproveMachine, .ConnectLogin, .ListLogins, .RemoveLogin,
      .AnswerRequest, .ListMachines, .PairMachine, .ManageMachine, .EvictMachine,
      .OperatorRead, .OperatorWrite]
 }
@@ -181,11 +185,11 @@ pub enum Kind { Org, Project, Session, Member, Own, Machine, Server }
 
 pub fn Action.kind(a: Action) -> Kind {
     match a {
-        .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .RenameOrg | .ListMachines => .Org,
+        .ListProjects | .CreateProject | .ListSessions | .ReadOrg | .Invite | .ListInvites | .RevokeInvite | .ReadAudit | .ListOrphans | .RenameOrg | .DeleteOrg | .ListMachines => .Org,
         .ReadProject | .AnswerGit | .CreateSession | .ShareProject | .RenameProject | .DeleteProject | .ChangeRepository | .TakeOver | .ReadNetwork | .ChangeNetwork | .ReadEnv | .ChangeEnv => .Project,
         .ReadSession | .Steer | .RenameSession | .StopSession | .Land | .UseTool | .MergePullRequest | .Export | .Discard | .DeleteSession | .Recover | .OpenTerminal | .OpenSsh | .AnswerRequest => .Session,
         .ChangeRole | .RemoveMember | .Leave | .ResetLink => .Member,
-        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .SignOut | .SwitchOrg | .ApproveMachine | .ConnectLogin | .ListLogins | .RemoveLogin => .Own,
+        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .DeleteAccount | .SignOut | .SwitchOrg | .ApproveMachine | .ConnectLogin | .ListLogins | .RemoveLogin => .Own,
         .PairMachine | .ManageMachine | .EvictMachine => .Machine,
         .OperatorRead | .OperatorWrite => .Server,
     }
@@ -225,7 +229,7 @@ priv fn sees_project(a: Actor, org: str, creator: str, shared: bool) -> bool {
 /// in that outlives it. These need the person's own sign-in.
 pub fn Action.needs_sign_in(a: Action) -> bool {
     match a {
-        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .ApproveMachine | .PairMachine | .Invite | .ResetLink | .SwitchOrg | .SignOut | .ChangeRole | .ChangeNetwork | .ChangeRepository | .DeleteProject | .OperatorRead | .OperatorWrite => true,
+        .ListKeys | .CreateKey | .RevokeKey | .ChangePassword | .DeleteAccount | .ApproveMachine | .PairMachine | .Invite | .ResetLink | .SwitchOrg | .SignOut | .ChangeRole | .ChangeNetwork | .ChangeRepository | .DeleteProject | .DeleteOrg | .OperatorRead | .OperatorWrite => true,
         _ => false,
     }
 }

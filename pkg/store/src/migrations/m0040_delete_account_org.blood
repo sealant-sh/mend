@@ -1,0 +1,16 @@
+namespace store
+
+/// Account and organization deletion (Phase 4.4): tombstones kept for audit-log and shared-work
+/// foreign keys while credentials, private work and personal data are removed. A deleted person is
+/// anonymized in place (`name = 'Deleted account'`, `login = NULL`, `password_hash = NULL`); a
+/// deleted organization is hidden at once and its remaining rows are purged once its projects are.
+pub const M0040_DELETE_ACCOUNT_ORG: str = r#"
+ALTER TABLE people ADD COLUMN deleted_at timestamptz;
+ALTER TABLE people ADD COLUMN deleted_by uuid REFERENCES people (id) ON DELETE SET NULL;
+CREATE INDEX people_deleted_idx ON people (deleted_at) WHERE deleted_at IS NOT NULL;
+
+ALTER TABLE organizations ADD COLUMN deleted_at timestamptz;
+ALTER TABLE organizations ADD COLUMN deleted_by uuid REFERENCES people (id) ON DELETE SET NULL;
+ALTER TABLE organizations ADD COLUMN purged_at timestamptz;
+CREATE INDEX organizations_deleting ON organizations (deleted_at) WHERE deleted_at IS NOT NULL AND purged_at IS NULL;
+"#
