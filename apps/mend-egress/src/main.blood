@@ -205,10 +205,29 @@ priv fn serve(config_path: str, admin_path: str, trace: str = "") -> u8 needs { 
     if std.sys.Signals.poll_fd(signals) is .Some(sfd) {
         let _ = try std.sys.Poll.register_fd(mut p.poller, sfd, std.sys.Token { raw: 9 }, std.sys.Interest.of(.Readable))
     }
+    // Every host file, root CA bundle, lock, and socket descriptor is now open in memory. Enter
+    // the empty-root jail and verify it before accepting any connection or secret.
+    let jailed = match linux.jail_egress(p.config.test_jail_plant) {
+        .Ok(j) => j,
+        .Err(why) => {
+            std.Log.log(.Error, "egress.jail", "refusing to serve without jail: $why", [.Str(telemetry.ERROR_KIND, "egress.jail"), .Str(telemetry.ERROR_PLACE, "egress.serve")])
+            let _ = try std.sys.Signals.close(move signals) // discard: exiting 1 without serving
+            return 1
+        },
+    }
+    let uid = (std.os.current_euid() ?? 4294967295).to_u64()
+    let gid = (std.os.current_egid() ?? 4294967295).to_u64()
+    let broken = egress.jail_violations(jailed.status, jailed.mountinfo, uid, gid, true, jailed.dumpable, jailed.landlock_ok)
+    if !broken.is_empty() {
+        std.Log.log(.Error, "egress.jail", "jail verification failed, refusing to serve: ${std.text.join(broken, "; ")}", [.Str(telemetry.ERROR_KIND, "egress.jail_broken"), .Str(telemetry.ERROR_PLACE, "egress.serve")])
+        let _ = try std.sys.Signals.close(move signals) // discard: exiting 1 without serving
+        return 1
+    }
     // Under the trace of the launch that started it (`TRACEPARENT`), when it has one.
     std.Log.log(.Info, "egress", "started closed; waiting for PUT /v1/policy on $admin_path", [.Str(telemetry.STATE, "closed")], telemetry.passed_parent(trace))
     run(mut p, signals)
-    let _ = try std.sys.Fs.remove(admin_path)
+    // Jailed in an empty read-only root with seccomp: admin_path is cleaned up by egress.node.stop
+    // (or replaced at next start before jailing), never unlinked here.
     let _ = try std.sys.Signals.close(move signals)
     if p.log_lost { return 3 }
     std.Log.log(.Info, "egress", "stopped", [.Str(telemetry.STATE, "stopped")])
@@ -217,7 +236,11 @@ priv fn serve(config_path: str, admin_path: str, trace: str = "") -> u8 needs { 
 
 /// Makes a workspace's CA: its certificate at `cert`, its key at `key`, both mode 0600, never
 /// over a file that is there.
-priv fn make_ca(cert: str, key: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, ossl.Sys } {
+priv fn make_ca(cert: str, key: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, ossl.Sys, linux.Sys } {
+    if linux.Sys.set_undumpable() < 0 {
+        std.sys.Stdio.eprintln("mend-egress: cannot disable core dumps before making a CA")
+        return 1
+    }
     let made = try ossl.make_ca("mend-workspace-ca")
     let .Ok((c, k)) = made else {
         std.sys.Stdio.eprintln("mend-egress: cannot make a CA")

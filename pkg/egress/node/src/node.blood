@@ -418,12 +418,43 @@ priv fn ensure_tried(cfg: Config, p: Place, access: Access, trace: str = "") -> 
     fail err("the proxy stopped answering each of the $PROXY_TRIES times it was started: $last")
 }
 
+/// Verifies from outside that proxy `pid` is in its jail (`/proc/<pid>/status`, `mountinfo`,
+/// and `/proc/<pid>/mem` unreadable when not running as root). Returns any violations.
+pub fn check_proxy_jail(pid: u64) -> Vec<str> needs { std.sys.Fs, linux.Sys } {
+    let status = std.sys.Fs.read_text("/proc/$pid/status") ?? ""
+    let mountinfo = std.sys.Fs.read_text("/proc/$pid/mountinfo") ?? ""
+    let uid = (std.os.current_euid() ?? 4294967295).to_u64()
+    let gid = (std.os.current_egid() ?? 4294967295).to_u64()
+    let out = egress.jail_violations(status, mountinfo, uid, gid, false, 0, true)
+    // Root with CAP_SYS_PTRACE can still open /proc/<pid>/mem even when Dumpable == 0, so only
+    // check external mem denial when running unprivileged (self-check already proved PR_GET_DUMPABLE == 0).
+    if uid != 0 {
+        let mem = linux.Sys.mem_unreadable(pid.to_i64())
+        if mem != 1 { out.push("/proc/$pid/mem is readable (dumpable is not 0)") }
+    }
+    out
+}
+
+/// Pins `pid` via pidfd and sends SIGKILL when its jail verification fails.
+priv fn kill_unjailed(pid: u64) needs { linux.Sys } {
+    let pidfd = linux.Sys.pidfd_open(pid.to_i64())
+    if pidfd >= 0 {
+        let _ = linux.Sys.pidfd_kill(pidfd, 9)
+        let _ = linux.Sys.close(pidfd)
+    }
+}
+
 priv fn ensure_locked(cfg: Config, p: Place, access: Access, trace: str) -> Started needs { std.Log, linux.Sys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let _ = ca_cert(cfg, p)?
     if holds(p) {
         // It runs, or a node that stopped a moment ago was starting it.
         let .Some(h) = answered_within(p, 0, 10_000) else {
             fail err("a proxy holds ${file(p, "egress.lock")} and does not answer on ${p.admin}")
+        }
+        let broken = check_proxy_jail(h.pid)
+        if !broken.is_empty() {
+            kill_unjailed(h.pid)
+            fail err("the proxy's jail does not hold, so it was killed: ${std.text.join(broken, "; ")}")
         }
         if !h.loaded || h.revision < access.revision {
             let gone = load(p, access)?
@@ -447,9 +478,14 @@ priv fn ensure_locked(cfg: Config, p: Place, access: Access, trace: str) -> Star
     // connection the workspace makes.
     let pid = linux.Sys.spawn_monitor(linux.blob(argv.view_of()).view_of(), linux.blob(env.view_of()).view_of(), linux.cpath(file(p, "egress.log")).view_of(), linux.cpath(file(p, "egress.exit")).view_of())
     if pid <= 0 { fail err("cannot start ${cfg.program}: errno ${-pid}") }
-    let .Some(_) = answered_within(p, pid.to_u64(), 15_000) else {
+    let .Some(h) = answered_within(p, pid.to_u64(), 15_000) else {
         let _ = linux.Sys.kill(pid, 9)
         fail err("the proxy did not start. Its log ends:\n${log_tail(p)}")
+    }
+    let broken = check_proxy_jail(h.pid)
+    if !broken.is_empty() {
+        kill_unjailed(h.pid)
+        fail err("the proxy's jail does not hold, so it was killed: ${std.text.join(broken, "; ")}")
     }
     let gone = load(p, access)?
     if !gone.is_empty() { return .Gone { why: gone } }
@@ -476,6 +512,11 @@ pub enum Gave {
 /// says how that came out. A proxy that started again holds none, and is given them again.
 pub fn give(p: Place, access: Access, secrets: Vec<Secret>, git: Vec<Git>, revision: u64) -> Gave needs { linux.Sys, std.sys.Fs, std.sys.Clock } {
     let .Some(h) = health(p) else { return .Down { why: "the proxy does not answer on ${p.admin}" } }
+    let broken = check_proxy_jail(h.pid)
+    if !broken.is_empty() {
+        kill_unjailed(h.pid)
+        return .Refused { why: "the proxy's jail does not hold, so it was killed: ${std.text.join(broken, "; ")}" }
+    }
     if h.loaded && h.revision >= revision { return .Taken }
     let cert: Option<str> = try std.sys.Fs.read_text(file(p, "ca.pem"))
     let key: Option<str> = try std.sys.Fs.read_text(file(p, "ca.key"))
@@ -560,8 +601,9 @@ pub fn stop(p: Place) needs { linux.Sys, std.sys.Fs, std.sys.Clock } fails { Err
     let r = try stop_locked(p)
     std.sys.Fs.Lock.release(move lock)
     r?
-    // Its own socket goes with it: nothing answers there now. A proxy that died without a stop
-    // leaves it, and the next one replaces it at its start.
+    // Its own sockets go with it: nothing answers there now. A proxy that died without a stop
+    // leaves them, and the next one replaces them at its start before jailing.
+    remove_socket(p.admin)
     if !p.explicit_unix.is_empty() { remove_socket(p.explicit_unix) }
 }
 

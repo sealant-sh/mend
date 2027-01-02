@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
+#include <time.h>
 #include <poll.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -59,6 +60,18 @@ static int inited = 0;
 static void init_once(void) {
     if (!inited) {
         OPENSSL_init_ssl(OPENSSL_INIT_NO_LOAD_CONFIG | OPENSSL_INIT_LOAD_SSL_STRINGS, NULL);
+        // Warm OpenSSL's default provider, DRBG, EC keygen, and glibc's timezone table (used by
+        // X509_gmtime_adj -> gmtime_r) while startup still has its initial environment, so later
+        // calls inside a seccomp/empty-root jail never trigger a lazy openat(/etc/localtime).
+        tzset();
+        time_t z = 0;
+        struct tm tm_buf;
+        (void)gmtime_r(&z, &tm_buf);
+        unsigned char seed[16];
+        (void)RAND_bytes(seed, sizeof seed);
+        EVP_PKEY *warm = EVP_EC_gen("P-256");
+        if (warm != NULL) EVP_PKEY_free(warm);
+        ERR_clear_error();
         inited = 1;
     }
 }

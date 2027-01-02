@@ -123,7 +123,21 @@ priv fn open_rig(bin: str) -> Option<Rig> needs { linux.Sys, std.sys.Process, st
         signal_rig(dir, bin, [inet_pid, proxy_pid], 15)
         return .None
     }
-    .Some(Rig { dir: dir.clone(), bin: bin.clone(), inet, ports, inet_pid, proxy_pid, admin })
+    let rig = Rig { dir: dir.clone(), bin: bin.clone(), inet, ports, inet_pid, proxy_pid, admin }
+    // Wait until /v1/health answers 200 so the proxy is strictly past self-jailing and inside run().
+    let ready = loop (i: u64 = 0) {
+        let (code, _) = admin_with(rig, RIG_ADMIN_TOKEN, "GET", "/v1/health", "")
+        if code == "200" { break true }
+        if i >= 200 { break false }
+        pause_ms(20)
+        continue(i + 1)
+    }
+    if !ready {
+        std.sys.Stdio.eprintln("mend-egress did not answer health after jailing: ${std.sys.Fs.read_text("$dir/proxy.log") ?? ""}")
+        close_rig(rig)
+        return .None
+    }
+    .Some(rig)
 }
 
 /// Sends `sig` to each of `pids`, each checked to be this rig's own (its proxy `bin`, its

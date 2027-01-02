@@ -256,6 +256,9 @@ static int apply_seccomp(pid_t my_pid) {
         // Descriptor I/O & polling (already-open fds only; open/openat are denied).
         __NR_read, __NR_pread64, __NR_write, __NR_readv, __NR_writev,
         __NR_close, __NR_fcntl, __NR_ioctl,
+#ifdef __NR_flock
+        __NR_flock,
+#endif
         __NR_epoll_ctl, __NR_epoll_pwait, __NR_ppoll,
 #ifdef __NR_epoll_wait
         __NR_epoll_wait,

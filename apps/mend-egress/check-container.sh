@@ -60,7 +60,9 @@ chmod -R a+rX "$dir"
 
 docker network create --internal "$net" >/dev/null
 # The proxy container: the internal network, and Docker's bridge for the by-hand check.
-docker run -d --name "$id-proxy" --network "$net" "${nix_mount[@]}" \
+# Unconfined seccomp/AppArmor on the test container lets mend-egress enter its own real jail.
+docker run -d --name "$id-proxy" --network "$net" \
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined "${nix_mount[@]}" \
   -v "$dir:/rig" -v "$bin:/usr/local/bin/mend-egress:ro" \
   "$image" sleep infinity >/dev/null
 docker network connect bridge "$id-proxy"
