@@ -7,6 +7,7 @@ api.a first name is the prompt's first line of words, without Markdown's marks
 api.a known kind with a field every server writes missing, or of the wrong type, is broken; an unknown kind is unknown
 api.a long first line is cut at a word, with an ellipsis, in characters
 api.a name is cut by characters and bytes both, and shows no mark that turns or hides text
+api.a name is read from a bounded part of its line, so a line of any length costs alike
 api.a newer server's added field is ignored, and a word a field did not have is kept as it is
 api.a project draft reads from JSON with its repositories optional
 api.a repository URL that holds a login is refused, and one that names only a user is not

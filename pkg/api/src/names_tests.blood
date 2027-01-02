@@ -121,3 +121,25 @@ test "for any prompt, its name is none or one a person could give" {
 test "the property catches a name cut by characters alone" {
     verify.breaks("uncut", names_pass(name_uncut, 1792), .{}).assert_caught()
 }
+
+/// A line of the largest prompt the API takes, shaped so that emphasis that opens and never closes
+/// is searched back over: `*a ` and then `b_ `, each over and over.
+priv fn worst_line() -> str {
+    let half = MAX_PROMPT_BYTES / 6
+    "${"*a ".repeat(half)}${"b_ ".repeat(half)}"
+}
+
+test "a name is read from a bounded part of its line, so a line of any length costs alike" {
+    provide { std.sys.Host } {
+        let line = worst_line()
+        assert line.len() <= MAX_PROMPT_BYTES && line.len() > MAX_PROMPT_BYTES - 6
+        let t0 = std.sys.Clock.now()
+        let name = name_from_prompt(line)
+        let took_ns = std.sys.Clock.now() - t0
+        assert name.starts_with("*a *a") && name.ends_with("…") && (RenameDraft { name: name.clone() }).problem() == ""
+        // What the name is read from is bounded (`NAME_READ_CHARS`), not the line, so the time is
+        // the copy of the line's first characters; 500 ms leaves room for the slowest runner. Read
+        // whole, the emphasis search over this line costs the square of its length.
+        assert took_ns < 500_000_000
+    }
+}

@@ -116,6 +116,8 @@ priv fn settled_data(turn_id: str, outcome: session.Outcome, reason: str) -> sql
 /// (`Steer`). `None` when there is no such session or the grant no longer stands.
 pub fn queue_prompt(g: access.Grant, session_id: str, text: str, op: Option<Op> = .None, trace: str = "") -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.Steer || g.subject() != session_id { return .None }
+    // The name a first prompt would give, worked out before the session's row is held.
+    let name = api.name_from_prompt(text)
     sql.tx({ mut tx =>
         let locked = tx.scalar_opt<str>(sql"SELECT title FROM sessions WHERE id = $session_id::uuid AND deleted_at IS NULL FOR UPDATE")?
         let .Some(title) = locked else { return .None }
@@ -124,12 +126,9 @@ pub fn queue_prompt(g: access.Grant, session_id: str, text: str, op: Option<Op> 
         touch(tx, session_id)?
         // A session nobody named is named by its first prompt, with no model pass; a name a person
         // gave is kept.
-        if title.is_empty() {
-            let name = api.name_from_prompt(text)
-            if !name.is_empty() {
-                let _ = tx.exec(sql"UPDATE sessions SET title = $name WHERE id = $session_id::uuid")?
-                let _ = append_event(tx, session_id, "", "session.renamed", sql"jsonb_build_object('title', $name::text)")?
-            }
+        if title.is_empty() && !name.is_empty() {
+            let _ = tx.exec(sql"UPDATE sessions SET title = $name WHERE id = $session_id::uuid")?
+            let _ = append_event(tx, session_id, "", "session.renamed", sql"jsonb_build_object('title', $name::text)")?
         }
         // A new prompt is the person working on: a stop's save is over, and the node lets the
         // workspace's processes go on before it runs the turn.

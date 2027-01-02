@@ -8,6 +8,23 @@ namespace api
 /// The longest first name, in characters: what a list shows on one line.
 pub const NAME_CHARS: u64 = 60
 
+/// How much of a line a name is read from, in characters: more than a name can use, and a bound
+/// on the work for a line of any length (a prompt may be a mebibyte, and the server names a
+/// session while it holds the session's row).
+pub const NAME_READ_CHARS: u64 = 400
+
+/// The first `n` characters of `s`.
+priv fn first_chars(s: str, n: u64) -> str {
+    let out = ""
+    let k: u64 = 0
+    for c in s.chars() {
+        if k == n { break }
+        std.text.push_char(mut out, c)
+        k += 1
+    }
+    out
+}
+
 /// Whether `line` is only a link: a name of nothing.
 priv fn bare_link(line: str) -> bool {
     let t = line.trim()
@@ -205,7 +222,7 @@ pub fn name_from_prompt(prompt: str) -> str {
             continue
         }
         if fenced || t.is_empty() || bare_link(t) || rule_line(t) { continue }
-        let name = cut_at_word(plain_words(unmarked(t)))
+        let name = cut_at_word(plain_words(unmarked(first_chars(t, NAME_READ_CHARS))))
         if name.is_empty() { continue }
         if (RenameDraft { name: name.clone() }).problem() != "" || name.trim() != name { return "" }
         return name
