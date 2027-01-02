@@ -38,11 +38,12 @@ export const startWords = (f: Parameters<typeof failureWords>[0]): Words => {
   return failureWords(f, "Starting the session");
 };
 
-/** A session's title from its first prompt: the first line, at most 80 characters. */
-export const titleFrom = (prompt: string): string => {
-  const line = prompt.trim().split(/\r?\n/)[0] ?? "";
-  return line.length <= 80 ? line : `${line.slice(0, 79).trimEnd()}…`;
-};
+/**
+ * What a session just started is called on its page until the feed brings the name the server
+ * gives it from this prompt (`api.name_from_prompt`, the one rule for every client): the prompt's
+ * first line. The header's title cuts what doesn't fit.
+ */
+export const firstLine = (prompt: string): string => prompt.trim().split(/\r?\n/)[0]?.trim() ?? "";
 
 export function HomePage({ person }: { readonly person: string }) {
   const navigate = useNavigate();
@@ -72,7 +73,8 @@ export function HomePage({ person }: { readonly person: string }) {
     // The same ids for every try of this start; what changed since gets new ones (attempt.ts).
     let a = nextAttempt(attempt, { project: chosen, agent, model: choice.model, effort: choice.effort, text }, newOperation);
     if (a.session === null) {
-      const made = await createSession({ project_id: chosen, agent, title: titleFrom(text), model: choice.model, effort: choice.effort }, a.create);
+      // With no name: the server names it from its first prompt, as it does for the CLI's.
+      const made = await createSession({ project_id: chosen, agent, model: choice.model, effort: choice.effort }, a.create);
       if (!made.ok) {
         setAttempt(a);
         setPending(false);
@@ -89,7 +91,7 @@ export function HomePage({ person }: { readonly person: string }) {
       return;
     }
     // Its page shows what was chosen at once, before the session list has it.
-    rememberStarted(a.session ?? "", { title: titleFrom(text), project: list.find((p) => p.id === chosen)?.name ?? "", agent });
+    rememberStarted(a.session ?? "", { title: firstLine(text), project: list.find((p) => p.id === chosen)?.name ?? "", agent });
     setText("");
     setAttempt(null);
     setPending(false);
