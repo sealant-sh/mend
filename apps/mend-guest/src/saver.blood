@@ -10,7 +10,7 @@ namespace guest
 // twice as long each time up to a minute. At most one worker for the repository and the home,
 // and one for build directories, so a long first save of node_modules never holds up an edit.
 // A worker that reads, writes and computes nothing for `STALL_MS` is stuck, and ended
-// (`end_stuck`); one still moving is never ended, however long it runs.
+// (`end_stuck`); one still moving, or waiting for the disk, is never ended, however long.
 
 pub struct ChainRun {
     def: ChainDef
@@ -63,9 +63,11 @@ priv struct Job {
     stop: u64 = 0
     /// How many workers of this ask were ended as stuck before this one.
     stalls: u64 = 0
-    /// The worker's work so far (`worker_work`), and when it last moved.
+    /// The worker's work so far (`worker_work`), how long it has done nothing, counted by looks,
+    /// and when it was last looked at.
     work: u64 = 0
-    moved_at: u64 = 0
+    still: u64 = 0
+    looked: u64 = 0
     /// Ended by this guest for having read, written and computed nothing for `Saver.stall_ms`.
     stalled: bool = false
 }
@@ -136,15 +138,34 @@ pub const STALL_MS: u64 = 60_000
 /// ask is made again after the first, and fails in words after the last.
 pub const STALL_TRIES: u64 = 2
 
-/// One look at a worker's progress: its work counter `prev` last time and `seen` now (none when it
-/// could not be read, which is never taken for stuck), when it last moved, and the limit. Returns
-/// the counter and the moment to keep, and whether it is stuck.
-pub fn stall_step(prev: u64, seen: Option<u64>, moved_at: u64, now: u64, limit: u64) -> (u64, u64, bool) {
+/// One look at a worker's progress. `prev` is its work counter at the last look and `seen` now
+/// (none when it could not be read, which is never taken for stuck); `in_disk` says one of its
+/// threads waits for the disk (state `D`), as a flush does: moving, though it counts no bytes or
+/// time, and no signal would end it anyway. `still` is how long it has done nothing, counted by
+/// looks: each adds the time since the last look (`looked`), at most twice the looks' interval
+/// `step`, so a clock that jumped (a workspace paused and resumed) never ends a worker at once.
+/// Returns the counter and the still time to keep, and whether it is stuck.
+pub fn stall_step(prev: u64, seen: Option<u64>, in_disk: bool, still: u64, looked: u64, now: u64, limit: u64, step: u64) -> (u64, u64, bool) {
+    let gap = if now > looked { std.num.min(now - looked, 2 * step) } else { 0 }
     match seen {
-        .None => (prev, now, false),
-        .Some(w) if w != prev => (w, now, false),
-        .Some(w) => (w, moved_at, now >= moved_at + limit),
+        .None => (prev, 0, false),
+        .Some(w) if w != prev || in_disk => (w, 0, false),
+        .Some(w) => (w, still + gap, still + gap >= limit),
     }
+}
+
+/// How often the saver looks at a running worker's progress.
+priv fn stall_look_ms(stall_ms: u64) -> u64 { std.num.max(stall_ms / 4, 250) }
+
+/// Whether any thread of worker `pid` waits for the disk: state `D` in its
+/// `/proc/<pid>/task/<tid>/stat`, the field after the command's closing parenthesis.
+priv fn worker_in_disk(pid: i32) -> bool needs { std.sys.Fs } {
+    for e in std.sys.Fs.list("/proc/$pid/task") ?? [] {
+        let stat = std.sys.Fs.read_text("/proc/$pid/task/${e.name}/stat") ?? ""
+        let at = stat.rfind(")") ?? stat.len()
+        if at + 2 < stat.len() && stat[at + 2..at + 3] == "D" { return true }
+    }
+    false
 }
 
 /// What worker `pid` has done so far: the bytes it read and wrote through any call
@@ -312,9 +333,10 @@ priv fn ChainRun.due(c: ChainRun) -> u64 {
 priv fn Saver.end_stuck(mut sv: Saver, now: u64) needs { std.Log, Sys, std.sys.Fs } {
     for j in mut sv.jobs {
         if j.stalled { continue }
-        let (work, moved, stuck) = stall_step(j.work, worker_work(j.pid), j.moved_at, now, sv.stall_ms)
+        let (work, still, stuck) = stall_step(j.work, worker_work(j.pid), worker_in_disk(j.pid), j.still, j.looked, now, sv.stall_ms, stall_look_ms(sv.stall_ms))
         j.work = work
-        j.moved_at = moved
+        j.still = still
+        j.looked = now
         if !stuck { continue }
         j.stalled = true
         let _ = Sys.kill(j.pid, SIGKILL)
@@ -334,7 +356,7 @@ pub fn Saver.next_due(sv: Saver, now: u64) -> u64 {
     // at before, or the loop would never sleep.
     if !sv.asked.is_empty() && sv.jobs.is_empty() { return now }
     if sv.shippers_due() is .Some(t) { due = std.num.min(due, t) }
-    if !sv.jobs.is_empty() { due = std.num.min(due, now + std.num.max(sv.stall_ms / 4, 250)) }
+    if !sv.jobs.is_empty() { due = std.num.min(due, now + stall_look_ms(sv.stall_ms)) }
     if sv.sweep_due && sv.jobs.is_empty() { return now }
     for c in sv.chains {
         if sv.is_frozen && c.queue.q.repair == 0 { continue }
@@ -425,7 +447,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
             c.pending = false
             c.snapped = now
         }
-        sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true, taken: sv.ev.taken, mark: a.mark, stop: a.stop, stalls: a.stalls, moved_at: now })
+        sv.jobs.push(Job { pid, run, chain: "all", final_save: a.final_save, small: true, waiters: a.waiters.clone(), asked: true, taken: sv.ev.taken, mark: a.mark, stop: a.stop, stalls: a.stalls, looked: now })
         return
     }
     for i in 0..sv.chains.len() {
@@ -445,7 +467,7 @@ pub fn Saver.tick(mut sv: Saver, mut clients: Vec<Client>, now: u64, spare: Vec<
         sv.chains[i].running = true
         sv.chains[i].pending = false
         sv.chains[i].snapped = now
-        sv.jobs.push(Job { pid, run, chain: name, final_save: false, small, moved_at: now })
+        sv.jobs.push(Job { pid, run, chain: name, final_save: false, small, looked: now })
     }
 }
 

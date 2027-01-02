@@ -2,26 +2,42 @@ namespace guest
 
 // A save worker's stall: when a worker counts as stuck, by its progress and never by its time.
 
-test "a worker that moves is never stuck however long it runs, and one that does nothing is stuck at the limit" {
-    // It moved: the moment is now.
-    assert stall_step(10, .Some(11), 0, 5_000, 2_000) == (11, 5_000, false)
-    // It did nothing since: stuck only once the limit has passed since it last moved.
-    assert stall_step(11, .Some(11), 5_000, 6_999, 2_000) == (11, 5_000, false)
-    assert stall_step(11, .Some(11), 5_000, 7_000, 2_000) == (11, 5_000, true)
-    // A long run that keeps moving is never stuck.
-    let (w, at, stuck) = (0u64, 0u64, false)
-    for t in 1u64..1_000 {
-        let (w2, at2, s2) = stall_step(w, .Some(w + 1), at, t * 1_000, 2_000)
+/// Looks at a worker every `step` ms from 0 to `until`, its counter as `work(t)` gives and its
+/// disk wait as `disk`: whether it was ever taken for stuck.
+priv fn stuck_in(until: u64, step: u64, limit: u64, moving: bool, disk: bool) -> bool {
+    let (w, still, looked, stuck) = (0u64, 0u64, 0u64, false)
+    let t = step
+    while t <= until {
+        let seen = if moving { w + 1 } else { w }
+        let (w2, s2, st) = stall_step(w, .Some(seen), disk, still, looked, t, limit, step)
         w = w2
-        at = at2
-        stuck = stuck || s2
+        still = s2
+        looked = t
+        stuck = stuck || st
+        t += step
     }
-    assert !stuck
-    // What cannot be read is never taken for stuck.
-    assert stall_step(11, .None, 0, 1_000_000, 2_000) == (11, 1_000_000, false)
+    stuck
 }
 
-test "a worker's progress is read from its own /proc files, and grows as it works" {
+test "a worker that moves, or waits for the disk, is never stuck however long; one that does nothing is stuck at the limit, counted by looks" {
+    // It moved: nothing still.
+    assert stall_step(10, .Some(11), false, 1_500, 4_000, 5_000, 2_000, 500) == (11, 0, false)
+    // It did nothing since the last look: the look's time adds up, stuck once it reaches the limit.
+    assert stall_step(11, .Some(11), false, 1_000, 4_500, 5_000, 2_000, 500) == (11, 1_500, false)
+    assert stall_step(11, .Some(11), false, 1_500, 5_000, 5_500, 2_000, 500) == (11, 2_000, true)
+    // A worker that keeps moving, and one still in a flush (state D), are never stuck: for hours.
+    assert !stuck_in(10_800_000, 15_000, 60_000, true, false)
+    assert !stuck_in(10_800_000, 15_000, 60_000, false, true)
+    // Still and not waiting for the disk (S or R): stuck, and not before the limit.
+    assert stuck_in(60_000, 15_000, 60_000, false, false)
+    assert !stuck_in(45_000, 15_000, 60_000, false, false)
+    // A clock that jumped an hour (a workspace paused and resumed) adds at most two looks' time.
+    assert stall_step(11, .Some(11), false, 0, 5_000, 3_605_000, 60_000, 15_000) == (11, 30_000, false)
+    // What cannot be read is never taken for stuck.
+    assert stall_step(11, .None, false, 50_000, 0, 1_000_000, 60_000, 15_000) == (11, 0, false)
+}
+
+test "a worker's progress and its disk wait are read from its own /proc files" {
     provide { std.sys.Host, Sys } {
         let me = Sys.getpid()
         let before = worker_work(me) ?? 0
@@ -32,7 +48,10 @@ test "a worker's progress is read from its own /proc files, and grows as it work
         assert n > 0
         let after = worker_work(me) ?? 0
         assert after > before
-        // A process that is not there has none.
+        // Running this test, no thread of it waits for the disk.
+        assert !worker_in_disk(me)
+        // A process that is not there has neither.
         assert worker_work(999_999_999).is_none()
+        assert !worker_in_disk(999_999_999)
     }
 }

@@ -351,7 +351,10 @@ lifetimes, the old-writer trigger, the drain and recovery claims, and the remova
    (`apps/mend-guest/README.md`). Built. A save worker that reads, writes and computes nothing for
    60 s is taken for stuck and ended by the guest, its parent, by its pid (`STALL_MS`: by
    progress, from the worker's `/proc/<pid>/io` and CPU time, never by how long it has run, so a
-   long first save that keeps moving is left alone). A save asked for (a checkpoint, a final save)
+   long first save that keeps moving is left alone; a worker any of whose threads waits for the
+   disk, state `D` as in a flush, is moving too; and still time is counted by looks, each adding at
+   most twice the looks' interval, so a workspace paused and resumed never ends one at once). A
+   save asked for (a checkpoint, a final save)
    is asked again after the first such end and fails in words after the second: the turn whose
    checkpoint it was settles with "no checkpoint" and why, not after the node's 3 × 600 s. An
    automatic save goes on with its usual backoff.
