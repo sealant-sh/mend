@@ -5,11 +5,11 @@
   - paragraph: Account
   - heading "Access keys" [level=1]
   - paragraph: Only you
-  - paragraph: A key lets a program, or mend on another computer, act as you in Ada Lovelace without your password. Make one for each place you use it, and revoke it when that place is gone.
+  - paragraph: A key lets a program, or mend on another computer, act as you in Ada Lovelace's team without your password. Make one for each place you use it, and revoke it when that place is gone.
   - region "A new key":
     - heading "A new key" [level=2]
     - group "A key shown once":
-      - paragraph: "This key acts as you in Ada Lovelace, until DAY. It's shown once: copy it now."
+      - paragraph: "This key acts as you in Ada Lovelace's team, until DAY. It's shown once: copy it now."
       - paragraph: mend_KEY
       - button "Copy key"
       - paragraph:

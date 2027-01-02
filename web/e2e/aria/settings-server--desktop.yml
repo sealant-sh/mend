@@ -16,6 +16,9 @@
 - text: Organization
 - list:
   - listitem:
+    - link "Organization":
+      - /url: /settings/organization
+  - listitem:
     - link "People":
       - /url: /settings/people
   - listitem:
@@ -46,10 +49,10 @@
       - paragraph: http://HOST/join#TOKEN
       - button "Copy link"
       - button "Done"
-    - paragraph: Ada Lovelace
+    - paragraph: Ada Lovelace's team
     - text: 2 members, 1 owner · 0 sessions open, no limit · made DAY
-    - button "Invite an owner of Ada Lovelace": Invite an owner
-    - button "Limit of Ada Lovelace…": Limit…
+    - button "Invite an owner of Ada Lovelace's team": Invite an owner
+    - button "Limit of Ada Lovelace's team…": Limit…
     - paragraph: Acme
     - text: 0 members, 0 owners · 0 sessions open, of at most 10 · made DAY
     - button "Invite an owner of Acme": Invite an owner

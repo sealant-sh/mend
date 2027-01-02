@@ -17,6 +17,9 @@
     - heading "Organization" [level=2]
     - list:
       - listitem:
+        - link "Organization":
+          - /url: /settings/organization
+      - listitem:
         - link "People":
           - /url: /settings/people
       - listitem:

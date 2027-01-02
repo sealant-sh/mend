@@ -151,6 +151,8 @@ const STATES: ReadonlyArray<State> = [
     name: "sign-in-first-time",
     says: "Sign in on a server nobody has a password on yet: where the first sign-in link comes from",
     reach: async ({ page, server }) => {
+      // The server as a new one answers: nobody has a password yet.
+      await page.route("**/auth/first-run", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "waiting" }) }));
       await page.goto(`${server.url}/sign-in`);
       await expect(page.getByText(/^First time here\?/)).toBeVisible();
     },
