@@ -42,6 +42,7 @@ mend.a session is named by its id or the start of exactly one
 mend.a start and the status say what the server does with its console, and how to add one
 mend.a start on a server already running says so, and gives the first sign-in's words after it when there are some
 mend.a start's step is the followed turn's to show, in the server's words, whatever its step
+mend.a start's step stays on its line through what prints nothing in words, in the order a real start gives, until the agent's first words
 mend.a switch is this WebSocket's only when its Sec-WebSocket-Accept is the one RFC 6455 gives for the key sent
 mend.a wait of the whole session, for a login, is the followed turn's wait
 mend.an ESC alone waits a moment, and after the window everything goes

@@ -329,6 +329,13 @@ pub fn Follow.take(mut f: Follow, e: SseEvent) -> Seen {
     }
 }
 
+/// Whether what was seen takes a start's step line away: anything the person reads in words does.
+/// A step, the tokens and what the turn runs on print nothing in words, so the step stays: the
+/// agent says what it runs on as it takes the turn, right after "The agent is working".
+pub fn Seen.clears_step(s: Seen) -> bool {
+    !(s is .Step || s is .Usage || s is .Model || s is .Old || s is .Other)
+}
+
 /// How long to keep trying to reach the server after the connection drops, and how often.
 @derive(Copy, Eq, Show)
 pub struct Retry {

@@ -89,6 +89,19 @@ describe("a conversation folded from its record", () => {
     expect(said.turns.get("t1")?.parts.length).toBe(1);
   });
 
+  it("keeps the start's last step through what the agent says it runs on, until its first words", () => {
+    seq = 0;
+    const c = all([
+      ev("turn.queued", { turn_id: "t1", ordinal: 1, prompt: "p" }),
+      ev("turn.running", { turn_id: "t1" }),
+      ev("turn.step", { turn_id: "t1", step: "agent", words: "Starting the agent" }),
+      ev("turn.step", { turn_id: "t1", step: "working", words: "The agent is working" }),
+      ev("turn.model", { turn_id: "t1", model: "", effort: "", ran_model: "gpt-5", ran_effort: "high" }),
+    ]);
+    expect(c.turns.get("t1")?.step).toBe("The agent is working");
+    expect(c.turns.get("t1")?.parts.length).toBe(0);
+  });
+
   it("puts what happened to the session between turns, in order, with a warning where it needs one", () => {
     seq = 0;
     const c = all([

@@ -196,3 +196,16 @@ test "a start's step is the followed turn's to show, in the server's words, what
     assert f.take(ev(4, "turn.text", r#"{"turn_id":"t1","text":"hi"}"#)) == Seen.Text { text: "hi" }
     assert f.take(ev(5, "turn.step", r#"{"turn_id":"t1","step":"working","words":"The agent is working"}"#)) == Seen.Other
 }
+
+test "a start's step stays on its line through what prints nothing in words, in the order a real start gives, until the agent's first words" {
+    let f = Follow { session_id: "s", turn_id: "t1", last_seq: 0 }
+    let agent = f.take(ev(1, "turn.step", r#"{"turn_id":"t1","step":"agent","words":"Starting the agent"}"#))
+    let working = f.take(ev(2, "turn.step", r#"{"turn_id":"t1","step":"working","words":"The agent is working"}"#))
+    let model = f.take(ev(3, "turn.model", r#"{"turn_id":"t1","model":"","effort":"","ran_model":"gpt-5","ran_effort":"high"}"#))
+    let usage = f.take(ev(4, "turn.usage", r#"{"turn_id":"t1","usage":{"input":1,"output":2,"cached":0,"reasoning":0}}"#))
+    let text = f.take(ev(5, "turn.text", r#"{"turn_id":"t1","text":"Hello"}"#))
+    assert agent == Seen.Step { words: "Starting the agent" } && working == Seen.Step { words: "The agent is working" }
+    assert model is .Model { .. }
+    assert !agent.clears_step() && !working.clears_step() && !model.clears_step() && !usage.clears_step()
+    assert text.clears_step()
+}

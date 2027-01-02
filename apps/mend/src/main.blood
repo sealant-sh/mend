@@ -1274,7 +1274,7 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
             // With --json it went out as it came, above; nothing after it does.
             if seen is .Broken { kind, why, seq } { return .Broken { kind: kind.clone(), why: why.clone(), seq } }
             // A step's line gives way to anything said after it.
-            if !(seen is .Step) && !(seen is .Usage) { out.unstep() }
+            if seen.clears_step() { out.unstep() }
             match seen {
                 .Step { words } => if !json { out.step(words) },
                 .Text { text } => if !json { out.put(text) },
