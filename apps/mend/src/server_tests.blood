@@ -6,10 +6,18 @@ test "mend server's commands read their flags" {
     assert parse_args(["server", "start"])? == Cmd.ServerStart { runtime: "", image: "", port: 0 }
     assert parse_args(["server", "start", "--runtime", "vm", "--image=x:1", "--port", "9000"])?
         == Cmd.ServerStart { runtime: "vm", image: "x:1", port: 9000 }
+    assert parse_args(["server", "start", "--boot", "--unit", "mend-team"])?
+        == Cmd.ServerStart { runtime: "", image: "", port: 0, boot: true, unit: "mend-team" }
+    assert parse_args(["server", "start", "--foreground", "--port", "8470"])?
+        == Cmd.ServerStart { runtime: "", image: "", port: 8470, foreground: true }
     // The node's login file is gone: logins come from the server.
     assert (try parse_args(["server", "start", "--codex-login", "/a/auth.json"])).is_err()
-    assert parse_args(["server", "stop"])? == Cmd.ServerStop
-    assert parse_args(["server", "status"])? == Cmd.ServerStatus
+    assert parse_args(["server", "stop"])? == Cmd.ServerStop {}
+    assert parse_args(["server", "stop", "--unit", "mend-team"])? == Cmd.ServerStop { unit: "mend-team" }
+    assert parse_args(["server", "status"])? == Cmd.ServerStatus {}
+    assert parse_args(["server", "status", "--unit", "mend-team"])? == Cmd.ServerStatus { unit: "mend-team" }
+    assert parse_args(["server", "uninstall"])? == Cmd.ServerUninstall {}
+    assert parse_args(["server", "uninstall", "--unit", "mend-team"])? == Cmd.ServerUninstall { unit: "mend-team" }
     assert parse_args(["server", "logs"])? == Cmd.ServerLogs { part: "server", follow: false }
     assert parse_args(["server", "logs", "node", "-f"])? == Cmd.ServerLogs { part: "node", follow: true }
     assert parse_args(["server", "logs", "--follow", "postgres"])? == Cmd.ServerLogs { part: "postgres", follow: true }
@@ -32,6 +40,10 @@ test "mend server refuses what it cannot use, saying why" {
     assert refused(["server", "logs", "server", "node"]) == "server logs takes one part, not 2."
     assert refused(["server", "restart"]) == "server has no command called restart."
     assert refused(["server", "stop", "-f"]) == "server stop does not take -f."
+    assert refused(["server", "start", "--unit", "mend-team"]) == "--unit goes with --boot."
+    assert refused(["server", "start", "--boot", "--foreground"]) == "--boot and --foreground cannot be used together."
+    assert refused(["server", "start", "--boot", "--unit", "../bad"]).contains("--unit takes a-z, 0-9 and -")
+    assert refused(["server", "uninstall", "--unit", "-bad"]).contains("--unit takes a-z, 0-9 and -")
     assert refused(["diff"]) == "diff needs a session."
 }
 
@@ -246,4 +258,42 @@ test "a first sign-in link is said with whom it signs in as, and a line that isn
     assert first_link_words("short ada", "http://x") == ""
     assert first_link_words("${"zz".repeat(32)} ada", "http://x") == ""
     assert first_link_words("$t ada extra", "http://x") == ""
+}
+
+test "the server boot unit runs foreground as Type=simple, quotes values, passes optional EnvironmentFile, and verifies with systemd-analyze" {
+    assert server_unit_name_ok("mend-server") && server_unit_name_ok("mend-2") && !server_unit_name_ok("") && !server_unit_name_ok("-mend") && !server_unit_name_ok("../x") && !server_unit_name_ok("Bad")
+    let unit = boot_unit("/opt/mend/mend", ["--port", "8470", "--image", "a$$b%c"], ["PATH=/usr/bin:/bin", "MEND_WEB_DIR=/srv/mend-web"], "/home/ada/.local/state/mend-blood/secrets/server.env")
+    assert unit.contains("Type=simple\n") && !unit.contains("Type=oneshot")
+    assert unit.contains("ExecStart=\"/opt/mend/mend\" \"server\" \"start\" \"--foreground\" \"--port\" \"8470\" \"--image\" \"a$$$$b%%c\"\n")
+    assert unit.contains("Environment=\"MEND_WEB_DIR=/srv/mend-web\"\n")
+    assert unit.contains("EnvironmentFile=-/home/ada/.local/state/mend-blood/secrets/server.env\n")
+    assert unit.contains("KillMode=process\n") && unit.contains("SuccessExitStatus=143 130\n")
+    assert unit.contains("Restart=on-failure\n") && unit.contains("RestartSec=15\n") && unit.contains("WantedBy=default.target\n")
+    // No database URL, password or token ever appears in the unit.
+    assert !unit.contains("--database-url") && !unit.contains("postgres://")
+    // Linger guidance is honest for yes, no, and unknown.
+    assert boot_linger_words_for("yes").contains("starts at boot")
+    assert boot_linger_words_for("no").contains("loginctl enable-linger")
+    assert boot_linger_words_for("unknown").contains("cannot tell")
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mend-unit")?
+        defer std.r#test.TempDir.close(move dir)?
+        // Recorded boot-unit precedence: explicit > saved file > env > default.
+        let root = dir.path()
+        assert resolve_boot_unit("", root) == "mend-server"
+        write_private_text(boot_unit_record(root), "mend-custom\n")?
+        assert resolve_boot_unit("", root) == "mend-custom"
+        assert resolve_boot_unit("mend-override", root) == "mend-override"
+        // Verify with systemd-analyze when installed on this host.
+        let probe = std.sys.command("systemd-analyze")
+        probe.args = ["--version"]
+        if (try std.sys.Process.run_status(probe)) is .Ok(po) && succeeded(po) {
+            let p = std.path.join(root, "mend-server.service")
+            write_private_text(p, boot_unit("/bin/true", ["--port", "8470"], ["PATH=/usr/bin:/bin"], std.path.join(root, "secrets/server.env")))?
+            let v = std.sys.command("systemd-analyze")
+            v.args = ["verify", "--recursive-errors=no", p]
+            let vo = std.sys.Process.run_status(v)?
+            assert succeeded(vo)
+        }
+    }
 }

@@ -120,9 +120,10 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `send` | `--json` `--model` `--effort` | | N | lines | cli rows N |
 | `server logs` | `-f` | | D | | mend server from nothing |
 | `server password` | `--login` `--password-file` | | D | | mend server from nothing |
-| `server start` | `--boot` `--image` `--port` `--runtime` | `--replay-agents`: the docker suite runs the stand-in agents from the image, which `--replay-agents` replaces | D | | mend server from nothing |
-| `server status` | | | D | | mend server from nothing |
-| `server stop` | | | D | | mend server from nothing |
+| `server start` | `--boot` `--image` `--port` `--runtime` | `--replay-agents`: the docker suite runs the stand-in agents from the image, which `--replay-agents` replaces; `--unit`: the systemd suite installs the default unit | D | | mend server from nothing |
+| `server status` | | `--unit`: the systemd suite checks the default unit | D | | mend server from nothing |
+| `server stop` | | `--unit`: the systemd suite stops the default unit | D | | mend server from nothing |
+| `server uninstall` | | `--unit`: the systemd suite installs and removes the default unit | Y | | mend node install and mend server start --boot |
 | `session delete` | `--confirm` `--json` | | S | object | cli rows S |
 | `session machines` | `--json` | | S | object | cli rows S |
 | `sessions` | `--json` | | S | lines | cli rows S |

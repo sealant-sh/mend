@@ -464,10 +464,14 @@ test "mend server from nothing: a session runs to its diff, a stop in the middle
         benv.push("MEND_SYSTEMCTL=$ctl")
         benv.push("XDG_CONFIG_HOME=${std.path.join(s.dir, "xdg")}")
         benv.push("MEND_SERVER_UNIT=mend-server-test")
-        let booted = mend_run(Site { dir: s.dir.clone(), state: s.state.clone(), env: benv, kit: s.kit.clone(), port: s.port }, ["server", "start", "--boot"], 60_000)?
-        let unit = std.sys.Fs.read_text(std.path.join(std.path.join(s.dir, "xdg"), "systemd/user/mend-server-test.service")) ?? ""
+        let booted = mend_run(Site { dir: s.dir.clone(), state: s.state.clone(), env: benv.clone(), kit: s.kit.clone(), port: s.port }, ["server", "start", "--boot"], 60_000)?
+        let unit_path = std.path.join(std.path.join(s.dir, "xdg"), "systemd/user/mend-server-test.service")
+        let unit = std.sys.Fs.read_text(unit_path) ?? ""
         let said = std.sys.Fs.read_text(asked) ?? ""
-        check(mut failures, booted.code == 0 && unit.contains("ExecStart=") && said.contains("--user daemon-reload") && said.contains("--user enable --now mend-server-test.service"), "mend server start --boot writes this user's unit and asks systemd to enable it: $booted / $said / $unit")
+        check(mut failures, booted.code == 0 && unit.contains("Type=simple") && unit.contains("ExecStart=") && unit.contains("\"--foreground\"") && unit.contains("EnvironmentFile=-") && said.contains("--user daemon-reload") && said.contains("--user enable mend-server-test.service") && said.contains("--user restart mend-server-test.service"), "mend server start --boot writes this user's unit and asks systemd to enable and restart it: $booted / $said / $unit")
+        let uninstalled = mend_run(Site { dir: s.dir.clone(), state: s.state.clone(), env: benv, kit: s.kit.clone(), port: s.port }, ["server", "uninstall"], 60_000)?
+        let said2 = std.sys.Fs.read_text(asked) ?? ""
+        check(mut failures, uninstalled.code == 0 && !(std.sys.Fs.exists(unit_path) ?? true) && said2.contains("--user disable --now mend-server-test.service"), "mend server uninstall disables and removes the unit: $uninstalled / $said2")
         // What the table says this test runs, against what it ran.
         let unrun = clirows.unrun(repo_text("docs/blood-cli-commands.md"), "mend server from nothing", std.sys.Fs.read_text(std.path.join(s.dir, "runs.log")) ?? "")
         check(mut failures, unrun.is_empty(), "every flag its rows say is run, it ran; not: ${std.text.join(unrun, ", ")}")
