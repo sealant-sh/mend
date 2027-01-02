@@ -271,6 +271,7 @@ pub fn purge_organization(id: str) -> bool needs { sql.Db } fails { sql.Error } 
         if tx.scalar<bool>(sql"SELECT ${held} FROM organizations o WHERE o.id = $id::uuid")? { return false }
         let _ = tx.exec(sql"DELETE FROM invitations WHERE organization_id = $id::uuid")?
         let _ = tx.exec(sql"DELETE FROM approvals WHERE organization_id = $id::uuid")?
+        let _ = tx.exec(sql"DELETE FROM usage_periods WHERE organization_id = $id::uuid")?
         let _ = tx.exec(sql"UPDATE organizations SET purged_at = now() WHERE id = $id::uuid")?
         true
     })?

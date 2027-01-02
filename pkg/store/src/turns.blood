@@ -126,23 +126,35 @@ priv fn settled_data(turn_id: str, outcome: session.Outcome, reason: str) -> sql
     }
 }
 
+@derive(sql.Row)
+priv struct SessionQueueLock {
+    title: str
+    owner_id: str
+    org_id: str
+}
+
 /// Queues `text` as the next turn of session `session_id`, with its `turn.queued` event, for `g`
-/// (`Steer`). `None` when there is no such session or the grant no longer stands.
-/// `model` and `effort`, when given, are the session's from this turn on ("" the agent's default);
-/// the turn keeps what the session's were as it was queued, whatever a later prompt chooses.
-pub fn queue_prompt(g: access.Grant, session_id: str, text: str, op: Option<Op> = .None, trace: str = "", model: Option<str> = .None, effort: Option<str> = .None) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
-    if g.action() != access.Action.Steer || g.subject() != session_id { return .None }
+/// (`Steer`). Returns `QueuedPrompt.Budget` when an organization or member daily-turn, monthly-token,
+/// or storage ceiling is reached; `QueuedPrompt.Denied` when there is no such session, the grant no
+/// longer stands, or the op id is already claimed.
+pub fn queue_prompt_checked(g: access.Grant, session_id: str, text: str, op: Option<Op> = .None, trace: str = "", model: Option<str> = .None, effort: Option<str> = .None) -> QueuedPrompt needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.Steer || g.subject() != session_id { return QueuedPrompt.Denied }
     // The name a first prompt would give, worked out before the session's row is held.
     let name = api.name_from_prompt(text)
     sql.tx({ mut tx =>
-        let locked = tx.scalar_opt<str>(sql"SELECT title FROM sessions WHERE id = $session_id::uuid AND deleted_at IS NULL FOR UPDATE")?
-        let .Some(title) = locked else { return .None }
-        if !hold(tx, g)? { return .None }
-        if !claim_op(tx, g.person(), op, session_id)? { return .None }
+        let locked = tx.query_opt<SessionQueueLock>(sql"SELECT s.title, s.owner_id::text AS owner_id, p.organization_id::text AS org_id FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $session_id::uuid AND s.deleted_at IS NULL FOR UPDATE OF s")?
+        let .Some(meta) = locked else { return QueuedPrompt.Denied }
+        if !hold(tx, g)? { return QueuedPrompt.Denied }
+        let periods = match move check_turn_budget_in(tx, meta.org_id, meta.owner_id)? {
+            .Ok(p) => p,
+            .Err(refusal) => return QueuedPrompt.Budget(refusal),
+        }
+        if !claim_op(tx, g.person(), op, session_id)? { return QueuedPrompt.Denied }
+        increment_turn_usage_in(tx, meta.org_id, meta.owner_id, periods)?
         touch(tx, session_id)?
         // A session nobody named is named by its first prompt, with no model pass; a name a person
         // gave is kept.
-        if title.is_empty() && !name.is_empty() {
+        if meta.title.is_empty() && !name.is_empty() {
             let _ = tx.exec(sql"UPDATE sessions SET title = $name WHERE id = $session_id::uuid")?
             let _ = append_event(tx, session_id, "", "session.renamed", sql"jsonb_build_object('title', $name::text)")?
         }
@@ -158,8 +170,18 @@ pub fn queue_prompt(g: access.Grant, session_id: str, text: str, op: Option<Op> 
         let _ = tx.exec(sql"UPDATE turns SET first_seq = $first WHERE id = $id::uuid")?
         keep_op(tx, g.person(), op, session_id, sql"jsonb_build_object('turn', $id::text)")?
         let select = turn_select()
-        .Some(tx.query_one<TurnRow>(sql"${sql.frag(select)} WHERE t.id = $id::uuid")?)
+        QueuedPrompt.Done(tx.query_one<TurnRow>(sql"${sql.frag(select)} WHERE t.id = $id::uuid")?)
     })?
+}
+
+/// Queues `text` as the next turn of session `session_id`, with its `turn.queued` event, for `g`
+/// (`Steer`). `None` when there is no such session, the grant no longer stands, or a budget ceiling
+/// is reached (`queue_prompt_checked` says which).
+pub fn queue_prompt(g: access.Grant, session_id: str, text: str, op: Option<Op> = .None, trace: str = "", model: Option<str> = .None, effort: Option<str> = .None) -> Option<TurnRow> needs { sql.Db } fails { sql.Error } {
+    match move queue_prompt_checked(g, session_id, text, op, trace, model, effort)? {
+        .Done(t) => .Some(t),
+        _ => .None,
+    }
 }
 
 /// What a person's stop did.

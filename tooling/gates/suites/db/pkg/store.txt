@@ -104,6 +104,8 @@ store.another project's pack of the same key is never doomed, trashed or counted
 store.asks open before they are sent, a status closes what it covers, and a saved workspace goes once, on current evidence
 store.asks waiting on their people never fill the lander's look: 65 of them, and the newest landing still comes
 store.checked packs, walked directories and project keys are kept by project
+store.concurrent limit-1 races never exceed member open-session or daily-turn caps
+store.daily turns, monthly tokens, exact idempotent usage deltas, and duplicate op ids account accurately
 store.deleting a session: its owner alone, on the code of what they were shown, its workspaces discarded on the ledger, and nothing of it left once they are removed
 store.each repository there is gets a name from its address when migration 31 runs, the first keeping the plain one, and each one made after is named the same way, by no change of address
 store.eight prompts sent at once under one operation id make one turn, and every one is answered with it
@@ -120,6 +122,7 @@ store.one landing of a session at a time, its mark heard only from the session's
 store.one server holds the engine lease and a closed connection frees it
 store.operator deletes a non-operator account and is refused on sole owners
 store.operator deletes an organization and is refused on the last remaining organization
+store.organization and member open-session and storage budgets enforce cleanly and free space when cleared
 store.organization deletion enforces last_organization, busy, unsaved, changed, wipes org data, and purges cleanly in step 6c
 store.pairing: a code approved once makes one machine with the machine's own token, and nothing of it works again
 store.pairing: a person's guesses at full speed stop at the limit, and everyone's together
@@ -147,3 +150,4 @@ store.the terminals a server that died left open are closed as lost at the next 
 store.two asks of one branch moments apart, into the default branch and into it by name, are one pull request, and a row that would be a second is settled as the one there
 store.what metrics read of the database: the queue and its oldest, and only sessions whose save failed as work at risk, aged from the first failure
 store.while a long transaction runs, a change is sent once, not at every look
+store.zero budgets never block stop, session delete, account delete, or organization delete and purge

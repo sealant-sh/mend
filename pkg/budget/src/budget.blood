@@ -1,0 +1,188 @@
+namespace budget
+
+// Pure budget rules for organizations and members (Phase 4.4): provider-agnostic ceilings on
+// measurable server resources — open sessions, turns per UTC day, billable tokens per UTC month,
+// and live capture storage bytes. A negative limit (-1) means unlimited; 0 blocks all new work.
+// Safety paths (interrupt, stop, save, export, land, delete) never consult these checks so
+// in-flight work is never trapped or lost.
+
+/// Whether an organization's ceiling or a member's own ceiling refused the work.
+@derive(Copy, Eq, Hash, Show)
+pub enum Scope {
+    Organization
+    Person
+}
+
+pub fn Scope.name(s: Scope) -> str {
+    match s {
+        .Organization => "organization",
+        .Person => "person",
+    }
+}
+
+/// Which resource ceiling was reached.
+@derive(Copy, Eq, Hash, Show)
+pub enum Resource {
+    OpenSessions
+    TurnsPerDay
+    TokensPerMonth
+    StoreBytes
+}
+
+pub fn Resource.name(r: Resource) -> str {
+    match r {
+        .OpenSessions => "open_sessions",
+        .TurnsPerDay => "turns_per_day",
+        .TokensPerMonth => "tokens_per_month",
+        .StoreBytes => "store_bytes",
+    }
+}
+
+/// Ceilings on one scope (an organization, or a member within an organization). `-1` means
+/// unlimited; `0` refuses all new work for that resource.
+@derive(Copy, Eq, Hash, Show)
+pub struct Limits {
+    pub open_sessions: i64 = -1
+    pub turns_per_day: i64 = -1
+    pub tokens_per_month: i64 = -1
+    pub store_bytes: i64 = -1
+}
+
+/// Token counts for one turn or one rollup period. Cached tokens are kept for visibility and are
+/// not added to `billable` (which counts input + output + reasoning).
+@derive(Copy, Eq, Hash, Show)
+pub struct Usage {
+    pub input: i64 = 0
+    pub output: i64 = 0
+    pub cached: i64 = 0
+    pub reasoning: i64 = 0
+}
+
+pub fn Usage.billable(u: Usage) -> i64 {
+    let a = if u.input > 0 { u.input } else { 0 }
+    let b = if u.output > 0 { u.output } else { 0 }
+    let c = if u.reasoning > 0 { u.reasoning } else { 0 }
+    a + b + c
+}
+
+/// Current resource consumption for one scope.
+@derive(Copy, Eq, Hash, Show)
+pub struct Snapshot {
+    pub open_sessions: i64 = 0
+    pub turns_today: i64 = 0
+    pub tokens_this_month: i64 = 0
+    pub store_bytes: i64 = 0
+}
+
+/// Why a new session or new turn was refused (`429 budget_exceeded`).
+@derive(Copy, Eq, Hash, Show)
+pub struct Exceeded {
+    pub scope: Scope
+    pub resource: Resource
+    pub used: i64
+    pub limit: i64
+}
+
+/// Effective ceiling when both an organization ceiling and a member ceiling apply: the tighter
+/// non-negative limit wins, or `-1` when both are unlimited.
+pub fn effective_limit(org_limit: i64, member_limit: i64) -> i64 {
+    if org_limit < 0 { return member_limit }
+    if member_limit < 0 { return org_limit }
+    if org_limit < member_limit { org_limit } else { member_limit }
+}
+
+/// Signed difference between two `Usage` values (`next - prev`), kept distinct from non-negative
+/// `Usage` totals so negative downward corrections are never clamped away when updating rollups.
+@derive(Copy, Eq, Hash, Show)
+pub struct UsageDelta {
+    pub input: i64 = 0
+    pub output: i64 = 0
+    pub cached: i64 = 0
+    pub reasoning: i64 = 0
+}
+
+pub fn UsageDelta.billable(d: UsageDelta) -> i64 {
+    d.input + d.output + d.reasoning
+}
+
+pub fn UsageDelta.is_zero(d: UsageDelta) -> bool {
+    d.input == 0 && d.output == 0 && d.cached == 0 && d.reasoning == 0
+}
+
+/// Clamps negative values from an untrusted usage report to 0.
+priv fn nonneg(v: i64) -> i64 { if v < 0 { 0 } else { v } }
+
+/// Computes `(next, delta)` when a turn whose previously counted usage is `prev` reports its
+/// latest cumulative `reported` usage. Repeated identical reports yield a zero delta; exact
+/// signed replacement deltas keep `sum(usage_periods) == sum(turns.usage)`.
+pub fn usage_delta(prev: Usage, reported: Usage) -> (Usage, UsageDelta) {
+    let next = Usage {
+        input: nonneg(reported.input),
+        output: nonneg(reported.output),
+        cached: nonneg(reported.cached),
+        reasoning: nonneg(reported.reasoning),
+    }
+    let delta = UsageDelta {
+        input: next.input - prev.input,
+        output: next.output - prev.output,
+        cached: next.cached - prev.cached,
+        reasoning: next.reasoning - prev.reasoning,
+    }
+    (next, delta)
+}
+
+/// Checks whether starting a new session is permitted under organization and member ceilings
+/// (`open_sessions` and `store_bytes`). Organization ceilings are checked first, then member.
+pub fn check_new_session(org_lim: Limits, org_use: Snapshot, mem_lim: Limits, mem_use: Snapshot) -> Option<Exceeded> {
+    if org_lim.open_sessions >= 0 && org_use.open_sessions >= org_lim.open_sessions {
+        return .Some(Exceeded { scope: .Organization, resource: .OpenSessions, used: org_use.open_sessions, limit: org_lim.open_sessions })
+    }
+    if mem_lim.open_sessions >= 0 && mem_use.open_sessions >= mem_lim.open_sessions {
+        return .Some(Exceeded { scope: .Person, resource: .OpenSessions, used: mem_use.open_sessions, limit: mem_lim.open_sessions })
+    }
+    if org_lim.store_bytes >= 0 && org_use.store_bytes >= org_lim.store_bytes {
+        return .Some(Exceeded { scope: .Organization, resource: .StoreBytes, used: org_use.store_bytes, limit: org_lim.store_bytes })
+    }
+    if mem_lim.store_bytes >= 0 && mem_use.store_bytes >= mem_lim.store_bytes {
+        return .Some(Exceeded { scope: .Person, resource: .StoreBytes, used: mem_use.store_bytes, limit: mem_lim.store_bytes })
+    }
+    .None
+}
+
+/// Checks whether queueing a new turn is permitted under organization and member ceilings
+/// (`turns_per_day`, `tokens_per_month`, and `store_bytes`). Organization ceilings are checked
+/// first, then member.
+pub fn check_new_turn(org_lim: Limits, org_use: Snapshot, mem_lim: Limits, mem_use: Snapshot) -> Option<Exceeded> {
+    if org_lim.turns_per_day >= 0 && org_use.turns_today >= org_lim.turns_per_day {
+        return .Some(Exceeded { scope: .Organization, resource: .TurnsPerDay, used: org_use.turns_today, limit: org_lim.turns_per_day })
+    }
+    if mem_lim.turns_per_day >= 0 && mem_use.turns_today >= mem_lim.turns_per_day {
+        return .Some(Exceeded { scope: .Person, resource: .TurnsPerDay, used: mem_use.turns_today, limit: mem_lim.turns_per_day })
+    }
+    if org_lim.tokens_per_month >= 0 && org_use.tokens_this_month >= org_lim.tokens_per_month {
+        return .Some(Exceeded { scope: .Organization, resource: .TokensPerMonth, used: org_use.tokens_this_month, limit: org_lim.tokens_per_month })
+    }
+    if mem_lim.tokens_per_month >= 0 && mem_use.tokens_this_month >= mem_lim.tokens_per_month {
+        return .Some(Exceeded { scope: .Person, resource: .TokensPerMonth, used: mem_use.tokens_this_month, limit: mem_lim.tokens_per_month })
+    }
+    if org_lim.store_bytes >= 0 && org_use.store_bytes >= org_lim.store_bytes {
+        return .Some(Exceeded { scope: .Organization, resource: .StoreBytes, used: org_use.store_bytes, limit: org_lim.store_bytes })
+    }
+    if mem_lim.store_bytes >= 0 && mem_use.store_bytes >= mem_lim.store_bytes {
+        return .Some(Exceeded { scope: .Person, resource: .StoreBytes, used: mem_use.store_bytes, limit: mem_lim.store_bytes })
+    }
+    .None
+}
+
+/// Human-readable explanation of a budget refusal, naming scope, resource, usage, ceiling, and
+/// what the person can do.
+pub fn Exceeded.message(e: Exceeded, resets_at: str = "") -> str {
+    let whose = match e.scope { .Organization => "the organization's", .Person => "your" }
+    let reset = if resets_at.is_empty() { "" } else { " (resets at $resets_at)" }
+    match e.resource {
+        .OpenSessions => "$whose open-session limit has been reached (${e.used} of ${e.limit}): stop a session to free a slot",
+        .TurnsPerDay => "$whose daily turn limit has been reached (${e.used} of ${e.limit} turns today)$reset",
+        .TokensPerMonth => "$whose monthly token budget has been reached (${e.used} of ${e.limit} tokens this month)$reset",
+        .StoreBytes => "$whose storage budget has been reached (${e.used} of ${e.limit} bytes): delete old sessions or projects to free space",
+    }
+}

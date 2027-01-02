@@ -1,0 +1,308 @@
+namespace store
+
+// Organization and per-member budgets (Phase 4.4): atomic O(1) usage rollups in `usage_periods`,
+// live capture storage byte accounting matching `project_store` / `session_store`, and strict
+// deadlock-free lock ordering across session creation, prompt queueing, and `UsageUpdated` deltas.
+//
+// Lock order:
+// - Session creation: `organizations` (`FOR UPDATE`) -> `memberships` (`FOR UPDATE`) -> `hold`.
+//   Never touches `sessions`, `turns`, or `usage_periods`.
+// - Prompt queueing: `sessions` (`FOR UPDATE`) -> `hold` -> `usage_periods` locked in canonical
+//   `(scope_kind, organization_id, person_id, period_kind, period_start)` order (`member` day,
+//   `member` month, `org` day, `org` month). Never locks `organizations` or `memberships` `FOR UPDATE`.
+// - `UsageUpdated` (`apply_usage_in`, inside `apply_node_log`): `sessions` (`FOR UPDATE`) ->
+//   `turns` (`FOR UPDATE`) -> `usage_periods` in the exact same canonical order.
+
+/// Sentinel `person_id` stored in `usage_periods` for `scope_kind = 'org'` rows.
+pub const ORG_SCOPE_PERSON: str = "00000000-0000-0000-0000-000000000000"
+
+/// Why a new session or prompt was refused by a budget ceiling (`429 budget_exceeded`).
+@derive(Eq, Show)
+pub struct BudgetRefusal {
+    pub exceeded: budget.Exceeded
+    /// Next UTC midnight or first of next UTC month (RFC 3339), or "" for non-period ceilings.
+    pub resets_at: str = ""
+}
+
+/// Result of `create_session_checked`.
+@derive(Eq, Show)
+pub enum CreatedSession {
+    Done(SessionRow)
+    Budget(BudgetRefusal)
+    Denied
+}
+
+/// Result of `queue_prompt_checked`.
+@derive(Eq, Show)
+pub enum QueuedPrompt {
+    Done(TurnRow)
+    Budget(BudgetRefusal)
+    Denied
+}
+
+/// Point-in-time limits and consumption for an organization and one of its members.
+@derive(Eq, Show)
+pub struct BudgetStatus {
+    pub org_limits: budget.Limits
+    pub org_usage: budget.Snapshot
+    pub member_limits: budget.Limits
+    pub member_usage: budget.Snapshot
+    pub day_resets_at: str
+    pub month_resets_at: str
+}
+
+@derive(Copy, sql.Row)
+priv struct LimitsRow {
+    open_sessions: i64
+    turns_per_day: i64
+    tokens_per_month: i64
+    store_bytes: i64
+}
+
+priv fn LimitsRow.to_limits(r: LimitsRow) -> budget.Limits {
+    budget.Limits {
+        open_sessions: r.open_sessions,
+        turns_per_day: r.turns_per_day,
+        tokens_per_month: r.tokens_per_month,
+        store_bytes: r.store_bytes,
+    }
+}
+
+@derive(sql.Row)
+priv struct UtcPeriods {
+    today: str
+    month: str
+    day_resets_at: str
+    month_resets_at: str
+}
+
+@derive(Copy, sql.Row)
+priv struct PeriodCounts {
+    turns: i64
+    input_tokens: i64
+    output_tokens: i64
+    cached_tokens: i64
+    reasoning_tokens: i64
+}
+
+priv fn PeriodCounts.billable(p: PeriodCounts) -> i64 {
+    budget.Usage {
+        input: p.input_tokens,
+        output: p.output_tokens,
+        cached: p.cached_tokens,
+        reasoning: p.reasoning_tokens,
+    }.billable()
+}
+
+@derive(sql.Row)
+priv struct TurnUsageRow {
+    usage_input: i64
+    usage_output: i64
+    usage_cached: i64
+    usage_reasoning: i64
+    owner_id: str
+    org_id: str
+    day: str
+    month: str
+}
+
+priv fn utc_periods_in(tx: sql.Tx) -> UtcPeriods needs { sql.Db } fails { sql.Error } {
+    tx.query_one<UtcPeriods>(sql"SELECT (now() AT TIME ZONE 'UTC')::date::text AS today, date_trunc('month', now() AT TIME ZONE 'UTC')::date::text AS month, to_char((date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day'), 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS day_resets_at, to_char((date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month'), 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS month_resets_at")?
+}
+
+priv fn org_limits_in(tx: sql.Tx, org: str, lock: bool) -> Option<budget.Limits> needs { sql.Db } fails { sql.Error } {
+    let clause = sql.frag(if lock { "FOR UPDATE" } else { "" })
+    let row = tx.query_opt<LimitsRow>(sql"SELECT coalesce(max_open_sessions, -1)::bigint AS open_sessions, coalesce(max_turns_per_day, -1)::bigint AS turns_per_day, coalesce(max_tokens_per_month, -1)::bigint AS tokens_per_month, coalesce(max_store_bytes, -1)::bigint AS store_bytes FROM organizations WHERE id = $org::uuid AND deleted_at IS NULL ${clause}")?
+    row.map({ move r => r.to_limits() })
+}
+
+priv fn member_limits_in(tx: sql.Tx, org: str, person: str, lock: bool) -> budget.Limits needs { sql.Db } fails { sql.Error } {
+    let clause = sql.frag(if lock { "FOR UPDATE" } else { "" })
+    match tx.query_opt<LimitsRow>(sql"SELECT coalesce(max_open_sessions, -1)::bigint AS open_sessions, coalesce(max_turns_per_day, -1)::bigint AS turns_per_day, coalesce(max_tokens_per_month, -1)::bigint AS tokens_per_month, coalesce(max_store_bytes, -1)::bigint AS store_bytes FROM memberships WHERE organization_id = $org::uuid AND person_id = $person::uuid ${clause}")? {
+        .Some(r) => r.to_limits(),
+        .None => budget.Limits {},
+    }
+}
+
+priv fn org_open_sessions_in(tx: sql.Tx, org: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    tx.scalar<i64>(sql"SELECT count(*)::bigint FROM sessions s JOIN projects q ON q.id = s.project_id WHERE q.organization_id = $org::uuid AND s.deleted_at IS NULL AND (s.save_state <> 'saved' OR EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled'))")?
+}
+
+priv fn member_open_sessions_in(tx: sql.Tx, org: str, person: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    tx.scalar<i64>(sql"SELECT count(*)::bigint FROM sessions s JOIN projects q ON q.id = s.project_id WHERE q.organization_id = $org::uuid AND s.owner_id = $person::uuid AND s.deleted_at IS NULL AND (s.save_state <> 'saved' OR EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled'))")?
+}
+
+/// Live capture storage bytes across all projects of `org`, matching `project_store` 1:1.
+priv fn org_store_bytes_in(tx: sql.Tx, org: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    tx.scalar<i64>(sql"SELECT (coalesce((SELECT sum(k.size) FROM capture_packs k JOIN projects p ON p.id = k.project_id WHERE p.organization_id = $org::uuid AND k.state IN ('live', 'lost', 'doomed')), 0) + coalesce((SELECT sum(c.size) FROM captures c JOIN worktrees w ON w.id = c.worktree_id JOIN projects p ON p.id = w.project_id WHERE p.organization_id = $org::uuid), 0))::bigint")?
+}
+
+/// Live capture storage bytes across all worktrees of `person`'s sessions in `org`, deduplicating
+/// packs shared across the member's own sessions, matching `session_store` 1:1.
+priv fn member_store_bytes_in(tx: sql.Tx, org: str, person: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    tx.scalar<i64>(sql"WITH w AS (SELECT wt.id FROM worktrees wt JOIN sessions s ON s.id = wt.session_id JOIN projects p ON p.id = wt.project_id WHERE p.organization_id = $org::uuid AND s.owner_id = $person::uuid), mine AS (SELECT DISTINCT sp.pack FROM capture_spans sp JOIN w ON w.id = sp.worktree_id) SELECT (coalesce((SELECT sum(k.size) FROM capture_packs k JOIN mine ON mine.pack = k.id WHERE k.state IN ('live', 'lost', 'doomed')), 0) + coalesce((SELECT sum(c.size) FROM captures c JOIN w ON w.id = c.worktree_id), 0))::bigint")?
+}
+
+priv struct PeriodKey {
+    scope: str
+    org: str
+    person: str
+    kind: str
+    start: str
+}
+
+priv struct PeriodWindow {
+    org: str
+    person: str
+    day: str
+    month: str
+}
+
+priv fn ensure_period_row(tx: sql.Tx, k: PeriodKey) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"INSERT INTO usage_periods (scope_kind, organization_id, person_id, period_kind, period_start) VALUES (${k.scope}, ${k.org}::uuid, ${k.person}::uuid, ${k.kind}, ${k.start}::date) ON CONFLICT DO NOTHING")?
+}
+
+priv fn lock_period_row(tx: sql.Tx, k: PeriodKey) -> PeriodCounts needs { sql.Db } fails { sql.Error } {
+    tx.query_one<PeriodCounts>(sql"SELECT turns, input_tokens, output_tokens, cached_tokens, reasoning_tokens FROM usage_periods WHERE scope_kind = ${k.scope} AND organization_id = ${k.org}::uuid AND person_id = ${k.person}::uuid AND period_kind = ${k.kind} AND period_start = ${k.start}::date FOR UPDATE")?
+}
+
+priv fn read_period_row(tx: sql.Tx, k: PeriodKey) -> PeriodCounts needs { sql.Db } fails { sql.Error } {
+    match tx.query_opt<PeriodCounts>(sql"SELECT turns, input_tokens, output_tokens, cached_tokens, reasoning_tokens FROM usage_periods WHERE scope_kind = ${k.scope} AND organization_id = ${k.org}::uuid AND person_id = ${k.person}::uuid AND period_kind = ${k.kind} AND period_start = ${k.start}::date")? {
+        .Some(r) => r,
+        .None => PeriodCounts { turns: 0, input_tokens: 0, output_tokens: 0, cached_tokens: 0, reasoning_tokens: 0 },
+    }
+}
+
+priv struct LockedPeriods {
+    mem_day: PeriodCounts
+    mem_month: PeriodCounts
+    org_day: PeriodCounts
+    org_month: PeriodCounts
+}
+
+/// Ensures and locks the four rollup rows (`member` day, `member` month, `org` day, `org` month)
+/// in strict canonical `(scope_kind, organization_id, person_id, period_kind, period_start)` order.
+priv fn lock_four_periods_in(tx: sql.Tx, w: PeriodWindow) -> LockedPeriods needs { sql.Db } fails { sql.Error } {
+    let k_md = PeriodKey { scope: "member", org: w.org.clone(), person: w.person.clone(), kind: "day", start: w.day.clone() }
+    let k_mm = PeriodKey { scope: "member", org: w.org.clone(), person: w.person.clone(), kind: "month", start: w.month.clone() }
+    let k_od = PeriodKey { scope: "org", org: w.org.clone(), person: ORG_SCOPE_PERSON, kind: "day", start: w.day.clone() }
+    let k_om = PeriodKey { scope: "org", org: w.org.clone(), person: ORG_SCOPE_PERSON, kind: "month", start: w.month.clone() }
+    ensure_period_row(tx, k_md)?
+    ensure_period_row(tx, k_mm)?
+    ensure_period_row(tx, k_od)?
+    ensure_period_row(tx, k_om)?
+    let mem_day = lock_period_row(tx, k_md)?
+    let mem_month = lock_period_row(tx, k_mm)?
+    let org_day = lock_period_row(tx, k_od)?
+    let org_month = lock_period_row(tx, k_om)?
+    LockedPeriods { mem_day, mem_month, org_day, org_month }
+}
+
+/// Locks `usage_periods` in canonical order and checks whether queueing a new turn for
+/// `(org, person)` stays within organization and member ceilings, without mutating `usage_periods`
+/// yet (caller calls `increment_turn_usage_in` only after `claim_op` succeeds).
+priv fn check_turn_budget_in(tx: sql.Tx, org: str, person: str) -> Result<UtcPeriods, BudgetRefusal> needs { sql.Db } fails { sql.Error } {
+    let p = utc_periods_in(tx)?
+    let .Some(org_lim) = org_limits_in(tx, org, false)? else { return .Ok(p) }
+    let mem_lim = member_limits_in(tx, org, person, false)?
+    let locked = lock_four_periods_in(tx, PeriodWindow { org: org.clone(), person: person.clone(), day: p.today.clone(), month: p.month.clone() })?
+    let org_store = if org_lim.store_bytes >= 0 { org_store_bytes_in(tx, org)? } else { 0 }
+    let mem_store = if mem_lim.store_bytes >= 0 { member_store_bytes_in(tx, org, person)? } else { 0 }
+    let org_use = budget.Snapshot {
+        open_sessions: 0,
+        turns_today: locked.org_day.turns,
+        tokens_this_month: locked.org_month.billable(),
+        store_bytes: org_store,
+    }
+    let mem_use = budget.Snapshot {
+        open_sessions: 0,
+        turns_today: locked.mem_day.turns,
+        tokens_this_month: locked.mem_month.billable(),
+        store_bytes: mem_store,
+    }
+    if budget.check_new_turn(org_lim, org_use, mem_lim, mem_use) is .Some(exceeded) {
+        let resets_at = match exceeded.resource {
+            .TurnsPerDay => p.day_resets_at.clone(),
+            .TokensPerMonth => p.month_resets_at.clone(),
+            _ => "",
+        }
+        return .Err(BudgetRefusal { exceeded, resets_at })
+    }
+    .Ok(p)
+}
+
+/// Increments the already-locked `usage_periods` turn counters for `(org, person)` on `p`.
+priv fn increment_turn_usage_in(tx: sql.Tx, org: str, person: str, p: UtcPeriods) needs { sql.Db } fails { sql.Error } {
+    let zero = ORG_SCOPE_PERSON
+    let day = p.today.clone()
+    let month = p.month.clone()
+    let _ = tx.exec(sql"UPDATE usage_periods SET turns = turns + 1 WHERE scope_kind = 'member' AND organization_id = $org::uuid AND person_id = $person::uuid AND period_kind = 'day' AND period_start = $day::date")?
+    let _ = tx.exec(sql"UPDATE usage_periods SET turns = turns + 1 WHERE scope_kind = 'member' AND organization_id = $org::uuid AND person_id = $person::uuid AND period_kind = 'month' AND period_start = $month::date")?
+    let _ = tx.exec(sql"UPDATE usage_periods SET turns = turns + 1 WHERE scope_kind = 'org' AND organization_id = $org::uuid AND person_id = $zero::uuid AND period_kind = 'day' AND period_start = $day::date")?
+    let _ = tx.exec(sql"UPDATE usage_periods SET turns = turns + 1 WHERE scope_kind = 'org' AND organization_id = $org::uuid AND person_id = $zero::uuid AND period_kind = 'month' AND period_start = $month::date")?
+}
+
+/// Applies an agent's cumulative `Usage` report to `turn_id` and folds only the exact signed delta
+/// (`budget.usage_delta`) into `usage_periods` for the turn's own UTC day and month. Caller holds
+/// `sessions FOR UPDATE` and `turns FOR UPDATE` (via `held_turn`).
+priv fn apply_usage_in(tx: sql.Tx, turn_id: str, input: i64, output: i64, cached: i64, reasoning: i64) needs { sql.Db } fails { sql.Error } {
+    let .Some(cur) = tx.query_opt<TurnUsageRow>(sql"SELECT t.usage_input, t.usage_output, t.usage_cached, t.usage_reasoning, s.owner_id::text AS owner_id, p.organization_id::text AS org_id, (t.created_at AT TIME ZONE 'UTC')::date::text AS day, date_trunc('month', t.created_at AT TIME ZONE 'UTC')::date::text AS month FROM turns t JOIN sessions s ON s.id = t.session_id JOIN projects p ON p.id = s.project_id WHERE t.id = $turn_id::uuid")? else { return }
+    let prev = budget.Usage {
+        input: cur.usage_input,
+        output: cur.usage_output,
+        cached: cur.usage_cached,
+        reasoning: cur.usage_reasoning,
+    }
+    let rep = budget.Usage { input, output, cached, reasoning }
+    let (next, delta) = budget.usage_delta(prev, rep)
+    let (ni, no, nc, nr) = (next.input, next.output, next.cached, next.reasoning)
+    let _ = tx.exec(sql"UPDATE turns SET usage = jsonb_build_object('input', $ni::bigint, 'output', $no::bigint, 'cached', $nc::bigint, 'reasoning', $nr::bigint), usage_input = $ni, usage_output = $no, usage_cached = $nc, usage_reasoning = $nr WHERE id = $turn_id::uuid")?
+    if delta.is_zero() { return }
+    let _ = lock_four_periods_in(tx, PeriodWindow { org: cur.org_id.clone(), person: cur.owner_id.clone(), day: cur.day.clone(), month: cur.month.clone() })?
+    let (di, do_, dc, dr) = (delta.input, delta.output, delta.cached, delta.reasoning)
+    let zero = ORG_SCOPE_PERSON
+    let org = cur.org_id.clone()
+    let person = cur.owner_id.clone()
+    let day = cur.day.clone()
+    let month = cur.month.clone()
+    let _ = tx.exec(sql"UPDATE usage_periods SET input_tokens = greatest(0, input_tokens + $di), output_tokens = greatest(0, output_tokens + $do_), cached_tokens = greatest(0, cached_tokens + $dc), reasoning_tokens = greatest(0, reasoning_tokens + $dr) WHERE scope_kind = 'member' AND organization_id = $org::uuid AND person_id = $person::uuid AND period_kind = 'day' AND period_start = $day::date")?
+    let _ = tx.exec(sql"UPDATE usage_periods SET input_tokens = greatest(0, input_tokens + $di), output_tokens = greatest(0, output_tokens + $do_), cached_tokens = greatest(0, cached_tokens + $dc), reasoning_tokens = greatest(0, reasoning_tokens + $dr) WHERE scope_kind = 'member' AND organization_id = $org::uuid AND person_id = $person::uuid AND period_kind = 'month' AND period_start = $month::date")?
+    let _ = tx.exec(sql"UPDATE usage_periods SET input_tokens = greatest(0, input_tokens + $di), output_tokens = greatest(0, output_tokens + $do_), cached_tokens = greatest(0, cached_tokens + $dc), reasoning_tokens = greatest(0, reasoning_tokens + $dr) WHERE scope_kind = 'org' AND organization_id = $org::uuid AND person_id = $zero::uuid AND period_kind = 'day' AND period_start = $day::date")?
+    let _ = tx.exec(sql"UPDATE usage_periods SET input_tokens = greatest(0, input_tokens + $di), output_tokens = greatest(0, output_tokens + $do_), cached_tokens = greatest(0, cached_tokens + $dc), reasoning_tokens = greatest(0, reasoning_tokens + $dr) WHERE scope_kind = 'org' AND organization_id = $org::uuid AND person_id = $zero::uuid AND period_kind = 'month' AND period_start = $month::date")?
+}
+
+/// Reads the current budget limits and usage for `org` and `person` in one repeatable-read snapshot.
+pub fn budget_status(org: str, person: str) -> Option<BudgetStatus> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(org) || !is_uuid_text(person) { return .None }
+    sql.tx({ mut tx =>
+        let _ = tx.exec(sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")?
+        let .Some(org_limits) = org_limits_in(tx, org, false)? else { return .None }
+        let member_limits = member_limits_in(tx, org, person, false)?
+        let p = utc_periods_in(tx)?
+        let zero = ORG_SCOPE_PERSON
+        let org_day = read_period_row(tx, PeriodKey { scope: "org", org: org.clone(), person: zero.clone(), kind: "day", start: p.today.clone() })?
+        let org_month = read_period_row(tx, PeriodKey { scope: "org", org: org.clone(), person: zero, kind: "month", start: p.month.clone() })?
+        let mem_day = read_period_row(tx, PeriodKey { scope: "member", org: org.clone(), person: person.clone(), kind: "day", start: p.today.clone() })?
+        let mem_month = read_period_row(tx, PeriodKey { scope: "member", org: org.clone(), person: person.clone(), kind: "month", start: p.month.clone() })?
+        let org_usage = budget.Snapshot {
+            open_sessions: org_open_sessions_in(tx, org)?,
+            turns_today: org_day.turns,
+            tokens_this_month: org_month.billable(),
+            store_bytes: org_store_bytes_in(tx, org)?,
+        }
+        let member_usage = budget.Snapshot {
+            open_sessions: member_open_sessions_in(tx, org, person)?,
+            turns_today: mem_day.turns,
+            tokens_this_month: mem_month.billable(),
+            store_bytes: member_store_bytes_in(tx, org, person)?,
+        }
+        .Some(BudgetStatus {
+            org_limits,
+            org_usage,
+            member_limits,
+            member_usage,
+            day_resets_at: p.day_resets_at,
+            month_resets_at: p.month_resets_at,
+        })
+    })?
+}

@@ -2678,6 +2678,13 @@ export const OPERATIONS = {
      "too_large"
     ]
    },
+   "429": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "budget_exceeded"
+    ]
+   },
    "500": {
     "kind": "json",
     "schema": "ErrorBody",
@@ -2820,6 +2827,13 @@ export const OPERATIONS = {
     "schema": "ErrorBody",
     "codes": [
      "too_large"
+    ]
+   },
+   "429": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "budget_exceeded"
     ]
    },
    "500": {

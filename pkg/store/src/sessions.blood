@@ -23,32 +23,48 @@ priv fn session_select() -> str {
 }
 
 /// Starts a session of `g`'s person in project `project_id`, which `g` is for (`CreateSession`).
-/// `None` when the grant no longer stands, or the organization has as many open sessions as the
-/// operator allows (`session_room` says which).
-pub fn create_session(g: access.Grant, project_id: str, title: str, agent: str = "codex", approvals: bool = false, op: Option<Op> = .None, model: str = "", effort: str = "") -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
-    if g.action() != access.Action.CreateSession || g.subject() != project_id { return .None }
+/// Returns `CreatedSession.Budget` when an organization or member open-session or storage ceiling
+/// is reached, `CreatedSession.Denied` when the grant no longer stands or the op id is claimed.
+pub fn create_session_checked(g: access.Grant, project_id: str, title: str, agent: str = "codex", approvals: bool = false, op: Option<Op> = .None, model: str = "", effort: str = "") -> CreatedSession needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.CreateSession || g.subject() != project_id { return CreatedSession.Denied }
     let owner = g.person()
     sql.tx({ mut tx =>
-        // The operator's limit for the organization, counted under its row's lock, so two sessions
-        // started at once never both take the last place. The organization's row comes before a
-        // member's, as in every writer of both.
+        // Canonical lock order: `organizations` (`FOR UPDATE`) -> `memberships` (`FOR UPDATE`) ->
+        // `hold`, so concurrent session starts serialize cleanly on org and member caps without
+        // lock-upgrade deadlocks.
         let org = g.org()
-        let limit = tx.scalar_opt<i64>(sql"SELECT coalesce(max_open_sessions, -1)::bigint FROM organizations WHERE id = $org::uuid FOR UPDATE")? ?? -1
-        if !hold(tx, g)? { return .None }
-        if limit >= 0 {
-            let open = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM sessions s JOIN projects q ON q.id = s.project_id WHERE q.organization_id = $org::uuid AND s.deleted_at IS NULL AND (s.save_state <> 'saved' OR EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled'))")?
-            if open >= limit { return .None }
+        let .Some(org_lim) = org_limits_in(tx, org, true)? else { return CreatedSession.Denied }
+        let mem_lim = member_limits_in(tx, org, owner, true)?
+        if !hold(tx, g)? { return CreatedSession.Denied }
+        let org_open = if org_lim.open_sessions >= 0 { org_open_sessions_in(tx, org)? } else { 0 }
+        let mem_open = if mem_lim.open_sessions >= 0 { member_open_sessions_in(tx, org, owner)? } else { 0 }
+        let org_store = if org_lim.store_bytes >= 0 { org_store_bytes_in(tx, org)? } else { 0 }
+        let mem_store = if mem_lim.store_bytes >= 0 { member_store_bytes_in(tx, org, owner)? } else { 0 }
+        let org_use = budget.Snapshot { open_sessions: org_open, store_bytes: org_store }
+        let mem_use = budget.Snapshot { open_sessions: mem_open, store_bytes: mem_store }
+        if budget.check_new_session(org_lim, org_use, mem_lim, mem_use) is .Some(exceeded) {
+            return CreatedSession.Budget(BudgetRefusal { exceeded, resets_at: "" })
         }
-        if !claim_op(tx, owner, op, "")? { return .None }
+        if !claim_op(tx, owner, op, "")? { return CreatedSession.Denied }
         let made = tx.scalar_opt<str>(sql"INSERT INTO sessions (project_id, owner_id, title, agent, approvals, model, effort) SELECT p.id, $owner::uuid, $title, $agent, $approvals, $model, $effort FROM projects p WHERE p.id = $project_id::uuid RETURNING id::text")?
-        let .Some(id) = made else { return .None }
+        let .Some(id) = made else { return CreatedSession.Denied }
         // A session of several keeps its repositories as they are now, in this transaction
         // (`run_repositories`); one of one keeps none, and is its project's first.
         let _ = tx.exec(sql"INSERT INTO session_repositories (session_id, position, repository_id) SELECT $id::uuid, row_number() OVER (ORDER BY r.position), r.id FROM repositories r WHERE r.project_id = $project_id::uuid AND (SELECT count(*) FROM repositories x WHERE x.project_id = $project_id::uuid) >= 2")?
         keep_op(tx, owner, op, id, sql"jsonb_build_object('session', $id::text)")?
         let select = session_select()
-        .Some(tx.query_one<SessionRow>(sql"${sql.frag(select)} WHERE s.id = $id::uuid")?)
+        CreatedSession.Done(tx.query_one<SessionRow>(sql"${sql.frag(select)} WHERE s.id = $id::uuid")?)
     })?
+}
+
+/// Starts a session of `g`'s person in project `project_id`, which `g` is for (`CreateSession`).
+/// `None` when the grant no longer stands, or a budget ceiling is reached (`create_session_checked`
+/// says which).
+pub fn create_session(g: access.Grant, project_id: str, title: str, agent: str = "codex", approvals: bool = false, op: Option<Op> = .None, model: str = "", effort: str = "") -> Option<SessionRow> needs { sql.Db } fails { sql.Error } {
+    match move create_session_checked(g, project_id, title, agent, approvals, op, model, effort)? {
+        .Done(s) => .Some(s),
+        _ => .None,
+    }
 }
 
 /// What a person sees of a session, as SQL on `s` (sessions) and `p` (its project): in their
