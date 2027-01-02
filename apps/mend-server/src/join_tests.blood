@@ -603,6 +603,13 @@ priv fn records_of(log: str, sid: str) -> str needs { std.sys.Fs } {
     std.text.join(out, "\n    ")
 }
 
+/// Whether session `sid`'s stand-in says it is in its hold: its own word, in its workspace. The
+/// server says `running` as soon as a turn is sent to the node, before its workspace is made, so a
+/// release on that word alone can come before the repository (and its `codex-hold`) is there.
+priv fn held_said(r: Rig, sid: str) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    match try in_workspace(r, sid, "agent", "grep -q '^held ' /tmp/fake-codex.hold 2>/dev/null && echo held") { .Ok(o) => o.stdout.trim() == "held", .Err(_) => false }
+}
+
 /// Lets a turn held by `codex-hold` in session `sid`'s workspace go, and says whether it is gone.
 priv fn let_go(r: Rig, sid: str) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     match try in_workspace(r, sid, "agent", "rm -f /workspace/repo/codex-hold && test ! -e /workspace/repo/codex-hold && echo let-go") {
@@ -664,12 +671,13 @@ test "with two slots, five sessions all run; a third waits for a free slot; an i
             let ta = prompt(port, r.key, a, "slow a", mut failures)?
             let tb = prompt(port, r.key, b, "slow b", mut failures)?
             let deadline = now_ns() + 300_000_000_000
-            while now_ns() < deadline && (phase_of(port, r.key, a)? != "running" || phase_of(port, r.key, b)? != "running") { sleep_ms(100) }
+            while now_ns() < deadline && (!held_said(r, a) || !held_said(r, b)) { sleep_ms(200) }
+            let (a_held, b_held) = (held_said(r, a), held_said(r, b))
             let a_up = phase_of(port, r.key, a)?
             let b_up = phase_of(port, r.key, b)?
-            check(mut failures, a_up == "running" && b_up == "running", "both held turns run at once within 300 s: $a_up, $b_up")
-            // Without both running, nothing after this says anything of slots: it ends here.
-            if a_up != "running" || b_up != "running" { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the two held turns were never seen running at once ($a_up, $b_up)" } }
+            check(mut failures, a_held && b_held && a_up == "running" && b_up == "running", "both stand-ins say they are in their holds within 300 s, and both turns run: $a_held $b_held, $a_up, $b_up")
+            // Without both held, nothing after this says anything of slots: it ends here.
+            if !a_held || !b_held || a_up != "running" || b_up != "running" { fail std.sys.IoError { kind: .Other { code: 0 }, path: "the two held turns were never seen in their holds at once ($a_held $b_held, $a_up, $b_up)" } }
             let tc = prompt(port, r.key, sids[0], "third", mut failures)?
             sleep_ms(1_500)
             let c_phase = phase_of(port, r.key, sids[0])?
