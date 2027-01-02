@@ -42,3 +42,14 @@ test "the reset saves the cursor first, so leaving an alternate screen never on 
     assert TERM_RESET.contains("\u{1b}[?1049l") && TERM_RESET.contains("\u{1b}[?25h") && TERM_RESET.contains("\u{1b}[?2004l")
     assert REPLAY_CLEAR.starts_with(TERM_RESET) && REPLAY_CLEAR.ends_with("\u{1b}[H\u{1b}[2J")
 }
+
+test "a switch is this WebSocket's only when its Sec-WebSocket-Accept is the one RFC 6455 gives for the key sent" {
+    // RFC 6455's own example.
+    let key = "dGhlIHNhbXBsZSBub25jZQ=="
+    assert accepts(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n").view_of(), key)
+    assert accepts(std.bytes.of_str("HTTP/1.1 101 OK\r\nsec-websocket-accept:  s3pPLMBiTxaQ9kYGzzhZRbK+xOo= \r\n\r\n").view_of(), key)
+    // Another key's, none, or two.
+    assert !accepts(std.bytes.of_str("HTTP/1.1 101 OK\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n").view_of(), "AAAAAAAAAAAAAAAAAAAAAA==")
+    assert !accepts(std.bytes.of_str("HTTP/1.1 101 OK\r\nUpgrade: websocket\r\n\r\n").view_of(), key)
+    assert !accepts(std.bytes.of_str("HTTP/1.1 101 OK\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Accept: x\r\n\r\n").view_of(), key)
+}
