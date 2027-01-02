@@ -13,11 +13,13 @@ import { type FormEvent, type KeyboardEvent, useEffect, useState } from "react";
 
 import { newOperation } from "#/api/client.ts";
 import { createSession, sendPrompt } from "#/api/routes.ts";
+import { type Choice, ModelPicker } from "#/components/model-picker.tsx";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { type Attempt, nextAttempt } from "#/lib/attempt.ts";
 import { loadDraft, saveDraft } from "#/lib/drafts.ts";
 import { rememberStarted } from "#/lib/started.ts";
 import { failureOf, loginsQuery, projectsQuery } from "#/lib/queries.ts";
+import { useWide } from "#/lib/wide.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
 
 import { AGENT_NAMES, type Agent } from "./settings-logins.tsx";
@@ -48,6 +50,10 @@ export function HomePage({ person }: { readonly person: string }) {
   const logins = useQuery(loginsQuery());
   const [project, setProject] = useState("");
   const [agent, setAgent] = useState<Agent>("codex");
+  // The model and effort its turns run on, "" each for the agent's default; another agent's list
+  // is its own, so a change of agent goes back to its defaults.
+  const [choice, setChoice] = useState<Choice>({ model: "", effort: "" });
+  const wide = useWide();
   const [text, setText] = useState(() => loadDraft(person));
   const [attempt, setAttempt] = useState<Attempt | null>(null);
   const [pending, setPending] = useState(false);
@@ -66,7 +72,7 @@ export function HomePage({ person }: { readonly person: string }) {
     // The same ids for every try of this start; what changed since gets new ones (attempt.ts).
     let a = nextAttempt(attempt, { project: chosen, agent, text }, newOperation);
     if (a.session === null) {
-      const made = await createSession({ project_id: chosen, agent, title: titleFrom(text) }, a.create);
+      const made = await createSession({ project_id: chosen, agent, title: titleFrom(text), model: choice.model, effort: choice.effort }, a.create);
       if (!made.ok) {
         setAttempt(a);
         setPending(false);
@@ -152,8 +158,15 @@ export function HomePage({ person }: { readonly person: string }) {
                 { value: "codex", label: AGENT_NAMES.codex },
                 { value: "claude", label: AGENT_NAMES.claude },
               ]}
-              onValueChange={setAgent}
+              onValueChange={(a) => {
+                setAgent(a);
+                setChoice({ model: "", effort: "" });
+              }}
             />
+            {/* A row of its own, list or none, so the card keeps its shape when the list comes. */}
+            <div className="-mx-1 -mt-1 flex min-w-0 basis-full items-center gap-0.5 text-foreground-2">
+              <ModelPicker agent={agent} value={choice} onChange={setChoice} disabled={attempt?.session != null} size={wide ? "default" : "touch"} />
+            </div>
           </div>
           <label htmlFor="new-prompt" className="sr-only">
             The first prompt

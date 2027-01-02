@@ -1,0 +1,52 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- status
+- paragraph: No sessions yet. Start one with New session.
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "New session" [level=1]
+  - form "New session":
+    - group:
+      - text: Project
+      - combobox "Project":
+        - option "checkout" [selected]
+    - group "Agent":
+      - button "Codex" [pressed]
+      - button "Claude Code"
+    - 'button "Model: Default model" [expanded]': Default model
+    - 'menu "Model: Default model"':
+      - group:
+        - menuitemradio "Default model" [checked]
+      - separator
+      - group "The list of Codex's models comes after your first session with it."
+    - text: The first prompt
+    - textbox "The first prompt":
+      - /placeholder: What should the agent do?
+    - alert:
+      - text: No Codex login. The session starts, and its first turn waits until you
+      - link "connect a login":
+        - /url: /settings/logins
+      - text: .
+    - paragraph: Ctrl or ⌘ and Enter to start
+    - button "Start session" [disabled]

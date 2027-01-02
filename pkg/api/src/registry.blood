@@ -75,6 +75,7 @@ pub enum Body {
     PollDraft
     ApprovalState
     LoginList
+    AgentModels
     LoginDraft
     LoginView
     GitLoginList
@@ -110,7 +111,7 @@ pub enum Body {
 }
 
 pub fn Body.all() -> Vec<Body> {
-    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .RenameDraft, .ProjectDeletion, .DeletionDraft, .ProjectDeleted, .AddressDraft, .AddressAnswer, .AddressCheckDraft, .AddressCheck, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ReportsView, .OperatorReports, .ReportsDraft, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .ProjectEnv, .EnvDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .TerminalDraft, .TerminalTicket, .TerminalView, .TerminalList, .RecordPage, .ChangeList, .ErrorBody]
+    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .RenameDraft, .ProjectDeletion, .DeletionDraft, .ProjectDeleted, .AddressDraft, .AddressAnswer, .AddressCheckDraft, .AddressCheck, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ReportsView, .OperatorReports, .ReportsDraft, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .AgentModels, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .ProjectEnv, .EnvDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .TerminalDraft, .TerminalTicket, .TerminalView, .TerminalList, .RecordPage, .ChangeList, .ErrorBody]
 }
 
 /// The body's name, as the API document's `components.schemas` holds it.
@@ -186,6 +187,7 @@ pub fn Body.name(b: Body) -> str {
         .PollDraft => "PollDraft",
         .ApprovalState => "ApprovalState",
         .LoginList => "LoginList",
+        .AgentModels => "AgentModels",
         .LoginDraft => "LoginDraft",
         .LoginView => "LoginView",
         .GitLoginList => "GitLoginList",
@@ -294,6 +296,7 @@ pub fn Body.schema(b: Body) -> std.json.Value {
         .PollDraft => std.JsonSchema.json_schema<PollDraft>(),
         .ApprovalState => std.JsonSchema.json_schema<ApprovalState>(),
         .LoginList => std.JsonSchema.json_schema<LoginList>(),
+        .AgentModels => std.JsonSchema.json_schema<AgentModels>(),
         .LoginDraft => std.JsonSchema.json_schema<LoginDraft>(),
         .LoginView => std.JsonSchema.json_schema<LoginView>(),
         .GitLoginList => std.JsonSchema.json_schema<GitLoginList>(),
@@ -404,6 +407,7 @@ pub fn Body.reads(b: Body, text: str) -> bool {
         .PollDraft => reads_as<PollDraft>(text),
         .ApprovalState => reads_as<ApprovalState>(text),
         .LoginList => reads_as<LoginList>(text),
+        .AgentModels => reads_as<AgentModels>(text),
         .LoginDraft => reads_as<LoginDraft>(text),
         .LoginView => reads_as<LoginView>(text),
         .GitLoginList => reads_as<GitLoginList>(text),

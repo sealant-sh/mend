@@ -54,6 +54,8 @@ pub enum Cmd {
     /// `mend logins [--json]`, and `mend logins remove <agent> [--host HOST]`.
     Logins { json: bool }
     LoginsRemove { agent: str, host: str = "" }
+    /// `mend models codex|claude [--json]`: the agent's list for the caller's own login.
+    Models { agent: str, json: bool }
     Send { session: str, prompt: Option<str>, json: bool, model: Option<str> = .None, effort: Option<str> = .None }
     /// `mend rename <session> <title>...`: the session's title, what lists and its page show.
     Rename { session: str, title: str }
@@ -549,6 +551,13 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             if !host.is_empty() && (agent == "codex" || agent == "claude") { fail usage("--host goes with github or gitlab.", topic) }
             .LoginsRemove { agent, host }
         },
+        "models" => {
+            let w = words(args, 1, topic, ["--json"])?
+            if w.help { return .Help { topic } }
+            let agent = w.operands.get_cloned(0) ?? ""
+            if (agent != "codex" && agent != "claude") || w.operands.len() != 1 { fail usage("models takes codex or claude.", topic) }
+            .Models { agent, json: w.json }
+        },
         "send" => {
             let w = words(args, 1, topic, ["--json", "--model", "--effort"])?
             if w.help { return .Help { topic } }
@@ -704,6 +713,7 @@ pub const MAIN_HELP: str = """
       mend answer <session> (--accept | --decline | ... | <answer>...)
       mend connect codex|claude [--api-key [--endpoint <url>]]
       mend logins [remove codex|claude]
+      mend models codex|claude [--json]
       mend env [set NAME=VALUE | set NAME --secret | rm NAME | load [.env]] [--project <p>]
       mend send <session> [--json] [<prompt>]
       mend rename <session> <title>...
@@ -988,6 +998,16 @@ pub fn help_for(topic: str) -> Option<str> {
             goes back to the variables. It stores on --yes, or when you type yes.
 
             """,
+        "models" => """
+            Usage: mend models codex|claude [--json]
+
+            Lists the models the agent gave for your login as your newest session with it
+            started, by its own names, with the efforts each takes: what --model and --effort
+            may name on mend codex, mend claude and mend send. The agent alone decides what it
+            runs; a model it refuses fails the turn, in its words. Before your first session
+            with the agent, there is no list yet.
+
+            """,
         "logins" => """
             Usage: mend logins [--json]
                    mend logins remove codex|claude
@@ -1213,7 +1233,7 @@ pub fn help_for(topic: str) -> Option<str> {
 /// commands that list or follow, one object for the rest.
 pub fn json_note(topic: str, body: str) -> str {
     if !body.contains("--json") || body.contains("JSON") { return "" }
-    let lines: Vec<str> = ["sessions", "project ls", "logins", "checkpoints", "codex", "claude", "send", "attach"]
+    let lines: Vec<str> = ["sessions", "project ls", "logins", "models", "checkpoints", "codex", "claude", "send", "attach"]
     if lines.contains(topic) { return "    With --json, it prints one JSON object per line.\n\n" }
     "    With --json, it prints one JSON object, on one line.\n\n"
 }

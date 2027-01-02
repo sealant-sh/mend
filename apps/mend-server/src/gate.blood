@@ -63,6 +63,8 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .AnswerRequest => .Asks { action: .AnswerRequest, subject: .Path },
         // A person's own logins, by key too (docs/blood-agents.md).
         .ListLogins => .Asks { action: .ListLogins, subject: .Caller },
+        // The caller's own list of an agent's models, as its own login gave it.
+        .AgentModels => .Asks { action: .ListLogins, subject: .Caller },
         .ConnectLogin => .Asks { action: .ConnectLogin, subject: .Caller },
         .RemoveLogin => .Asks { action: .RemoveLogin, subject: .Caller },
         // Git logins are a person's own logins too, under the same rule (docs/blood-git-logins.md).

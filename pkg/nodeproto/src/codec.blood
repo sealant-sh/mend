@@ -155,6 +155,53 @@ pub fn model_ok(name: str) -> bool {
     true
 }
 
+/// The most models of an agent's list a node sends, the most efforts of each, and the longest
+/// name of one for people.
+pub const MAX_MODEL_OPTIONS: u64 = 200
+pub const MAX_MODEL_EFFORTS: u64 = 16
+pub const MAX_MODEL_SHOWN: u64 = 100
+
+/// Whether `name` may be shown to people as a model's name: not blank, at most `MAX_MODEL_SHOWN`
+/// bytes, and no control character (C0, DEL, C1) or mark that turns text around (U+202A–U+202E,
+/// U+2066–U+2069). An agent's own words. Pure.
+pub fn shown_name_ok(name: str) -> bool {
+    if name.trim().is_empty() || name.len() > MAX_MODEL_SHOWN { return false }
+    for i in 0u64..name.len() {
+        let c = name.byte(i)
+        if c < 0x20 || c == 0x7f { return false }
+        if c == 0xc2 && i + 1 < name.len() && name.byte(i + 1) >= 0x80 && name.byte(i + 1) <= 0x9f { return false }
+        if c == 0xe2 && i + 2 < name.len() {
+            let b = name.byte(i + 1)
+            let d = name.byte(i + 2)
+            if (b == 0x80 && d >= 0xaa && d <= 0xae) || (b == 0x81 && d >= 0xa6 && d <= 0xa9) { return false }
+        }
+    }
+    true
+}
+
+/// Whether one model of an agent's list may go: an id a turn could name, a name people may be
+/// shown, and efforts that are names too. An entry that fails is left out, never the list. Pure.
+pub fn model_option_ok(m: ModelOption) -> bool {
+    if m.id.is_empty() || !model_ok(m.id) || !shown_name_ok(m.name) { return false }
+    if m.efforts.len() > MAX_MODEL_EFFORTS || !model_ok(m.default_effort) { return false }
+    for e in m.efforts { if e.is_empty() || !model_ok(e) { return false } }
+    true
+}
+
+/// An agent's list as a node sends it: the entries `model_option_ok` takes, the first of each id,
+/// at most `MAX_MODEL_OPTIONS`. Pure.
+pub fn model_options(list: Vec<ModelOption>) -> Vec<ModelOption> {
+    let out: Vec<ModelOption> = []
+    let ids: Vec<str> = []
+    for m in list {
+        if out.len() >= MAX_MODEL_OPTIONS { break }
+        if !model_option_ok(m) || ids.contains(m.id) { continue }
+        ids.push(m.id.clone())
+        out.push(m.clone())
+    }
+    out
+}
+
 /// What is wrong with a body, if anything.
 pub fn Body.problem(b: Body) -> Option<str> {
     match b {
@@ -268,6 +315,13 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
         .Image { image, state, why } => if image.len() <= MAX_REPO && (state == "ready" || state == "preparing" || state == "failed") && why.len() <= MAX_REASON { .None } else { .Some("image") },
         .TerminalRefused { session, id, why, att } => if is_uuid(session) && is_terminal_id(id) && why.len() <= MAX_REASON && att >= 1 { .None } else { .Some("terminal") },
         .TerminalEnded { session, id, why } => if is_uuid(session) && is_terminal_id(id) && term_word(why) { .None } else { .Some("terminal") },
+        .Models { session, agent, version, models } => {
+            if !is_uuid(session) || (agent != "codex" && agent != "claude") { return .Some("models") }
+            if version.len() > MAX_LABEL || (!version.is_empty() && !model_ok(version)) { return .Some("models") }
+            if models.len() > MAX_MODEL_OPTIONS { return .Some("models") }
+            for m in models { if !model_option_ok(m) { return .Some("models") } }
+            .None
+        },
         .Beat | .Room { .. } => .None,
     }
 }

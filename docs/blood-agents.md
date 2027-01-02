@@ -230,6 +230,35 @@ What Mend does with it:
   it changes; and what was asked for only when that isn't what ran (a reroute, another effort),
   never for an alias the agent resolved (`sonnet` for `claude-sonnet-5-6`).
 
+### An agent's list of models
+
+Each agent says which models it has for the login, as it opens: Claude Code in its `initialize`
+answer (`models`, with `claude_code_version`), Codex in `model/list` (its version from
+`initialize`'s `userAgent`). The adapters give it as `ModelsListed`: each model's id, its name for
+people, the efforts it takes and its own, and which is the default. Codex's hidden models are left
+out of the list (a turn may still name one); Claude's `default` entry is named by the model it
+resolves to ("Opus"), as its own name says only that it is the default. An entry that cannot be
+read is left out, never the list.
+
+- **The node** holds each entry to `nodeproto.model_option_ok` before it sends
+  `ToServer.Models` (nodeproto 32): an id a turn could name, a name for people of at most
+  `MAX_MODEL_SHOWN` bytes with no control character and no mark that turns text around, at most
+  `MAX_MODEL_EFFORTS` efforts that are names too; at most `MAX_MODEL_OPTIONS` entries, the first of
+  each id. An entry that fails is dropped, and the record says how many.
+- **The server** keeps it for the session's owner (`agent_models`, one row for each person and
+  agent, the newest replacing the last), and only from the node the session is on. In a shared
+  session the list is the owner's, from their login, never whoever looks.
+- **`GET /agents/{codex|claude}/models`** answers the caller's own newest list (`AgentModels`:
+  `version`, `at`, `models`), or an empty one before their first session with the agent.
+  `mend models codex|claude [--json]` prints it.
+- **The console** offers it in New session (a row of its own, list or none, so the card keeps its
+  shape) and in the composer, beside the agent's name. The button says "Default model", never a
+  name: a repository's own settings may name another. Its menu entry says which the list marks,
+  "unless the project sets its own". The efforts are the chosen model's. A choice the list doesn't
+  hold (typed in the CLI, or gone since) shows by its own name, ticked. Before a list, the menu
+  says it comes after the first session with the agent. There is no way to ask for a list afresh,
+  and nothing is refused for not being on it: the agent decides what it runs.
+
 Only a real login can show: whether either list changes with a subscription login rather than an
 API key; Codex's hidden models; and where each provider refuses a model it doesn't allow. The code
 is safe either way: an agent's own refusal fails the turn in its words.

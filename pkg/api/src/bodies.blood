@@ -584,6 +584,29 @@ pub struct LoginView {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct LoginList { pub logins: Vec<LoginView> }
 
+/// One model an agent listed, as it names it (docs/blood-agents.md, "Model and effort"): what to
+/// send (`id`), what to show (`name`), the efforts it takes and its own, and whether it is the
+/// agent's default.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct ModelChoice {
+    pub id: str
+    pub name: str
+    pub efforts: Vec<str> = []
+    pub default_effort: str = ""
+    pub default: bool = false
+}
+
+/// `GET /agents/{agent}/models`: the newest list of models the agent gave for the caller's own
+/// login, with the agent's version and when; empty before the caller's first session with it.
+/// The list fills a picker; the agent alone decides what it takes.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct AgentModels {
+    pub agent: str
+    pub version: str = ""
+    pub at: str = ""
+    pub models: Vec<ModelChoice> = []
+}
+
 /// `POST /git-logins`: connect a Git login of the caller's own. `forge` is `github` or `gitlab`;
 /// `host` is the forge's host, with its port when not 443, or empty for github.com or gitlab.com.
 /// `token` is a personal access token, checked with the forge before it is kept, never shown

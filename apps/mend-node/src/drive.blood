@@ -547,6 +547,23 @@ priv fn questions_of(qs: Vec<agent.Question>) -> Vec<nodeproto.Question> {
     out
 }
 
+/// The agent's own list of models, as it opened, on its way to the server for the session's owner:
+/// each entry it gives held to `nodeproto.model_option_ok` (one that fails is left out, never the
+/// list), at most `nodeproto.MAX_MODEL_OPTIONS`, and its version only where it is a name.
+priv fn listed(s: Slot, up: std.sync.Channel<Up>, version: str, models: Vec<agent.ListedModel>) needs { std.Log } {
+    let given: Vec<nodeproto.ModelOption> = []
+    for m in models {
+        given.push(nodeproto.ModelOption { id: m.id.clone(), name: m.name.clone(), efforts: m.efforts.clone(), default_effort: m.default_effort.clone(), default: m.default })
+    }
+    let kept = nodeproto.model_options(given)
+    let left = models.len() - kept.len()
+    let v = if version.len() <= nodeproto.MAX_LABEL && nodeproto.model_ok(version) { version.clone() } else { "" }
+    let agent_name = agent_of(s.st)
+    std.Log.log(.Info, "node.drive", "session ${s.st.session}: $agent_name listed ${kept.len()} model(s) as it opened, $left left out", [.Str(telemetry.SESSION_ID, s.st.session), .Str(telemetry.VERSION, v), .Uint(telemetry.COUNT, kept.len())])
+    // A link that is gone takes no list: the next process of the session gives it again.
+    let _ = up.send(.Models { session: s.st.session.clone(), agent: agent_name, version: v, models: kept })
+}
+
 /// Feeds one record of the agent's output to the adapter and acts on what it says.
 priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel>, up: std.sync.Channel<Up>, base: str, data: [u8], seq: u64) needs { std.Log, std.sys.Clock, std.sys.Fs } fails { Broke, Lost } {
     let out = r.adapter.feed(data)
@@ -658,6 +675,7 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
                 }, Src { run: s.st.run_no, seq, idx })?
                 idx += 1
             },
+            .ModelsListed { version, models } => listed(s, up, version, models),
             .ModelRan { turn_id, model, effort } => {
                 // What the agent says it runs on, when it is a name that can be shown.
                 if nodeproto.model_ok(model) && nodeproto.model_ok(effort) && !model.is_empty() && turn_for(r, turn_id) is .Some(t) {

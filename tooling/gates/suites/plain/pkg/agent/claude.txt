@@ -15,10 +15,13 @@ agent.claude.a resume of a conversation the home does not hold fails the open, a
 agent.claude.a small Unicode transcript split at every byte position has identical events
 agent.claude.a turn stopped between the steps leaves the next turn naming both again
 agent.claude.a turn stopped while its model is set ends interrupted, and its prompt is never sent
+agent.claude.a turn stopped while the baseline is asked for keeps its answer: default later goes back to the process's own model by name
 agent.claude.after a choice half taken, the next turn names both again and checks: default never runs on the half-set model
+agent.claude.an initialize answer with no list gives none, and the conversation opens all the same
 agent.claude.an overlong line is dropped through its newline, with memory bounded, and the next is read
 agent.claude.an unknown message is counted, an unknown block is kept as Other, a hostile line errs and parsing goes on
 agent.claude.argv runs stream-json with the session's own id, and resumes by it
+agent.claude.its own list, from the initialize answer: the default named by the model it resolves to, the efforts each takes, and an entry that cannot be read left out
 agent.claude.nothing chosen sends the prompt alone; a choice is set and checked; and back to what the process applied on its own
 agent.claude.questions declined or answered for a session, and input without fields, give well-formed answers
 agent.claude.what ran is the main agent's model: not a subagent's, nor Claude Code's own

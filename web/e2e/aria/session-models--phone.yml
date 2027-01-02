@@ -1,0 +1,28 @@
+- main:
+  - link "Back to Inbox":
+    - /url: /
+  - heading "Fix the cart total" [level=1]
+  - button "Rename the session"
+  - paragraph: checkout · Codex
+  - status
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+    - tab "Saves"
+    - tab "Terminal"
+  - tabpanel "Conversation":
+    - paragraph: No prompts yet. Send the first below.
+    - paragraph
+  - textbox "Message to the agent":
+    - /placeholder: Reply to the agent
+  - text: Codex
+  - 'button "Model: GPT-5.4"': GPT-5.4
+  - 'button "Effort: High effort" [expanded]': High
+  - 'menu "Effort: High effort"':
+    - group:
+      - menuitemradio "Default effort"
+      - menuitemradio "Low effort"
+      - menuitemradio "Medium effort"
+      - menuitemradio "High effort" [checked]
+  - button "Send" [disabled]

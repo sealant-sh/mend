@@ -118,6 +118,12 @@ test "cli rows N: each command that needs a turn, run as built" {
                 // each default by `default`.
                 let first = call(s.port, "GET", "/sessions/$sid", s.r.key, "")?.body
                 check(mut failures, first.contains("\"effort\":\"high\"") && first.contains("\"ran_effort\":\"high\"") && ran_efforts(o1).contains("high"), "78: $agent --model default --effort high: chosen and what ran, in the server's answer and in mend's --json: $first / ${ran_efforts(o1)}")
+                // 79: the agent's own list, kept for the person as the session started, by its names.
+                let (mok, mout, merr) = at_run(at, "models $agent --json", "")?
+                let own = if agent == "codex" { "fake-codex" } else { "fake-claude" }
+                check(mut failures, mok && mout.contains("\"id\":\"$own\"") && mout.contains("\"default\":true"), "79: mend models $agent --json: the stand-in's own list: $mout$merr")
+                let (tok, tout, terr) = at_run(at, "models $agent", "")?
+                check(mut failures, tok && tout.contains("0.0.0-replay") && tout.contains(if agent == "codex" { "Fake Codex" } else { "Fake Claude" }), "79: mend models $agent: its names and version: $tout$terr")
                 let (o2, c2) = answered(at, "send $sid --model default --effort default --json tool", "$bg-2", sid, "--accept-session", s.port, s.r.key, agent, known)?
                 check(mut failures, c2 == "0" && o2.contains("turn.request") && ran_tool(s.r, sid) == "2", "48: $agent: mend answer --accept-session: asked, ran: $c2 ran ${ran_tool(s.r, sid)} ${said_tail(o2)}")
                 let back = call(s.port, "GET", "/sessions/$sid", s.r.key, "")?.body

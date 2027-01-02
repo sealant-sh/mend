@@ -16,6 +16,7 @@ nodeproto.a terminal's stop and end say one of the words a terminal ends in
 nodeproto.a truncated, extended or other-version message is refused, never half read
 nodeproto.a turn with any one of its entries replaced still settles on the server, by pkg/session's turn rules; a turn's end told as a notice would never settle, and is caught
 nodeproto.a turn's trace is a traceparent or nothing
+nodeproto.an agent's list: a name shown to people is plain words, an entry that fails is left out and never the list, and the message keeps to its bounds
 nodeproto.each entry the server would refuse goes in its place as one it takes, at the same position, the same each time it is sent
 nodeproto.each reason the node takes from docker, the guest, the agent or a login, too long as it came, goes to the server clipped, and the server takes it
 nodeproto.every message survives encoding and passes its own checks

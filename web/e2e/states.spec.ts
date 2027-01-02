@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { appendEvent, askedFor, askedToPublish, invite, personId, type Session, signInAs, todayAt } from "./api.ts";
+import { appendEvent, askedFor, askedToPublish, invite, keptModels, personId, type Session, signInAs, todayAt } from "./api.ts";
 import { sessionWithChange, sessionWithToolLanding } from "./changes.ts";
 import { githubSession, openPull, pushed } from "./landings.ts";
 import { BUILD_A } from "./builds.ts";
@@ -103,6 +103,48 @@ const deletionAnswer = async (page: Page, id: string, over: Record<string, unkno
     (r) => (r.request().method() === "GET" ? r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: 1, others: [], unsaved: [], lost: "the project and 1 session", code: "c0de", name: "checkout", each: [{ session: "s1", label: "“Fix the cart total” (1c2d3e4f)", lost: "its conversation and its 9 turns, with their checkpoints and diffs", unlanded: true }], ...over }) }) : r.fallback()),
   );
 
+/** A list of an agent's models as the server keeps it for the person, for states its agents aren't run in. */
+const CODEX_MODELS = {
+  agent: "codex",
+  version: "0.180.0",
+  at: "2027-01-02T09:00:00Z",
+  models: [
+    { id: "gpt-5.4", name: "GPT-5.4", efforts: ["low", "medium", "high"], default_effort: "medium", default: true },
+    { id: "gpt-5.4-mini", name: "GPT-5.4 mini", efforts: ["low", "medium"], default_effort: "low", default: false },
+    { id: "gpt-5.3-codex", name: "GPT-5.3 Codex", efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium", default: false },
+  ],
+};
+/** Claude Code's own list, with its longest real names: its "default" entry is our Default, not a second one. */
+const CLAUDE_MODELS = {
+  agent: "claude",
+  version: "2.1.358",
+  at: "2027-01-02T09:00:00Z",
+  models: [
+    { id: "default", name: "Opus", efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "", default: true },
+    { id: "opus[1m]", name: "Opus (1M context)", efforts: ["low", "medium", "high", "xhigh", "max"], default_effort: "", default: false },
+    { id: "sonnet", name: "Sonnet", efforts: ["low", "medium", "high"], default_effort: "", default: false },
+    { id: "haiku", name: "Haiku", efforts: [], default_effort: "", default: false },
+  ],
+};
+/**
+ * What the stand-in agents (pkg/agent/replay) give as they open, as their adapters read it and the
+ * node sends it: Codex's model/list, and Claude's initialize answer, whose default is named by the
+ * model it resolves to.
+ */
+const STANDIN_MODELS = {
+  codex: { version: "0.0.0-replay", models: [
+    { id: "fake-codex", name: "Fake Codex", efforts: ["low", "medium", "high"], default_effort: "medium", default: true },
+    { id: "fake-codex-mini", name: "Fake Codex mini", efforts: ["low"], default_effort: "low", default: false },
+  ] },
+  claude: { version: "0.0.0-replay", models: [
+    { id: "default", name: "Fake Claude", efforts: ["low", "medium", "high"], default_effort: "", default: true },
+    { id: "fake-claude", name: "Fake Claude", efforts: ["low", "medium", "high"], default_effort: "", default: false },
+  ] },
+} as const;
+
+const modelsAre = (page: Page, agent: string, list: unknown) =>
+  page.route((url) => url.pathname === `/agents/${agent}/models`, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(list) }));
+
 /** On a phone, Inbox is home's page: its Running group opened, as the desk's was. */
 const openSidebar = async (page: Page) => {
   await expect(page.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
@@ -116,6 +158,17 @@ const openSidebar = async (page: Page) => {
 const toComposer = async (page: Page) => {
   await page.getByRole("link", { name: "New session" }).click();
   await expect(page.getByRole("heading", { name: "New session" })).toBeVisible();
+};
+
+/** Claude Code, with its longest model name and longest effort chosen, the menus closed. */
+const pickLong = async (page: Page) => {
+  await page.getByRole("button", { name: "Claude Code", exact: true }).click();
+  await page.getByRole("button", { name: /^Model: / }).click();
+  await page.getByRole("menuitemradio", { name: "Opus (1M context)" }).click();
+  await page.getByRole("button", { name: /^Effort: / }).click();
+  await page.getByRole("menuitemradio", { name: "Medium effort" }).click();
+  await expect(page.getByRole("button", { name: "Effort: Medium effort" })).toBeVisible();
+  await page.getByLabel("The first prompt").fill("Round the total to two places");
 };
 
 /** A session with a first prompt: its turn waits for a machine, as the rig has none. */
@@ -391,6 +444,54 @@ const STATES: ReadonlyArray<State> = [
     onPhone: toComposer,
   },
   {
+    name: "home-models",
+    says: "New session: the agent's own list of models, by its names; Default model first, with what it is unless the project sets its own",
+    reach: async ({ page, server, ada }) => {
+      await aProject({ server, ada });
+      await modelsAre(page, "codex", CODEX_MODELS);
+      await signIn(page, server, ada);
+      await page.getByLabel("The first prompt").fill("Add a test for the cart total");
+      await page.getByRole("button", { name: /^Model: / }).click();
+      await expect(page.getByRole("menuitemradio", { name: "GPT-5.4 mini" })).toBeVisible();
+    },
+    onPhone: async (page) => {
+      await page.keyboard.press("Escape");
+      await toComposer(page);
+      await page.getByRole("button", { name: /^Model: / }).click();
+      await expect(page.getByRole("menuitemradio", { name: "GPT-5.4 mini" })).toBeVisible();
+    },
+  },
+  {
+    name: "home-models-none",
+    says: "New session before a first session with the agent: its default, and that the list comes after",
+    reach: async ({ page, server, ada }) => {
+      await aProject({ server, ada });
+      await signIn(page, server, ada);
+      await page.getByRole("button", { name: /^Model: / }).click();
+      await expect(page.getByText("The list of Codex's models comes after your first session with it.")).toBeVisible();
+    },
+    onPhone: async (page) => {
+      await page.keyboard.press("Escape");
+      await toComposer(page);
+      await page.getByRole("button", { name: /^Model: / }).click();
+      await expect(page.getByText("The list of Codex's models comes after your first session with it.")).toBeVisible();
+    },
+  },
+  {
+    name: "home-models-long",
+    says: "New session with the longest real names chosen: the buttons cut them, and Start session stays put",
+    reach: async ({ page, server, ada }) => {
+      await aProject({ server, ada });
+      await modelsAre(page, "claude", CLAUDE_MODELS);
+      await signIn(page, server, ada);
+      await pickLong(page);
+    },
+    onPhone: async (page) => {
+      await toComposer(page);
+      await pickLong(page);
+    },
+  },
+  {
     name: "home-start-failed",
     says: "New session: the server failed, and the prompt is kept",
     reach: async ({ page, server, ada }) => {
@@ -620,6 +721,73 @@ const STATES: ReadonlyArray<State> = [
       await expect(page.getByRole("article", { name: "Turn 1" })).toContainText("Ran on gpt-5.4, medium effort.");
       await expect(page.getByRole("article", { name: "Turn 2" })).not.toContainText("Ran on");
       await expect(page.getByRole("article", { name: "Turn 3" })).toContainText("Ran on gpt-5.4-safe, high effort. Asked for gpt-5.4.");
+    },
+  },
+  {
+    name: "session-models",
+    says: "The composer's model and effort: the session's own, and only the efforts the chosen model takes",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      await modelsAre(page, "codex", CODEX_MODELS);
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total", model: "gpt-5.4", effort: "high" })).body.id;
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("button", { name: "Model: GPT-5.4" })).toBeVisible();
+      await page.getByRole("button", { name: "Effort: High effort" }).click();
+      await expect(page.getByRole("menuitemradio", { name: "Low effort" })).toBeVisible();
+    },
+  },
+  {
+    name: "session-models-standin-codex",
+    says: "The composer with the list the stand-in Codex gives, kept for the session's owner and read through GET /agents/codex/models",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total", agent: "codex" })).body.id;
+      keptModels(pg, server, sid, STANDIN_MODELS.codex.version, STANDIN_MODELS.codex.models);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("button", { name: /^Model: / }).click();
+      await expect(page.getByRole("menuitemradio", { name: "Fake Codex mini" }).first()).toBeVisible();
+    },
+  },
+  {
+    name: "session-models-standin-claude",
+    says: "The composer with the list the stand-in Claude Code gives, kept for the session's owner and read through GET /agents/claude/models",
+    reach: async ({ page, server, ada, pg }) => {
+      const { op, id } = await aProject({ server, ada });
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total", agent: "claude" })).body.id;
+      keptModels(pg, server, sid, STANDIN_MODELS.claude.version, STANDIN_MODELS.claude.models);
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("button", { name: /^Model: / }).click();
+      await expect(page.getByRole("menuitemradio", { name: "Fake Claude" }).first()).toBeVisible();
+    },
+  },
+  {
+    name: "session-models-long",
+    says: "The composer with the longest real names: cut with an ellipsis, and send never moves or wraps",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      await modelsAre(page, "claude", CLAUDE_MODELS);
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total", agent: "claude", model: "opus[1m]", effort: "medium" })).body.id;
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await expect(page.getByRole("button", { name: "Model: Opus (1M context)" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Effort: Medium effort" })).toBeVisible();
+      await page.getByLabel("Message to the agent").fill("Round the total to two places");
+    },
+  },
+  {
+    name: "session-models-off-list",
+    says: "A choice the list doesn't hold (typed in the CLI, or gone since): shown by its name, ticked",
+    reach: async ({ page, server, ada }) => {
+      const { op, id } = await aProject({ server, ada });
+      await modelsAre(page, "codex", CODEX_MODELS);
+      const sid = (await op.post<{ id: string }>("/sessions", { project_id: id, title: "Fix the cart total", model: "gpt-5.2-old", effort: "high" })).body.id;
+      await signIn(page, server, ada);
+      await page.goto(`${server.url}/s/${sid}`);
+      await page.getByRole("button", { name: "Model: gpt-5.2-old" }).click();
+      await expect(page.getByRole("menuitemradio", { name: "gpt-5.2-old" })).toHaveAttribute("aria-checked", "true");
     },
   },
   {

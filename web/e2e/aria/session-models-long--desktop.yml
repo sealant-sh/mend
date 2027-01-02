@@ -1,0 +1,47 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- status
+- button "Done 1"
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the cart total" [level=1]
+  - button "Rename the session"
+  - paragraph: checkout · Claude Code
+  - status
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+    - tab "Saves"
+    - tab "Terminal"
+  - tabpanel "Conversation":
+    - paragraph: No prompts yet. Send the first below.
+    - paragraph
+  - textbox "Message to the agent":
+    - /placeholder: Reply to the agent
+    - text: Round the total to two places
+  - text: Claude Code
+  - 'button "Model: Opus (1M context)"': Opus (1M context)
+  - 'button "Effort: Medium effort"': Medium effort
+  - button "Send"

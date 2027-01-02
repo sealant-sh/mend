@@ -22,8 +22,9 @@ namespace nodeproto
 /// project (`Run.repos`), which a node before it would bring in only the first of
 /// (docs/blood-repositories.md). 29: a start's steps (`ToServer.Step`), which a server before it
 /// would not take. 30: a turn's model and effort (`Run.model`, `Run.effort`, `Run.named`) and what
-/// it ran on (`Body.Ran`): a node before it would run every turn on the agent's default.
-pub const VERSION: u8 = 30
+/// it ran on (`Body.Ran`): a node before it would run every turn on the agent's default. 32: an
+/// agent's own list of models (`ToServer.Models`), which a server before it could not read.
+pub const VERSION: u8 = 32
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
@@ -226,6 +227,10 @@ pub enum ToServer {
     /// Terminal `id` of the session ended on this machine with nobody attached (`why`: `unattached`,
     /// `idle`, `stopped`, `exit`): its place is free.
     TerminalEnded { session: str, id: str, why: str }
+    /// The list of models the session's agent gave for its login as it opened, and its version:
+    /// each entry already held to `model_option_ok`, at most `MAX_MODEL_OPTIONS`. The server keeps
+    /// it for the session's owner, never for anyone else.
+    Models { session: str, agent: str, version: str = "", models: Vec<ModelOption> = [] }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
@@ -427,6 +432,17 @@ pub struct NetHost {
 /// `agent_own` names the agent that calls it by itself (`"claude"`, `"codex"`), as the node's own
 /// table of what each agent calls says (`agent_hosts.blood`), or is "": a mark for the words and
 /// the console, never a reason to leave anything out.
+/// One model of an agent's own list: its id, its name for people, the efforts it takes, its own
+/// effort, and whether the agent runs it when nothing is named. Words from the agent.
+@derive(bind.Pack, Eq, Show)
+pub struct ModelOption {
+    pub id: str
+    pub name: str
+    pub efforts: Vec<str> = []
+    pub default_effort: str = ""
+    pub default: bool = false
+}
+
 @derive(bind.Pack, Eq, Show)
 pub struct RefusedHost {
     pub host: str = ""

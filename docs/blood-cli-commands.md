@@ -73,6 +73,7 @@ from `--password-file`, a code from `--confirm`. No test puts one on a command l
 | `logins` | `--json` | | S | lines | cli rows S |
 | `logins remove codex\|claude` | | | S | | cli rows S |
 | `logins remove github\|gitlab` | `--host` | | F | | a pull request on GitHub from a landing |
+| `models codex\|claude` | `--json` | | N | lines | cli rows N |
 | `members remove` | | | S | | cli rows S |
 | `members reset` | | | S | | cli rows S |
 | `members role owner\|member` | | | S | | cli rows S |

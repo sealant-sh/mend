@@ -1,0 +1,53 @@
+- paragraph: Mend
+- paragraph: HOST
+- list "Pages":
+  - listitem:
+    - link "Home":
+      - /url: /
+  - listitem:
+    - link "Projects":
+      - /url: /p
+  - listitem:
+    - link "Machines":
+      - /url: /m
+- textbox "Search sessions":
+  - /placeholder: Search
+- link "New session":
+  - /url: /
+- group "Which sessions":
+  - button "All projects" [pressed]
+  - button "Mine"
+- status
+- button "Done 1"
+- list:
+  - listitem:
+    - link "Settings":
+      - /url: /settings
+- button "Ada Lovelace ada , account menu"
+- main:
+  - heading "Fix the cart total" [level=1]
+  - button "Rename the session"
+  - paragraph: checkout · Codex
+  - status
+  - text: Idle
+  - tablist "What to show":
+    - tab "Conversation" [selected]
+    - tab "Change"
+    - tab "Saves"
+    - tab "Terminal"
+  - tabpanel "Conversation":
+    - paragraph: No prompts yet. Send the first below.
+    - paragraph
+  - textbox "Message to the agent":
+    - /placeholder: Reply to the agent
+  - text: Codex
+  - 'button "Model: gpt-5.2-old" [expanded]': gpt-5.2-old
+  - 'menu "Model: gpt-5.2-old"':
+    - group:
+      - menuitemradio "Default model GPT-5.4, unless the project sets its own"
+      - menuitemradio "GPT-5.4"
+      - menuitemradio "GPT-5.4 mini"
+      - menuitemradio "GPT-5.3 Codex"
+      - menuitemradio "gpt-5.2-old" [checked]
+  - 'button "Effort: High effort"': High effort
+  - button "Send" [disabled]

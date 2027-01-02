@@ -66,6 +66,18 @@ export const appendEvent = (pg: Postgres, server: Server, sid: string, turn: str
   );
 };
 
+/**
+ * An agent's list kept for session `sid`'s owner as the server keeps what its node sends
+ * (`store.keep_models`): the rig has no node, so no agent gives one here.
+ */
+export const keptModels = (pg: Postgres, server: Server, sid: string, version: string, models: unknown): void => {
+  const json = JSON.stringify(models).replace(/'/g, "''");
+  pg.sql(
+    server.db,
+    `INSERT INTO agent_models (person_id, agent, version, models) SELECT owner_id, agent, '${version}', '${json}'::jsonb FROM sessions WHERE id = '${sid}' ON CONFLICT (person_id, agent) DO UPDATE SET version = EXCLUDED.version, models = EXCLUDED.models, at = now()`,
+  );
+};
+
 /** Turn `turn` settled as the server settles it: its event, and its row. */
 export const settle = (pg: Postgres, server: Server, sid: string, turn: string, outcome: "completed" | "failed" | "interrupted" = "completed"): void => {
   appendEvent(pg, server, sid, turn, "turn.settled", { turn_id: turn, outcome });

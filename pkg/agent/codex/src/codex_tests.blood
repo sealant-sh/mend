@@ -18,7 +18,7 @@ priv fn ready() -> State needs { std.r#test.Asserts } fails { Error } {
     let req = s.start_thread("/workspace")?
     assert req.id == 1
     let out = replay(mut s, session_fixture())
-    assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }]
+    assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }, fixture_list()]
     assert (out.bytes.to_str() ?? "") == "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/workspace\"}}\n{\"id\":3,\"method\":\"model/list\",\"params\":{}}\n"
     s
 }
@@ -85,7 +85,7 @@ test "resume transcript opens the requested thread without replaying historical 
     let s = fresh()
     assert s.resume_thread("thread-1", "/workspace")?.id == 1
     let out = replay(mut s, resume_fixture())
-    assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }]
+    assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }, fixture_list("")]
     assert (out.bytes.to_str() ?? "") == "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"thread/resume\",\"params\":{\"threadId\":\"thread-1\",\"cwd\":\"/workspace\",\"excludeTurns\":true}}\n{\"id\":3,\"method\":\"model/list\",\"params\":{}}\n"
     assert s.start_turn("next")?.id == 4
 }

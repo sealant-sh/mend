@@ -141,6 +141,14 @@ test "connect and logins take a forge, and its host" {
     assert refused(["logins", "remove", "bitbucket"]) == "logins remove takes one of codex, claude, github or gitlab."
 }
 
+test "models takes one agent" {
+    assert parsed(["models", "codex"])? == Cmd.Models { agent: "codex", json: false }
+    assert parsed(["models", "claude", "--json"])? == Cmd.Models { agent: "claude", json: true }
+    assert refused(["models"]) == "models takes codex or claude."
+    assert refused(["models", "gemini"]) == "models takes codex or claude."
+    assert refused(["models", "codex", "claude"]) == "models takes codex or claude."
+}
+
 test "project git takes an answer, a project and perhaps one repository" {
     assert parsed(["project", "git", "allow", "web"])? == Cmd.ProjectGit { project: "web", answer: "allow", repository: "" }
     assert parsed(["project", "git", "without", "web", "--repository", "https://github.com/acme/app.git"])? == Cmd.ProjectGit { project: "web", answer: "without", repository: "https://github.com/acme/app.git" }

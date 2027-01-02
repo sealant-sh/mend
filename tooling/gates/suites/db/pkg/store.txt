@@ -89,6 +89,7 @@ store.a workspace that never held its worktree, which its node keeps for good, i
 store.a workspace's machine is said by its name, and a discard finds it by that name or its id
 store.after a restore with touches from the future, old cursors are stale and a new one does not send those rows at every look
 store.an agent's call of land starts one landing, asks once, takes only yes or no, and knows what was declined in its turn
+store.an agent's list of models is its session's owner's, from the node the session is on, the newest kept, and read by them alone
 store.an empty install's first person is the operator and owns an organization of their own, and the next is neither
 store.an export says each state it moves to in its session's record, once, and one asked again under its operation id is the one there
 store.an export that ended without the work holds no discard, and a discarded workspace has nothing to export

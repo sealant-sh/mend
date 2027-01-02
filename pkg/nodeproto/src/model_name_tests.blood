@@ -9,3 +9,42 @@ test "what a turn runs on is shown only as a plain name: Claude Code's brackets,
     assert told(Body.Ran { model: "a\nb", effort: "" }, 7) == Told.Instead { body: .Ran { model: "", effort: "" }, says: false }
     assert Body.Ran { model: "a\nb", effort: "" }.problem() is .Some(_)
 }
+
+priv fn lows(n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0u64..n { out.push("low") }
+    out
+}
+
+test "an agent's list: a name shown to people is plain words, an entry that fails is left out and never the list, and the message keeps to its bounds" {
+    assert shown_name_ok("Opus (1M context)") && shown_name_ok("GPT-5.3 Codex") && shown_name_ok("Sonnet · fast")
+    assert !shown_name_ok("") && !shown_name_ok("   ") && !shown_name_ok("x".repeat(MAX_MODEL_SHOWN + 1))
+    assert !shown_name_ok("a\nb") && !shown_name_ok("a\u{7f}") && !shown_name_ok("a\u{85}b") && !shown_name_ok("evil\u{202e}txt") && !shown_name_ok("x\u{2066}y")
+    let good = ModelOption { id: "opus[1m]", name: "Opus (1M context)", efforts: ["low", "max"], default_effort: "" }
+    assert model_option_ok(good)
+    let bad: Vec<ModelOption> = [
+        ModelOption { id: "", name: "Nothing" },
+        ModelOption { id: "a b", name: "Spaced" },
+        ModelOption { id: "ok", name: "bell\u{7}" },
+        ModelOption { id: "ok2", name: "Ok", efforts: [""] },
+        ModelOption { id: "ok3", name: "Ok", efforts: ["x\ty"] },
+        ModelOption { id: "ok4", name: "Ok", default_effort: "very high" },
+        ModelOption { id: "ok5", name: "Ok", efforts: lows(MAX_MODEL_EFFORTS + 1) },
+    ]
+    for b in bad { assert !model_option_ok(b) }
+    // The bad ones go, the good one stays, and a repeated id is its first.
+    let list: Vec<ModelOption> = [good.clone()]
+    for b in bad { list.push(b.clone()) }
+    list.push(ModelOption { id: "opus[1m]", name: "Again" })
+    assert model_options(list) == [good.clone()]
+    let many: Vec<ModelOption> = []
+    for i in 0u64..(MAX_MODEL_OPTIONS + 5) { many.push(ModelOption { id: "m$i", name: "M $i" }) }
+    assert model_options(many).len() == MAX_MODEL_OPTIONS
+    let session = "0b9f3f8e-7c2e-4f1a-9d3b-2a6c1e5f7a90"
+    assert ToServer.Models { session: session.clone(), agent: "codex", version: "0.180.0", models: [good.clone()] }.problem() is .None
+    assert ToServer.Models { session: session.clone(), agent: "codex", models: [] }.problem() is .None
+    assert ToServer.Models { session: session.clone(), agent: "gemini", models: [] }.problem() is .Some("models")
+    assert ToServer.Models { session: "nope", agent: "claude", models: [] }.problem() is .Some("models")
+    assert ToServer.Models { session: session.clone(), agent: "claude", version: "2.1 beta", models: [] }.problem() is .Some("models")
+    assert ToServer.Models { session: session.clone(), agent: "claude", models: [ModelOption { id: "x", name: "a\nb" }] }.problem() is .Some("models")
+}

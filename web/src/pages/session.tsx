@@ -18,6 +18,7 @@ import { GitConsent } from "#/components/git-consent.tsx";
 import { useInbox } from "#/components/inbox-provider.tsx";
 import { PhoneBack, PhoneBackBar } from "#/components/phone-tabs.tsx";
 import { NotFoundScreen, QueryError, QueryPending } from "#/components/route-screens.tsx";
+import { type Choice, ModelPicker } from "#/components/model-picker.tsx";
 import { SessionTitle } from "#/components/session-name.tsx";
 import { lumpOf } from "#/components/sidebar-inbox.tsx";
 import { busy, type Conversation, oldestOpen, type Turn } from "#/lib/conversation.ts";
@@ -372,6 +373,12 @@ function Composer({ s, person, conversation }: { readonly s: SessionSummary; rea
   const stopping = target?.phase === "stopping";
   const takeBack = target?.phase === "queued";
   const wide = useWide();
+  // What its next turn runs on: the session's, as its start or latest prompt chose, until the
+  // person picks another here; a prompt sends only what changed.
+  const detail = useQuery({ queryKey: ["session", s.id], queryFn: () => read(getSession(s.id)), retry: false });
+  const current: Choice = { model: detail.data?.session.model ?? "", effort: detail.data?.session.effort ?? "" };
+  const [picked, setPicked] = useState<Choice | null>(null);
+  const choice = picked ?? current;
 
   const send = async (value: string) => {
     const t = value.trim();
@@ -381,11 +388,17 @@ function Composer({ s, person, conversation }: { readonly s: SessionSummary; rea
     setOp({ text: value, id });
     setPending(true);
     setFailure(null);
-    const r = await sendPrompt(s.id, t, id);
+    const changed = { ...(choice.model === current.model ? {} : { model: choice.model }), ...(choice.effort === current.effort ? {} : { effort: choice.effort }) };
+    const r = await sendPrompt(s.id, t, id, changed);
     setPending(false);
     if (r.ok) {
       setText("");
       setOp(null);
+      // Now the session's own: read again, and shown as it is.
+      if (picked !== null) {
+        setPicked(null);
+        void detail.refetch();
+      }
       return;
     }
     setFailure(failureWords(r.failure, "Sending the prompt"));
@@ -429,6 +442,7 @@ function Composer({ s, person, conversation }: { readonly s: SessionSummary; rea
         label="Message to the agent"
         placeholder={running ? "Queue the next prompt" : "Reply to the agent"}
         harness={AGENT_NAMES[s.agent] ?? s.agent}
+        model={<ModelPicker agent={s.agent} value={choice} onChange={setPicked} size={wide ? "default" : "touch"} compact={!wide} disabled={pending} />}
         value={text}
         onValueChange={(next) => {
           if (submitted.current && next === "") {

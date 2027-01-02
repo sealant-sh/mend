@@ -449,11 +449,61 @@ priv fn control_reply(mut s: State, r: std.json.DocNode, mut out: Output) fails 
     s.opening = .None
     if optional_text(r, "subtype") == "success" {
         s.ready = true
+        if r.get("response") is .Some(a) && a.is_object() && a.get("models") is .Some(list) && list.is_array() {
+            out.events.push(.ModelsListed { version: optional_text(a, "claude_code_version"), models: listed(list) })
+        }
         out.events.push(.SessionReady { thread_id: s.session.clone() })
     } else {
         let why = optional_text(r, "error")
         protocol(mut out, .Some(open), if why.is_empty() { "Claude refused to open the conversation" } else { why })
     }
+}
+
+/// Claude's own list from its `initialize` answer: each model by its `value` and `displayName`, the
+/// efforts it takes. Its `default` entry is named by the model it resolves to ("Opus"), as the
+/// entry's own name says only that it is the default; an entry that cannot be read is left out.
+priv fn listed(list: std.json.DocNode) -> Vec<agent.ListedModel> {
+    let out: Vec<agent.ListedModel> = []
+    let it = list.elems()
+    while it.next(list) is .Some(m) {
+        if out.len() >= agent.MAX_LISTED { break }
+        if !m.is_object() { continue }
+        let id = optional_text(m, "value")
+        if id.is_empty() { continue }
+        let own = optional_text(m, "displayName")
+        let default = id == "default"
+        let name = if default { resolved_name(list, optional_text(m, "resolvedModel")) ?? own } else { own }
+        out.push(agent.ListedModel { id: id.clone(), name: if name.is_empty() { id.clone() } else { name }, efforts: efforts_of(m), default })
+    }
+    out
+}
+
+/// The name of the list's other entry that resolves to `model`, where there is one.
+priv fn resolved_name(list: std.json.DocNode, model: str) -> Option<str> {
+    if model.is_empty() { return .None }
+    let it = list.elems()
+    while it.next(list) is .Some(m) {
+        if !m.is_object() || optional_text(m, "value") == "default" { continue }
+        if optional_text(m, "resolvedModel") == model {
+            let n = optional_text(m, "displayName")
+            if !n.is_empty() { return .Some(n) }
+        }
+    }
+    .None
+}
+
+/// The efforts a model takes: its `supportedEffortLevels` that read, none where it takes no effort.
+priv fn efforts_of(m: std.json.DocNode) -> Vec<str> {
+    let out: Vec<str> = []
+    if m.get("supportsEffort") is .Some(e) && e.as_bool() == .Some(false) { return out }
+    let .Some(levels) = m.get("supportedEffortLevels") else { return out }
+    if !levels.is_array() { return out }
+    let it = levels.elems()
+    while it.next(levels) is .Some(l) {
+        if out.len() >= agent.MAX_EFFORTS { break }
+        if l.as_str() is .Some(v) && !v.is_empty() { out.push(v) }
+    }
+    out
 }
 
 /// What a tool is, by its name.

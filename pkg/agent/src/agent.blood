@@ -86,6 +86,22 @@ pub enum Answer {
     Reply { answers: Vec<(str, str)> }
 }
 
+/// One model of an agent's own list, by the names the agent gives it: `efforts` the ones it takes,
+/// `default_effort` its own ("" where the agent does not say), `default` the one it runs on when
+/// nothing is named. Words from the agent: the node checks them before they leave.
+@derive(Eq, Show)
+pub struct ListedModel {
+    pub id: str
+    pub name: str
+    pub efforts: Vec<str> = []
+    pub default_effort: str = ""
+    pub default: bool = false
+}
+
+/// The most models of an agent's list kept, and the most efforts of each.
+pub const MAX_LISTED: u64 = 200
+pub const MAX_EFFORTS: u64 = 16
+
 @derive(Eq, Show)
 pub enum Event {
     SessionReady { thread_id: str }
@@ -101,6 +117,9 @@ pub enum Event {
     /// The model and effort turn `turn_id` runs on, as the agent says it: the latest replaces the
     /// earlier ones. `effort` is "" where the agent does not say it.
     ModelRan { turn_id: str, model: str, effort: str }
+    /// The agent's own list of models for this login, as it opens, and its version ("" where it
+    /// does not say): at most `MAX_LISTED`, each with at most `MAX_EFFORTS` efforts.
+    ModelsListed { version: str, models: Vec<ListedModel> }
     TurnEnded { request_id: u64, turn_id: str, outcome: Outcome }
     /// The agent said no to the start of a turn, in an answer it gave to that request: it has
     /// the prompt and will not run it. Never what an answer that could not be read means.

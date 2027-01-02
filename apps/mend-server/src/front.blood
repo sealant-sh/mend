@@ -743,6 +743,21 @@ priv fn answer(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs 
             json_reply(200, api.StoreBytes { bytes: z.bytes, captures: z.captures, packs: z.packs, deleting: z.deleting })
         },
         .Recover => not_found(),
+        // The caller's own newest list of an agent's models; empty before their first session with it.
+        .AgentModels => {
+            if id != "codex" && id != "claude" { return not_found() }
+            let .Some(g) = g else { return not_found() }
+            let .Some(row) = store.agent_models(g, id)? else { return json_reply(200, api.AgentModels { agent: id.clone() }) }
+            // The server wrote the row: one it cannot read is its own fault, never an empty list.
+            let models = match try std.json.decode<Vec<api.ModelChoice>>(row.models) {
+                .Ok(m) => m,
+                .Err(_) => {
+                    std.Log.log(.Error, "server.request", "a person's list of an agent's models could not be read", [.Str(telemetry.ERROR_KIND, "models_unreadable"), .Str(telemetry.ERROR_PLACE, "front.agent_models")])
+                    return error_reply(500, "internal", "the list of models could not be read")
+                },
+            }
+            json_reply(200, api.AgentModels { agent: id.clone(), version: row.version, at: row.at, models })
+        },
         .RenameSession => {
             let d = match move read_body<api.RenameDraft>(req) { .Ok(d) => d, .Err(refusal) => return refusal }
             let problem = d.problem()

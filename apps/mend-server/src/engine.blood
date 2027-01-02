@@ -618,6 +618,10 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
             if !e.links[i].hello { fail Broke { why: "a refusal before its hello" } }
             on_refused(mut e, i, session, hosts, dropped)?
         },
+        .Models { session, agent, version, models } => {
+            if !e.links[i].hello { fail Broke { why: "a list of models before its hello" } }
+            on_models(e, i, session, agent, version, models)?
+        },
         .TerminalRefused { session, id, why, att } => {
             // Only the node the terminal was asked of may refuse it, and only the attach it names.
             let node = e.links[i].node.clone()
@@ -636,6 +640,19 @@ priv fn on_message(mut e: Engine, i: u64, m: nodeproto.ToServer) needs { std.Log
             }
         },
         .Beat => {},
+    }
+}
+
+/// The list of models a session's agent gave as it opened, kept as the newest of that agent for
+/// the session's owner: never for anyone else, and only from the node the session is on.
+priv fn on_models(e: Engine, i: u64, session: str, agent: str, version: str, models: Vec<nodeproto.ModelOption>) needs { std.Log, sql.Db } fails { sql.Error } {
+    let node = e.links[i].node.clone()
+    let list: Vec<api.ModelChoice> = []
+    for m in models { list.push(api.ModelChoice { id: m.id.clone(), name: m.name.clone(), efforts: m.efforts.clone(), default_effort: m.default_effort.clone(), default: m.default }) }
+    if store.keep_models(session, node, agent, version, std.json.encode(list))? {
+        std.Log.log(.Info, "server.models", "a session's agent listed ${models.len()} model(s) for its owner", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.NODE_ID, node), .Str(telemetry.VERSION, version), .Uint(telemetry.COUNT, models.len())])
+    } else {
+        std.Log.log(.Debug, "server.models", "a list of models for a session gone, of another agent or on another machine was not kept", [.Str(telemetry.SESSION_ID, session), .Str(telemetry.NODE_ID, node)])
     }
 }
 

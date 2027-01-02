@@ -1,0 +1,29 @@
+namespace store
+
+// Each person's newest list of an agent's models (migration agent_models): kept as the node says
+// the agent gave it in one of their sessions, and read by the person alone.
+
+/// A person's list of an agent's models: `models` is `[api.ModelChoice]` as JSON.
+@derive(sql.Row, Eq, Show)
+pub struct AgentModelsRow {
+    pub version: str
+    pub at: str
+    pub models: str
+}
+
+/// Keeps `models` (`[api.ModelChoice]` as JSON, checked) as the newest list of `agent`'s models for
+/// the owner of session `session_id`, the session's agent: node `node`, the one the session is on,
+/// said the agent gave it there. False when the session is gone, of another agent, or elsewhere.
+pub fn keep_models(session_id: str, node: str, agent: str, version: str, models: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let kept = sql"INSERT INTO agent_models (person_id, agent, version, models) SELECT s.owner_id, s.agent, $version, $models::jsonb FROM sessions s WHERE s.id = $session_id::uuid AND s.agent = $agent AND s.node_id = $node AND s.deleted_at IS NULL ON CONFLICT (person_id, agent) DO UPDATE SET version = EXCLUDED.version, models = EXCLUDED.models, at = now() RETURNING person_id::text".scalar_opt<str>()?
+    kept.is_some()
+}
+
+/// `g`'s person's newest list of `agent`'s models, if their agent ever gave one (`ListLogins`:
+/// what is theirs alone).
+pub fn agent_models(g: access.Grant, agent: str) -> Option<AgentModelsRow> needs { sql.Db } fails { sql.Error } {
+    if g.action() != access.Action.ListLogins { return .None }
+    let person = g.person()
+    let select = "SELECT m.version, ${iso("m.at")} AS at, m.models::text AS models FROM agent_models m"
+    sql"${sql.frag(select)} WHERE m.person_id = $person::uuid AND m.agent = $agent".query_opt<AgentModelsRow>()?
+}

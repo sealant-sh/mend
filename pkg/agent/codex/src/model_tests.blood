@@ -55,7 +55,7 @@ test "a resumed thread of a session that chose before is ready only once the lis
     let opened = feed_text(mut s, "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\",\"turns\":[]},\"model\":\"gpt-5.4-mini\",\"reasoningEffort\":\"low\"}}\n")
     assert opened.events.is_empty()
     let listed = feed_text(mut s, "${models_line()}\n")
-    assert listed.events == [agent.Event.SessionReady { thread_id: "thread-1" }]
+    assert listed.events == [fixture_list(""), agent.Event.SessionReady { thread_id: "thread-1" }]
     let back = s.start_turn("default, please")?
     assert sent(back, "model") == "gpt-5.4" && sent(back, "effort") == "medium"
 }
@@ -118,6 +118,37 @@ test "what runs is what Codex says: the thread's settings for the turn running, 
 }
 
 /// The list fixtures_tests.blood's session answers with: its third line.
+/// The list session_fixture's `model/list` answer gives a person to pick among.
+priv fn fixture_list(version: str = "0.180.0") -> agent.Event {
+    .ModelsListed { version: version.clone(), models: [
+        agent.ListedModel { id: "gpt-5.4", name: "GPT-5.4", efforts: ["low", "medium", "high"], default_effort: "medium", default: true },
+        agent.ListedModel { id: "gpt-5.4-mini", name: "GPT-5.4 mini", efforts: ["low"], default_effort: "low", default: false },
+    ] }
+}
+
+test "the list a person picks among: hidden models left out, an entry's unreadable parts left out, and Codex's version from its user agent" {
+    let s = fresh()
+    let _ = s.start_thread("/workspace")?
+    let head = "{\"id\":1,\"result\":{\"userAgent\":\"codex_cli_rs/0.180.0 (Linux 6.18; x86_64) terminal\"}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\",\"turns\":[]},\"model\":\"gpt-5.4\"}}\n"
+    let list = "{\"id\":3,\"result\":{\"data\":[{\"id\":\"gpt-5.4\",\"model\":\"gpt-5.4\",\"displayName\":\"GPT-5.4\",\"isDefault\":true,\"defaultReasoningEffort\":\"medium\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":7},\"high\",{\"reasoningEffort\":\"high\"}]},{\"id\":\"secret-1\",\"model\":\"secret-1\",\"displayName\":\"Secret\",\"hidden\":true},{\"id\":\"x\",\"model\":\"gpt-5.3-codex\",\"displayName\":42,\"supportedReasoningEfforts\":\"all\"}]}}\n"
+    let out = feed_text(mut s, "$head$list")
+    let want: agent.Event = .ModelsListed { version: "0.180.0", models: [
+        agent.ListedModel { id: "gpt-5.4", name: "GPT-5.4", efforts: ["low", "high"], default_effort: "medium", default: true },
+        agent.ListedModel { id: "gpt-5.3-codex", name: "gpt-5.3-codex", efforts: [], default_effort: "", default: false },
+    ] }
+    assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }, want]
+    // A hidden model is Codex's all the same: a turn may still name it.
+    let t = s.start_turn("hello", "secret-1", "")?
+    assert sent(t, "model") == "secret-1"
+}
+
+test "an initialize answer with no version in its user agent says none" {
+    let s = fresh()
+    let _ = s.start_thread("/workspace")?
+    let out = feed_text(mut s, "{\"id\":1,\"result\":{\"userAgent\":\"stand-in\"}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\",\"turns\":[]}}}\n{\"id\":3,\"result\":{\"data\":[]}}\n")
+    assert out.events == [agent.Event.SessionReady { thread_id: "thread-1" }, agent.Event.ModelsListed { version: "", models: [] }]
+}
+
 priv fn models_line() -> str {
     let n: u64 = 0
     for l in session_fixture().lines() {
