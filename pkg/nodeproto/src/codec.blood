@@ -234,6 +234,7 @@ pub fn ToServer.problem(m: ToServer) -> Option<str> {
         },
         .Know { session, turn, .. } => if is_uuid(session) && is_uuid(turn) { .None } else { .Some("id") },
         .NetworkAt { session, why, .. } => if is_uuid(session) && why.len() <= MAX_REASON { .None } else { .Some("network") },
+        .Step { session, turn, step, name, at, of } => if is_uuid(session) && is_uuid(turn) && (step == "workspace" || step == "code" || step == "agent") && name.len() <= MAX_REASON && at <= of && of <= 64 { .None } else { .Some("step") },
         .Refused { session, hosts, dropped } => {
             // Nothing to say is no message: some hosts, or only that more did not fit.
             if !is_uuid(session) || (hosts.is_empty() && dropped == 0) || hosts.len() > MAX_REFUSED_HOSTS { return .Some("refused") }

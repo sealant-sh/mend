@@ -712,6 +712,7 @@ priv fn take_up(up: std.sync.Channel<Up>, forgot: std.sync.Channel<str>, mut d: 
                 d.terminals = kept
             },
             .NetworkAt { session, serial, why, running } => d.answers.push(.NetworkAt { session, serial, why, running }),
+            .Step { session, turn, step, name, at, of } => d.answers.push(.Step { session, turn, step, name, at, of }),
             .Refused { session, hosts, dropped } => d.answers.push(.Refused { session, hosts, dropped }),
             .Idle { slot, gen, seen } => {
                 let .Some(seat) = d.seats.get_view(slot) else { continue }

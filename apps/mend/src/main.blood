@@ -1079,6 +1079,29 @@ priv struct Printer {
     clean: Clean
     any: bool
     last: u8
+    /// Standard error is a terminal: a start's step is one line there, replaced by the next.
+    err_tty: bool = false
+    /// A step's line is on standard error, with nothing after it yet.
+    stepping: bool = false
+}
+
+/// Shows a start's step: on a terminal in place of the step before, piped on a line of its own.
+priv fn Printer.step(mut r: Printer, words: str) needs { std.sys.Stdio } {
+    if !r.err_tty {
+        say("${clean_text(words)}…")
+        return
+    }
+    r.end_line()
+    // A standard error that is gone shows nothing, and a step is only for showing.
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r\x1b[Kmend: ${clean_text(words)}…").view_of()) ?? ()
+    r.stepping = true
+}
+
+/// Takes a step's line off the terminal, so what follows starts where it was.
+priv fn Printer.unstep(mut r: Printer) needs { std.sys.Stdio } {
+    if !r.stepping { return }
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r\x1b[K").view_of()) ?? ()
+    r.stepping = false
 }
 
 priv fn Printer.put(mut r: Printer, text: str) needs { std.sys.Stdio } {
@@ -1138,7 +1161,7 @@ priv enum Leg {
 /// Follows turn `f.turn_id` to its end, reconnecting after the last event seen whenever the
 /// connection drops, until `MEND_RECONNECT_SECONDS` pass without the server.
 priv fn follow(mut io: Io, at: Endpoint, mut f: Follow, short: str, json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
-    let out = Printer { tty: std.sys.Stdio.is_tty(1) && !json, clean: Clean {}, any: false, last: 0 }
+    let out = Printer { tty: std.sys.Stdio.is_tty(1) && !json, clean: Clean {}, any: false, last: 0, err_tty: std.sys.Stdio.is_tty(2) && !json }
     let retry = Retry { give_up_ms: reconnect_ms() }
     loop {
         let opened = try open_events(mut io, at, f.session_id, f.last_seq)
@@ -1250,7 +1273,10 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
             }
             // With --json it went out as it came, above; nothing after it does.
             if seen is .Broken { kind, why, seq } { return .Broken { kind: kind.clone(), why: why.clone(), seq } }
+            // A step's line gives way to anything said after it.
+            if !(seen is .Step) && !(seen is .Usage) { out.unstep() }
             match seen {
+                .Step { words } => if !json { out.step(words) },
                 .Text { text } => if !json { out.put(text) },
                 .Stopping => if !json {
                     out.end_line()
@@ -1303,7 +1329,10 @@ priv fn read_leg(mut io: Io, mut events: Events, mut f: Follow, mut out: Printer
                 _ => (),
             }
         }
-        if got is .Ended { why } { return .Lost { why: why.clone() } }
+        if got is .Ended { why } {
+            out.unstep()
+            return .Lost { why: why.clone() }
+        }
     }
 }
 

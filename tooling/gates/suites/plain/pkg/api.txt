@@ -14,6 +14,7 @@ api.a repository URL that holds a login is refused, and one that names only a us
 api.a repository that needs a Git login, or moved, is said with what to do, and the command on its own
 api.a resize is the one control a client sends, within the bounds
 api.a size is from 1 to the bounds, and each side says which is wrong
+api.a start's steps in a person's words: which repository of how many only when there are several
 api.a terminal's id is 16 lowercase hex characters
 api.a ticket is 64 lowercase hex characters, and is found only beside the terminal's protocol
 api.a uuid is checked by shape

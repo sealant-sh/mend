@@ -70,6 +70,8 @@ export interface Turn {
   readonly items: ReadonlyMap<string, Item>;
   readonly requests: ReadonlyMap<string, Request>;
   readonly usage: EventData["turn.usage"]["usage"] | null;
+  /** The step its start is in (`turn.step`), in the server's words, until the agent says anything: "" for none. */
+  readonly step: string;
 }
 
 /** Something that happened to the session between turns, in words a person reads. */
@@ -193,7 +195,7 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
   switch (e.kind) {
     case "turn.queued": {
       if (c.turns.has(e.data.turn_id)) return c;
-      const turn: Turn = { id: e.data.turn_id, ordinal: e.data.ordinal, prompt: e.data.prompt, phase: "queued", outcome: "", reason: "", parts: [], items: new Map(), requests: new Map(), usage: null };
+      const turn: Turn = { id: e.data.turn_id, ordinal: e.data.ordinal, prompt: e.data.prompt, phase: "queued", outcome: "", reason: "", parts: [], items: new Map(), requests: new Map(), usage: null, step: "" };
       const turns = new Map(c.turns);
       turns.set(turn.id, turn);
       return { ...c, turns, entries: [...c.entries, { kind: "turn", id: turn.id }] };
@@ -202,6 +204,9 @@ const foldOne = (c: Conversation, e: SessionEvent): Conversation => {
       const ran = withTurn(c, e.data.turn_id, (t) => (t.phase === "queued" ? { ...t, phase: "running" } : t));
       return ran.waiting?.turn === e.data.turn_id ? { ...ran, waiting: null } : ran;
     }
+    case "turn.step":
+      // For showing only: once the agent says anything, its start is over.
+      return withTurn(c, e.data.turn_id, (t) => (t.phase === "settled" || t.parts.length > 0 ? t : { ...t, step: e.data.words }));
     case "turn.stopping":
       return withTurn(c, e.data.turn_id, (t) => (t.phase === "settled" ? t : { ...t, phase: "stopping" }));
     case "turn.settled": {

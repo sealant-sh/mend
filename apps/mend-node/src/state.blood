@@ -7,9 +7,24 @@ pub struct Broke {
     /// How long to wait before trying again, when it is longer than the usual backoff: a refusal
     /// that will not change by itself in a few seconds.
     pub wait_ms: u64 = 0
+    /// The step of a workspace's start it failed in, in a person's words (`api.step_words`): ''
+    /// for none, or for a failure that is not a start's.
+    pub step: str = ""
 }
 
 pub fn broke(why: str) -> Broke { Broke { why: why.clone() } }
+
+/// `b`, failed in the start's step `words`, unless it names a step already (the repository of
+/// several it failed on).
+pub fn at_step(b: Broke, words: str) -> Broke {
+    if !b.step.is_empty() { return b.clone() }
+    Broke { why: b.why.clone(), wait_ms: b.wait_ms, step: words.clone() }
+}
+
+/// What a person reads of a start that failed: the step it failed in, when it says one.
+pub fn start_failed_words(b: Broke) -> str {
+    if b.step.is_empty() { "the workspace could not be opened: ${b.why}" } else { "the workspace could not be opened, in its step \"${b.step}\": ${b.why}" }
+}
 
 pub fn broke_with(why: str, wait_ms: u64) -> Broke { Broke { why: why.clone(), wait_ms } }
 

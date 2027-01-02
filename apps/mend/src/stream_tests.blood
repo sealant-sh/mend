@@ -181,3 +181,12 @@ test "a deleted session ends the follow, whichever turn is followed, once" {
     assert deleted_text("") == "the session was deleted: there is nothing more to follow."
     assert deleted_text("its 2 turns\nand\u{1b}[2J a save") == "the session was deleted, and with it its 2 turns and a save: there is nothing more to follow."
 }
+
+test "a start's step is the followed turn's to show, in the server's words, whatever its step" {
+    let f = Follow { session_id: "s", turn_id: "t1", last_seq: 0 }
+    assert f.take(ev(1, "turn.step", r#"{"turn_id":"t1","step":"workspace","words":"Preparing the workspace"}"#)) == Seen.Step { words: "Preparing the workspace" }
+    assert f.take(ev(2, "turn.step", r#"{"turn_id":"t1","step":"warming","words":"Warming the caches"}"#)) == Seen.Step { words: "Warming the caches" }
+    // Another turn's is not this one's.
+    assert f.take(ev(3, "turn.step", r#"{"turn_id":"t0","step":"agent","words":"Starting the agent"}"#)) == Seen.Other
+    assert f.take(ev(2, "turn.step", r#"{"turn_id":"t1","step":"warming","words":"Warming the caches"}"#)) == Seen.Old
+}

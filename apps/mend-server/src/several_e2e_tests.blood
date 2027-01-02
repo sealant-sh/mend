@@ -40,10 +40,16 @@ priv fn bg_node_several(r: Rig, port: u16, log: str, first: str, env: Vec<str>) 
 
 /// A turn of session `sid`, to its end: its outcome and its words.
 priv fn several_turn(port: u16, key: str, sid: str, mut failures: Vec<str>) -> (str, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let (outcome, text, _) = several_turn_steps(port, key, sid, mut failures)?
+    (outcome, text)
+}
+
+/// `several_turn`, with the steps its start said (`turn_steps`).
+priv fn several_turn_steps(port: u16, key: str, sid: str, mut failures: Vec<str>) -> (str, str, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let t = prompt(port, key, sid, "hello", mut failures)?
     let seen = read_until_settled(port, key, sid, t, 600_000)?
     let (text, outcome) = turn_text(seen.view_of(), t)
-    (outcome, text)
+    (outcome, text, turn_steps(seen.view_of(), t))
 }
 
 @tag("db")
@@ -98,8 +104,11 @@ test "a session of several repositories brings each into its own directory with 
             // 1. Two repositories, each in its own directory; the top is no git repository.
             let two = several_project(port, r.key, "two", [api.clone(), web.clone()], mut failures)?
             let s1 = session_in(port, r.key, two, mut failures)?
-            let (o1, t1) = several_turn(port, r.key, s1, mut failures)?
+            let (o1, t1, steps1) = several_turn_steps(port, r.key, s1, mut failures)?
             check(mut failures, o1 == "completed", "the turn in a session of two completed: $o1 $t1")
+            // Each step of the start said as it began, in a person's words, each repository by its
+            // name and place, all before the agent said anything.
+            check(mut failures, steps1 == "Preparing the workspace | Getting the code: api, 1 of 2 | Getting the code: web, 2 of 2 | Starting the agent | text", "the first start's steps, in order: $steps1")
             check(mut failures, several_ws(r, s1, "git -C /workspace/repo/api rev-parse HEAD") == sh_out("git -C '$api' rev-parse HEAD"), "api is at /workspace/repo/api, at its commit")
             check(mut failures, several_ws(r, s1, "git -C /workspace/repo/web rev-parse HEAD") == sh_out("git -C '$web' rev-parse HEAD"), "web is at /workspace/repo/web, at its commit")
             check(mut failures, several_ws(r, s1, "test -d /workspace/repo/.git && echo git || echo plain") == "plain", "the top directory is no git repository")
@@ -121,8 +130,9 @@ test "a session of several repositories brings each into its own directory with 
             // and leaves every one of them as it is, saying which place it left.
             let put = several_ws(r, s1, "set -e; cd /workspace/repo; echo mine > mine.txt; rm .claude/skills/api-check; echo theirs > .claude/skills/api-check; ln -s /workspace/repo/web .claude/skills/mylink; echo a > api/a-change.txt; echo w > web/w-change.txt; echo done")
             check(mut failures, put == "done", "the person's things are put: $put")
-            let (o1b, t1b) = several_turn(port, r.key, s1, mut failures)?
+            let (o1b, t1b, steps1b) = several_turn_steps(port, r.key, s1, mut failures)?
             check(mut failures, o1b == "completed", "the next turn completed: $o1b $t1b")
+            check(mut failures, !steps1b.contains("Getting the code") && !steps1b.contains("Preparing"), "a turn in the open workspace says no start's step: $steps1b")
             check(mut failures, several_ws(r, s1, "cat /workspace/repo/mine.txt; test -L /workspace/repo/.claude/skills/api-check && echo link || cat /workspace/repo/.claude/skills/api-check; readlink /workspace/repo/.claude/skills/mylink") == "mine\ntheirs\n/workspace/repo/web", "the person's file, their file at a link's place and their own link are as they left them")
             check(mut failures, wait_said(node_log, "/workspace/repo/.claude/skills/api-check is the person's, so nothing of the repositories is linked there", 1, 10_000), "and the node says it left that place to them")
             check(mut failures, several_ws(r, s1, "readlink /workspace/repo/.claude/commands/api") == "/workspace/repo/api/.claude/commands", "api's commands are still linked")
@@ -140,10 +150,14 @@ test "a session of several repositories brings each into its own directory with 
             // after it is brought in.
             let three = several_project(port, r.key, "three", [api.clone(), docs.clone(), web.clone()], mut failures)?
             let s2 = session_in(port, r.key, three, mut failures)?
-            let (o2, t2) = several_turn(port, r.key, s2, mut failures)?
+            let (o2, t2, steps2) = several_turn_steps(port, r.key, s2, mut failures)?
             // A start that fails says why in the turn's outcome: "failed: the workspace could not be
-            // opened: …".
+            // opened, in its step "Getting the code: docs, 2 of 3": …".
             check(mut failures, o2.starts_with("failed") && o2.contains("docs couldn't be brought in"), "the start ends at docs, by its name: $o2 $t2")
+            // It says the step it failed in, in the words that step was said with, and says no step
+            // after it.
+            check(mut failures, o2.contains("in its step \"Getting the code: docs, 2 of 3\""), "the failed start names its step: $o2")
+            check(mut failures, steps2 == "Preparing the workspace | Getting the code: api, 1 of 3 | Getting the code: docs, 2 of 3", "the failed start's steps end at docs: $steps2")
             check(mut failures, wait_said(node2_log, "repository 2 of 3, docs, did not come in, and the start ends there", 1, 10_000), "the node says where the start ended")
             check(mut failures, !(std.sys.Fs.read_text(node2_log) ?? "").contains("repository 3 of 3, web, came in"), "web, after it, is never brought in")
             // Once docs is there, the next start is clean and whole; api comes from what the

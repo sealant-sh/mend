@@ -56,6 +56,7 @@ node.a skill whose name has a line break or a leading dash is not linked, and sa
 node.a slot waits only for this start's word on its own image, through a few failed tries
 node.a start loses at most 20 s on its forges in all: a look that brings the kept pack in, and every clone, spend none of it
 node.a start spends its 20 s on the forge at most, and the background all of its own time
+node.a start that fails says the step it failed in, in the words its step was said with; the repository of several it failed on stays named
 node.a start's clearing removes the repository and a bundle a node before the pack left, and nothing else of the temp dir
 node.a stop's answer says whether the shell stopped, was gone, or may still run
 node.a stop's final save waits for a withdrawn login only while the workspace still holds it and the login step would open it now

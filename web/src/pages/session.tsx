@@ -332,6 +332,11 @@ function SessionView({ s, me }: { readonly s: SessionSummary; readonly me: Reade
               {c.waiting.words}
             </p>
           )}
+          {c.waiting === null && last !== undefined && last.phase === "running" && last.step !== "" && last.parts.length === 0 ? (
+            <p role="status" className="text-meta text-foreground-2">
+              {last.step}…
+            </p>
+          ) : null}
           <div ref={end} />
           {/* Said once when a turn ends, for a screen reader; the page shows it as it happens. */}
           <p aria-live="polite" className="sr-only">
