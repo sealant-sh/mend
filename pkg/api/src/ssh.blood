@@ -19,17 +19,31 @@ pub const SSH_PER_SESSION: u64 = 8
 pub const SSH_PUBKEY_MAX: u64 = 4_096
 
 /// Body of `POST /sessions/{id}/ssh`: one OpenSSH public key authorizing this connection's `sshd -i`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SshDraft {
     pub pubkey: str
 }
 
 /// Answer of `POST /sessions/{id}/ssh`: one-time ticket for the WebSocket upgrade at `SSH_PATH`.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct SshTicket {
     pub ssh: str
     pub ticket: str
     pub expires_in: u64
+}
+
+/// `{"t":"eof"}`, sent by the client when its standard input reaches EOF, half-closing `sshd -i`'s
+/// stdin without closing the WebSocket before remaining stdout drains.
+pub fn ssh_eof_frame() -> str { "{\"t\":\"eof\"}" }
+
+@derive(std.Json, Eq, Show)
+priv struct SshControlText { t: str }
+
+/// Validates a client text frame on an SSH WebSocket: only `{"t":"eof"}` is allowed.
+pub fn read_ssh_control(text: str) -> Result<(), str> {
+    let c = std.json.decode<SshControlText>(text) catch { _ => return .Err("a text frame that is not a JSON control object") }
+    if c.t != "eof" { return .Err("a control frame the ssh tunnel does not know: ${std.text.show(c.t)}") }
+    .Ok(())
 }
 
 /// The ticket a `Sec-WebSocket-Protocol` header offers for SSH, when it offers `SSH_PROTOCOL` too

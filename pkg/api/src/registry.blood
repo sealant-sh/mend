@@ -109,12 +109,14 @@ pub enum Body {
     TerminalTicket
     TerminalView
     TerminalList
+    SshDraft
+    SshTicket
     RecordPage
     ChangeList
 }
 
 pub fn Body.all() -> Vec<Body> {
-    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .RenameDraft, .ProjectDeletion, .DeletionDraft, .ProjectDeleted, .AccountDeletion, .AccountDeletionDraft, .AccountDeleted, .AddressDraft, .AddressAnswer, .AddressCheckDraft, .AddressCheck, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ReportsView, .OperatorReports, .ReportsDraft, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .AgentModels, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .ProjectEnv, .EnvDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .TerminalDraft, .TerminalTicket, .TerminalView, .TerminalList, .RecordPage, .ChangeList, .ErrorBody]
+    [.Health, .ProjectList, .ProjectDraft, .Project, .SessionList, .SessionDraft, .Session, .SessionDetail, .PromptDraft, .Turn, .InterruptResult, .Saves, .ExportDraft, .ExportStarted, .DiscardDraft, .DiscardAnswer, .DeleteDraft, .DeleteAnswer, .RecoverDraft, .RecoverAnswer, .StoreBytes, .CheckpointList, .LandDraft, .Landing, .LandingList, .AnswerDraft, .AnswerResult, .SignInDraft, .Me, .Done, .SwitchDraft, .PasswordDraft, .ResetDraft, .TokenDraft, .InvitationLook, .AcceptDraft, .Accepted, .Org, .InvitationDraft, .Invitation, .InvitationList, .RoleDraft, .Link, .AuditPage, .Departed, .ShareDraft, .RenameDraft, .ProjectDeletion, .DeletionDraft, .ProjectDeleted, .AccountDeletion, .AccountDeletionDraft, .AccountDeleted, .AddressDraft, .AddressAnswer, .AddressCheckDraft, .AddressCheck, .KeyList, .KeyDraft, .Key, .OperatorOrgList, .OrgDraft, .OrgMade, .LimitDraft, .OperatorPeople, .ReportsView, .OperatorReports, .ReportsDraft, .ApprovalDraft, .ApprovalStarted, .PollDraft, .ApprovalState, .LoginList, .AgentModels, .LoginDraft, .LoginView, .GitLoginList, .GitLoginDraft, .GitLoginView, .GitAnswerDraft, .GitAnswered, .PullRequestDraft, .PullRequest, .PullRequestList, .PullRequestPreview, .MergeWay, .MergeDraft, .NetworkPolicy, .NetworkDraft, .ProjectEnv, .EnvDraft, .MachineList, .MachineChange, .MachineChanged, .SessionMachines, .SummaryList, .SessionSummary, .SessionGone, .MarkDraft, .TerminalDraft, .TerminalTicket, .TerminalView, .TerminalList, .SshDraft, .SshTicket, .RecordPage, .ChangeList, .ErrorBody]
 }
 
 /// The body's name, as the API document's `components.schemas` holds it.
@@ -224,6 +226,8 @@ pub fn Body.name(b: Body) -> str {
         .TerminalTicket => "TerminalTicket",
         .TerminalView => "TerminalView",
         .TerminalList => "TerminalList",
+        .SshDraft => "SshDraft",
+        .SshTicket => "SshTicket",
         .RecordPage => "RecordPage",
         .ChangeList => "ChangeList",
     }
@@ -336,6 +340,8 @@ pub fn Body.schema(b: Body) -> std.json.Value {
         .TerminalTicket => std.JsonSchema.json_schema<TerminalTicket>(),
         .TerminalView => std.JsonSchema.json_schema<TerminalView>(),
         .TerminalList => std.JsonSchema.json_schema<TerminalList>(),
+        .SshDraft => std.JsonSchema.json_schema<SshDraft>(),
+        .SshTicket => std.JsonSchema.json_schema<SshTicket>(),
         .RecordPage => std.JsonSchema.json_schema<RecordPage>(),
         .ChangeList => std.JsonSchema.json_schema<ChangeList>(),
     }
@@ -450,6 +456,8 @@ pub fn Body.reads(b: Body, text: str) -> bool {
         .TerminalTicket => reads_as<TerminalTicket>(text),
         .TerminalView => reads_as<TerminalView>(text),
         .TerminalList => reads_as<TerminalList>(text),
+        .SshDraft => reads_as<SshDraft>(text),
+        .SshTicket => reads_as<SshTicket>(text),
         .RecordPage => reads_as<RecordPage>(text),
         .ChangeList => reads_as<ChangeList>(text),
     }

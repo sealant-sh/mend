@@ -30,8 +30,8 @@ namespace nodeproto
 /// `Image.image_id`, `Run.workspace`), which a node before it would neither warm nor bind by
 /// explicit workspace name. 35: exporting a stale workspace of several repositories
 /// (`ExportWord.parts`, and `PUT /node/export/...` with `repository`), which a server before it
-/// would not read.
-pub const VERSION: u8 = 35
+/// would not read. 36: workspace SSH tunnels (`ToNode.Ssh`, `TermIn.CloseInput`).
+pub const VERSION: u8 = 36
 
 /// The most unbound standbys a node reports in `Hello.standbys`.
 pub const MAX_STANDBYS_REPORTED: u64 = 64
@@ -60,8 +60,8 @@ pub const SERVER_HEADER: str = "Mend-Server-Version"
 pub const TERMINAL_PATH: str = "/node/terminal"
 pub const TERMINAL_PROTOCOL: str = "mend-terminal"
 pub const TERMINAL_HEADER: str = "Mend-Terminal"
-/// The most terminals a node runs at once.
-pub const TERMINALS_ON_NODE: u64 = 16
+/// The most terminals and SSH tunnels a node runs at once.
+pub const TERMINALS_ON_NODE: u64 = 32
 /// The most bytes of a terminal's one frame either way.
 pub const MAX_TERM_BYTES: u64 = 65_536
 
@@ -372,6 +372,11 @@ pub enum ToNode {
     /// Retire unbound standby `name` (`b-...`) under `token`. The node must refuse (`bound`) if it
     /// has already bound `name` to a session on disk.
     StandbyRetire { name: str, token: u64 }
+    /// Open an SSH tunnel `id` in the session's workspace, in its incarnation `inc`, authorizing
+    /// `pubkey` (one validated OpenSSH public key line) for a single unprivileged `sshd -i` over
+    /// `guestproto.Io.Stream`. The node dials `TERMINAL_PATH` with `ticket` (one use, 30 s) and
+    /// relays raw SSH bytes there, or sends `TerminalRefused`.
+    Ssh { session: str, id: str, inc: u64, ticket: TermTicket, pubkey: str }
     /// Nothing but that this side is there: see `BEAT_MS`.
     Beat
 }
@@ -426,6 +431,9 @@ pub enum TermIn {
     /// attach's worker takes the terminal's record only then, so one whose viewer never comes
     /// leaves the worker before it as it was.
     Taken
+    /// Client standard input hit EOF (SSH half-close): close stdin of the guest process without
+    /// closing stdout so trailing output drains cleanly.
+    CloseInput
 }
 
 /// From a node to the server, on a terminal's own connection: what the shell wrote, and how it

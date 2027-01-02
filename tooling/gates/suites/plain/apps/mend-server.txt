@@ -113,6 +113,8 @@ mend.server.readyz is ready only when the database answers and the lease is held
 mend.server.records the feeder could not write go back before later ones, within the bound
 mend.server.reports go on at start only to the destination the operator said yes to, and say why when they do not
 mend.server.seconds are written with the digits they hold
+mend.server.ssh tunnels have their own per-session cap, stay hidden from terminal lists, isolate tickets by kind, and never detach
+mend.server.ssh viewer frames accept binary data and eof control frames, and refuse terminal resize frames
 mend.server.stop_person stops all attached and detached terminals of one person while leaving others untouched
 mend.server.the agent's own commit is pushed as it is when it holds the whole change
 mend.server.the command line is read strictly

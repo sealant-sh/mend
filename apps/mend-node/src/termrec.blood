@@ -38,6 +38,8 @@ pub struct TermRecord {
     /// Which worker's it is: 1 from its open, one more at each attach. A worker whose generation
     /// is not the record's any more was replaced, and what it writes is not taken.
     pub gen: u64 = 1
+    /// True for a workspace SSH tunnel (`ssh-<id>`), false for a terminal (`term-<id>`).
+    pub ssh: bool = false
 }
 
 /// The wall clock, in ms.
@@ -195,6 +197,7 @@ pub fn sweep_step(r: TermRecord, now: u64, unattached_max: u64 = TERM_UNATTACHED
     n.last_pass_ms = now
     let last = std.num.max(n.typed_ms, n.opened_ms)
     if now >= last + TERM_IDLE_MS { return (n, "idle") }
+    if !n.attached && n.ssh { return (n, "lost") }
     if !n.attached && n.unattached_ms >= unattached_max { return (n, "unattached") }
     (n, "")
 }

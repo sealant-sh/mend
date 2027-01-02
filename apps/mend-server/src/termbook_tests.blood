@@ -547,3 +547,46 @@ test "an attach on its way outlives the viewer there going, its own lost connect
     assert e.orders()[0].pend == 3
     assert e.spend("s1", [8], [1, 2, 3], false, 6_000) is .None
 }
+
+test "ssh tunnels have their own per-session cap, stay hidden from terminal lists, isolate tickets by kind, and never detach" {
+    let b = TermBook {}
+    for i in 0u64..api.TERMINALS_PER_SESSION {
+        assert b.mint(entry("t00000000000000$i", "s1", [i.to_u8()], false)) is .Ok(())
+    }
+    assert b.mint(entry("t999999999999999", "s1", [99], false)) == .Err(.Session)
+    // A session at its 4-terminal cap can still mint all 8 SSH tunnels.
+    for i in 0u64..api.SSH_PER_SESSION {
+        let e = entry("s00000000000000$i", "s1", [(100 + i).to_u8()], false)
+        e.ssh = true
+        e.node = "n1"
+        assert b.mint(e) is .Ok(())
+    }
+    let extra = entry("s999999999999999", "s1", [200], false)
+    extra.ssh = true
+    assert b.mint(extra) == .Err(.Session)
+
+    // Cross-protocol ticket isolation: terminal ticket cannot open SSH and is burned; SSH ticket
+    // cannot open a terminal and is burned.
+    assert b.spend("s1", [0], [1, 2, 3], false, 2_000, true) == .None
+    assert b.spend("s1", [0], [1, 2, 3], false, 2_000, false) == .None
+    assert b.spend("s1", [100], [1, 2, 3], false, 2_000, false) == .None
+    assert b.spend("s1", [100], [1, 2, 3], false, 2_000, true) == .None
+
+    // Valid SSH ticket opens with want_ssh: true, never appears in of_session, cannot re-attach,
+    // and exposes ssh: true in orders() and viewers_with_kind().
+    assert b.spend("s1", [101], [1, 2, 3], false, 2_000, true) == .Some(("s000000000000001", 1))
+    assert b.of_session("s1").is_empty()
+    assert !b.attachable("s1", "s000000000000001", 1)
+    assert b.rearm("s000000000000001", ann(), [1, 2, 3], false, [201], 60_000, [202]) == Rearm.No
+    let viewers = b.viewers_with_kind()
+    assert viewers.len() == 1 && viewers[0].0 == "s000000000000001" && viewers[0].3
+    let orders = b.orders()
+    assert orders.len() == 1 && orders[0].id == "s000000000000001" && orders[0].ssh
+
+    // Detaching an SSH tunnel closes it immediately instead of leaving it detached.
+    let _ = b.take_ends()
+    b.detached("s000000000000001", 1, 5_000, 12, 34)
+    assert !b.holds("s000000000000001")
+    let ends = b.take_ends()
+    assert ends.len() == 1 && ends[0].ssh && ends[0].why == "closed" && ends[0].bytes_in == 12 && ends[0].bytes_out == 34
+}

@@ -17,3 +17,4 @@ mend.server.ten thousand wrong passwords and a hundred sign-ins at once: others'
 mend.server.the relay's one thread: viewers that never read, the smallest frames and pings unread hold up no one, a key sent with the upgrade is echoed, and a stopped server records its terminals
 mend.server.the server checks a Git login only with a forge on the public internet or one its operator names, every failure reads the same, and checks run one for each person and two at once at most
 mend.server.the stand-in answers only while no node is connected, and a real server says where a workspace runs
+mend.server.workspace ssh enforces OpenSsh access, isolates tickets from terminals, drops revoked owners with 4004, and audits ssh.opened and ssh.closed

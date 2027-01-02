@@ -9,6 +9,8 @@ namespace mend.server
 
 /// The router's id for the terminal's WebSocket.
 pub const TERMINAL_ROUTE: u32 = 124
+/// The router's id for the workspace SSH WebSocket.
+pub const SSH_ROUTE: u32 = 126
 
 /// The hash of the credential a request carries, the one `caller_of` reads (an access key before
 /// a sign-in cookie), and whether it is the cookie. Reads nothing but the request.
@@ -37,6 +39,18 @@ pub fn terminal_where(g: access.Grant, id: str) -> Result<(str, i64), http.Outco
         return .Ok(("", 1))
     }
     let .Some(p) = store.terminal_place(g, id)? else { return .Err(error_reply(409, "not_running", "the session's workspace is not running: send a message to start it")) }
+    if !Hub.links().contains(p.node) { return .Err(error_reply(409, "not_running", "the machine the session's workspace runs on is not connected now")) }
+    .Ok((p.node.clone(), p.inc))
+}
+
+/// Where session `id`'s SSH tunnel runs, or the refusal. Mirrors `terminal_where` under `OpenSsh`.
+pub fn ssh_where(g: access.Grant, id: str) -> Result<(str, i64), http.Outcome> needs { sql.Db, Hub } fails { sql.Error } {
+    if Hub.stand_in() {
+        if !Hub.links().is_empty() { return .Err(error_reply(503, "stand_in", "this server was started with MEND_SERVER_TEST_TERMINALS, a test hook, and a node has connected to it: the hook answers no ssh tunnel")) }
+        if !store.ssh_stand_in(g, id)? { return .Err(error_reply(409, "not_running", "the session's workspace is not running: send a message to start it")) }
+        return .Ok(("", 1))
+    }
+    let .Some(p) = store.ssh_place(g, id)? else { return .Err(error_reply(409, "not_running", "the session's workspace is not running: send a message to start it")) }
     if !Hub.links().contains(p.node) { return .Err(error_reply(409, "not_running", "the machine the session's workspace runs on is not connected now")) }
     .Ok((p.node.clone(), p.inc))
 }
@@ -124,6 +138,67 @@ pub fn answer_terminals(meta: http.RequestMeta, req: http.Request) -> http.Outco
     json_reply(201, api.TerminalTicket { terminal, ticket, expires_in: api.TICKET_SECONDS })
 }
 
+/// `POST /sessions/{id}/ssh`: validates the caller's OpenSSH public key, checks `OpenSsh`, mints a
+/// one-time ticket, records `ssh.opened`, and asks the session's node to start `sshd -i`.
+pub fn answer_ssh(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { std.Log, sql.Db, Hub, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    let .Some(route) = api.Route.from_id(meta.route_id) else { return not_found() }
+    let actor = match caller_of(req, route.method())? {
+        .Person(a) => a,
+        .Nobody => return unauthorized(),
+        .CrossSite => return error_reply(403, "origin", "a request from another site with this server's sign-in is refused"),
+    }
+    let id = req.param(0) ?? ""
+    if !api.is_uuid(id) { return not_found() }
+    let g = match store.ask(actor, access.Action.OpenSsh, id)? {
+        .Ok(g) => g,
+        .Err(access.Verdict.Refused) => return error_reply(403, "not_owner", "only the session's owner opens an ssh tunnel in it"),
+        .Err(_) => return not_found(),
+    }
+    let draft = match move read_body<api.SshDraft>(req) {
+        .Ok(d) => d,
+        .Err(refusal) => return refusal,
+    }
+    let pubkey = match api.validate_ssh_pubkey(draft.pubkey) {
+        .Ok(k) => k,
+        .Err(why) => return error_reply(400, "invalid", why),
+    }
+    let (node, inc) = match ssh_where(g, id)? {
+        .Ok(w) => w,
+        .Err(refusal) => return refusal,
+    }
+    let .Some((cred, browser)) = credential_of(req, Hub.web()) else { return unauthorized() }
+    let ticket = random_hex(32)
+    if ticket.is_empty() { return error_reply(503, "unavailable", "the server could not make a ticket; try again") }
+    let ssh_id = random_hex(8)
+    if ssh_id.is_empty() { return error_reply(503, "unavailable", "the server could not make an ssh tunnel; try again") }
+    let node_ticket = if node.is_empty() { "" } else { random_hex(32) }
+    if !node.is_empty() && node_ticket.is_empty() { return error_reply(503, "unavailable", "the server could not make a ticket; try again") }
+    let until = now_ms() + api.TICKET_SECONDS * 1_000
+    let e = TermEntry { id: ssh_id.clone(), session: id.clone(), who: actor.clone(), cred, browser, node: node.clone(), inc, opened_ms: now_ms(), opened_at: wall_text(), ticket: key_hash(ticket), ticket_until_ms: until, node_ticket: if node.is_empty() { [] } else { key_hash(node_ticket) }, node_until_ms: if node.is_empty() { 0 } else { until }, ssh: true }
+    match Hub.mint_terminal(e) {
+        .Ok(()) => (),
+        .Err(.Session) => return error_reply(409, "too_many", "the session has ${api.SSH_PER_SESSION} ssh tunnels open already: close one first"),
+        .Err(.Server) => return error_reply(409, "too_many", "this server has ${TERMINALS_ON_SERVER} terminals and ssh tunnels open, its most: try again once one has closed"),
+    }
+    let wrote = try store.ssh_opened(g, id, ssh_id)
+    match wrote {
+        .Ok(true) => (),
+        .Ok(false) => {
+            Hub.unmint_terminal(ssh_id)
+            return not_found()
+        },
+        .Err(e) => {
+            Hub.unmint_terminal(ssh_id)
+            fail e
+        },
+    }
+    if !node.is_empty() {
+        Hub.ask_node_terminal(node, nodeproto.ToNode.Ssh { session: id.clone(), id: ssh_id.clone(), inc: if inc < 0 { 0 } else { inc.to_u64() }, ticket: nodeproto.TermTicket { value: node_ticket }, pubkey })
+    }
+    std.Log.log(.Info, "server.ssh", "ssh tunnel asked for", [.Str(telemetry.SESSION_ID, id), .Str(telemetry.TERMINAL_ID, ssh_id), .Str(telemetry.NODE_ID, node)])
+    json_reply(201, api.SshTicket { ssh: ssh_id, ticket, expires_in: api.TICKET_SECONDS })
+}
+
 /// The one answer a refused upgrade gets, whatever was wrong: nothing said of which.
 priv fn ticket_refused() -> http.Outcome { error_reply(403, "ticket", "this terminal's ticket does not open it: ask for another") }
 
@@ -168,16 +243,54 @@ pub fn terminal_upgrade(meta: http.RequestMeta, req: http.Request) -> http.Outco
     }
 }
 
-/// Decides again, for each connected terminal, that its viewer may still have it: one read for
-/// each credential and each session however many terminals share them, as `recheck_streams` reads
-/// the streams', on the feeder. Returns how many it ended.
+/// The SSH tunnel's WebSocket, on the reactor: from memory alone, spending an SSH ticket once by
+/// the credential that asked for it, with Origin enforced on cookie requests.
+pub fn ssh_upgrade(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { Hub, std.sys.Clock } {
+    let wanted = req.header("Upgrade") ?? ""
+    if !wanted.trim().eq_ignore_ascii_case("websocket") { return error_reply(426, "upgrade_required", "open it as a WebSocket") }
+    if (req.header("Sec-WebSocket-Version") ?? "").trim() != "13" { return error_reply(426, "upgrade_required", "open it as a WebSocket of version 13") }
+    let key = (req.header("Sec-WebSocket-Key") ?? "").trim()
+    if key.len() != 24 { return error_reply(400, "invalid", "a WebSocket key is 16 bytes in base64") }
+    let session = req.param(0) ?? ""
+    if !api.is_uuid(session) { return ticket_refused() }
+    let .Some(ticket) = api.ssh_ticket_offered(req.header("Sec-WebSocket-Protocol") ?? "") else { return ticket_refused() }
+    let w = Hub.web()
+    let allowed = origin_allowed(req, w)
+    let has_cookie = cookie(req, session_cookie_name(w.secure)) is .Some(_)
+    if has_cookie && !allowed {
+        let _ = Hub.spend_ssh_ticket(session, key_hash(ticket), [], false, now_ms())
+        return ticket_refused()
+    }
+    let cred: Vec<u8> = match credential_of(req, w) { .Some((c, _)) => c, .None => [] }
+    let .Some((ssh_id, att)) = Hub.spend_ssh_ticket(session, key_hash(ticket), cred, allowed, now_ms()) else { return ticket_refused() }
+    let made = try {
+        let h = http.ResponseHead.new(101).with_header("Connection", "Upgrade")?
+        let h2 = h.with_header("Upgrade", "websocket")?
+        let h3 = h2.with_header("Sec-WebSocket-Accept", http.websocket_accept_key(key))?
+        h3.with_header("Sec-WebSocket-Protocol", api.SSH_PROTOCOL)?
+    }
+    match move made {
+        .Ok(head) => {
+            Hub.note_terminal_upgrade(meta.conn_id.raw(), meta.request_id, ssh_id, att)
+            .Upgrade { head, flight: http.FlightId.new(1) }
+        },
+        .Err(_) => {
+            Hub.terminal_closed(ssh_id, att, now_ms(), 0, 0, "failed")
+            error_reply(500, "internal", "the server could not answer")
+        },
+    }
+}
+
+/// Decides again, for each connected terminal or SSH tunnel, that its viewer may still have it:
+/// one read for each credential and each session however many entries share them, as
+/// `recheck_streams` reads the streams', on the feeder. Returns how many it ended.
 pub fn recheck_terminals() -> u64 needs { sql.Db, Hub, std.sys.Clock } fails { sql.Error } {
-    let vs = Hub.terminal_viewers()
+    let vs = Hub.terminal_viewers_with_kind()
     if vs.is_empty() { return 0 }
     let actors: Map<str, Option<access.Actor>> = Map.new()
     let targets: Map<str, access.Target> = Map.new()
     let ended: u64 = 0
-    for (id, session, who) in vs {
+    for (id, session, who, ssh) in vs {
         let key = if who.credential.is_empty() { "person:${who.person}:${who.org}" } else { who.credential.clone() }
         if !actors.contains(key) { actors.insert(key.clone(), store.actor_for_credential(who)?) }
         let now = actors.lookup(key) ?? .None
@@ -186,25 +299,27 @@ pub fn recheck_terminals() -> u64 needs { sql.Db, Hub, std.sys.Clock } fails { s
             ended += 1
             continue
         }
-        let tk = "${a.person}:${a.org}:$session"
-        if !targets.contains(tk) { targets.insert(tk.clone(), store.target_of(a, access.Action.OpenTerminal, session)?) }
+        let action = if ssh { access.Action.OpenSsh } else { access.Action.OpenTerminal }
+        let tk = "${a.person}:${a.org}:$session:${if ssh { "s" } else { "t" }}"
+        if !targets.contains(tk) { targets.insert(tk.clone(), store.target_of(a, action, session)?) }
         let t = targets.lookup(tk) ?? access.Target.Server
-        let allowed = access.decide(a, access.Action.OpenTerminal, t) == access.Verdict.Allow
+        let allowed = access.decide(a, action, t) == access.Verdict.Allow
         Hub.terminal_decided(id, allowed, now_ms())
         if !allowed { ended += 1 }
     }
     ended
 }
 
-/// Writes `terminal.closed` for every terminal that ended, and for every ticket that expired
-/// unused, on the feeder. Records a write failed to make are given back, for the next pass.
+/// Writes `terminal.closed` (or `ssh.closed`) for every entry that ended, and for every ticket
+/// that expired unused, on the feeder. Records a write failed to make are given back, for the next
+/// pass.
 pub fn record_terminal_ends(now: u64) needs { std.Log, sql.Db, Hub } fails { sql.Error } {
     let ends = Hub.terminal_ends(now)
     if ends.is_empty() { return }
     let rows: Vec<store.TermEnd> = []
     for c in ends {
-        rows.push(store.TermEnd { terminal: c.terminal.clone(), session: c.session.clone(), person: c.person.clone(), org: c.org.clone(), secs: c.secs, bytes_in: c.bytes_in, bytes_out: c.bytes_out, why: c.why.clone() })
-        std.Log.log(.Info, "server.terminal", "terminal ended", [.Str(telemetry.SESSION_ID, c.session), .Str(telemetry.TERMINAL_ID, c.terminal), .Str(telemetry.REASON, c.why), .Uint(telemetry.UP_BYTES, c.bytes_in), .Uint(telemetry.DOWN_BYTES, c.bytes_out)])
+        rows.push(store.TermEnd { terminal: c.terminal.clone(), session: c.session.clone(), person: c.person.clone(), org: c.org.clone(), secs: c.secs, bytes_in: c.bytes_in, bytes_out: c.bytes_out, why: c.why.clone(), ssh: c.ssh })
+        std.Log.log(.Info, if c.ssh { "server.ssh" } else { "server.terminal" }, if c.ssh { "ssh tunnel ended" } else { "terminal ended" }, [.Str(telemetry.SESSION_ID, c.session), .Str(telemetry.TERMINAL_ID, c.terminal), .Str(telemetry.REASON, c.why), .Uint(telemetry.UP_BYTES, c.bytes_in), .Uint(telemetry.DOWN_BYTES, c.bytes_out)])
     }
     let wrote = try store.terminals_closed(rows)
     if wrote is .Err(e) {

@@ -1,0 +1,217 @@
+namespace mend.server
+
+// Workspace SSH access, ticket isolation, revocation, and audit tests against a real mend-server
+// with the test stand-in (`MEND_SERVER_TEST_TERMINALS=1`) and Postgres:
+// - POST /sessions/{id}/ssh access refusals (reader 403 not_owner, other org 404, unauth 401,
+//   cross-site Origin 403, invalid pubkey 400).
+// - Ticket spent once, credential-bound, session-bound, Origin-checked for cookies, and strictly
+//   isolated between `/sessions/{id}/terminal` and `/sessions/{id}/ssh`.
+// - SSH tunnels stay hidden from `GET /sessions/{id}/terminals`.
+// - Removing an owner drops their live SSH WebSocket with 4004 (`access`) and no terminal JSON frame.
+// - Audit rows (`ssh.opened`, `ssh.closed`) written, and zero SSH tickets in server logs.
+
+priv fn sample_ssh_pubkey() -> str {
+    let kt = "ssh-ed25519"
+    let raw = std.bytes.Bytes.new()
+    raw.push_byte(0)
+    raw.push_byte(0)
+    raw.push_byte(0)
+    raw.push_byte(kt.len().to_u8())
+    raw.push_str(kt)
+    raw.push_byte(0)
+    raw.push_byte(0)
+    raw.push_byte(0)
+    raw.push_byte(32)
+    for i in 0u64..32 { raw.push_byte((i + 1).to_u8()) }
+    "$kt ${std.enc.base64_str(raw.view_of(), .Standard)}"
+}
+
+priv fn ssh_ws_open(port: u16, path: str, proto: str, ticket: str, auth: str) -> (std.os.Fd, u64, str, Vec<u8>) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = connect(port)?
+    let req = std.bytes.of_str("GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: $proto, mend.ticket.$ticket\r\n$auth\r\n")
+    let raw = std.bytes.Bytes.new()
+    let read = try {
+        std.sys.Net.send(fd, req.view_of())?
+        let deadline = now_ns() + 20_000_000_000
+        loop {
+            let text = std.text.from_utf8_lossy(raw.view_of())
+            if text.contains("\r\n\r\n") { break }
+            if recv_some(fd, mut raw, deadline)? == 0 { break }
+        }
+    }
+    if read is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+    let all = raw.view_of().to_vec()
+    let text = std.text.from_utf8_lossy(all.view_of())
+    let split = (try text.find("\r\n\r\n")).ok() ?? text.len()
+    let head = text[0..split].clone()
+    let status = parse_reply(text).status
+    let rest: Vec<u8> = if split + 4 <= all.len() { all[split + 4..].to_vec() } else { [] }
+    (fd, status, head, rest)
+}
+
+@tag("db")
+@tag("access")
+test "workspace ssh enforces OpenSsh access, isolates tickets from terminals, drops revoked owners with 4004, and audits ssh.opened and ssh.closed" {
+    provide { std.sys.Host, ossl.Sys } {
+        let name = "workspace ssh enforces OpenSsh access, isolates tickets from terminals, drops revoked owners with 4004, and audits ssh.opened and ssh.closed"
+        let .Some((url, bin)) = needs_server(name) else {
+            assert server_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let db_url = url_with_database(url, db)
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let failures: Vec<str> = []
+        let seeded: Option<(str, str)> = try seed_ada(bin, db_url, pool, mut failures)
+        let started: Result<Server, std.sys.IoError> = if seeded.is_some() { try start_server_env(bin, db_url, [], ["MEND_SERVER_TEST_TERMINALS=1"]) } else { .Err(std.sys.IoError { kind: .NotFound, path: "the world's first person" }) }
+        let srv = match move started {
+            .Ok(s) => s,
+            .Err(e) => {
+                provide { tls.Disabled } { pool.close() }
+                store.drop_scratch(base, db)?
+                fail e
+            },
+        }
+        let (ada_key, ada_id) = seeded ?? ("", "")
+        let tickets: Vec<str> = []
+        let pubkey = sample_ssh_pubkey()
+        let body = "{\"pubkey\":${std.json.encode(pubkey)}}"
+        let ran = try {
+            let w = build_world(srv.port, ada_key, ada_id, mut failures)?
+            let p = w.port
+            let ada = w.people[0].clone()
+            let carol = w.people[1].clone()
+            let bob = w.people[2].clone()
+            let mine: Vec<Thing> = []
+            let carols: Vec<Thing> = []
+            for s in w.sessions {
+                if s.owner == ada.id { mine.push(s.clone()) }
+                if s.owner == carol.id && s.org == ada.org { carols.push(s.clone()) }
+            }
+            let shared = mine[0].clone()
+            let private = mine[0].clone()
+            for s in mine { if s.shared { shared = s.clone() } else { private = s.clone() } }
+            let sid = shared.id.clone()
+            let path = "/sessions/$sid/ssh"
+            let term_path = "/sessions/$sid/terminals"
+
+            // Access and validation refusals.
+            let r = send(p, "POST", path, carol.key, "", "", body)?
+            check(mut failures, r.status == 403 && r.body.contains("\"not_owner\""), "a reader cannot open ssh: ${r.status} ${r.body}")
+            let r = send(p, "POST", path, "", carol.cookie, w.origin, body)?
+            check(mut failures, r.status == 403 && r.body.contains("\"not_owner\""), "a signed-in reader cannot open ssh: ${r.status} ${r.body}")
+            let r = send(p, "POST", path, bob.key, "", "", body)?
+            check(mut failures, r.status == 404 && r.body == NOT_FOUND, "another org owner gets 404: ${r.status} ${r.body}")
+            let r = send(p, "POST", path, "", "", "", body)?
+            check(mut failures, r.status == 401, "unauthenticated gets 401: ${r.status} ${r.body}")
+            let r = send(p, "POST", path, "", ada.cookie, "http://evil.example", body)?
+            check(mut failures, r.status == 403 && r.body.contains("\"origin\""), "cross-site cookie refused: ${r.status} ${r.body}")
+            let r = send(p, "POST", path, ada.key, "", "", r#"{"pubkey":"command=\"id\" ssh-ed25519 AAAA"}"#)?
+            check(mut failures, r.status == 400 && r.body.contains("\"invalid\""), "authorized_keys options refused: ${r.status} ${r.body}")
+
+            // Cross-protocol ticket isolation: SSH ticket cannot open /terminal, and terminal
+            // ticket cannot open /ssh; both are burned on mismatch.
+            let r = send(p, "POST", path, ada.key, "", "", body)?
+            check(mut failures, r.status == 201, "owner gets ssh ticket: ${r.status} ${r.body}")
+            let t_ssh = json_field(r.body, "ticket")
+            tickets.push(t_ssh.clone())
+            let (fd, st, _, _) = ssh_ws_open(p, "/sessions/$sid/terminal", api.TERMINAL_PROTOCOL, t_ssh, key_auth(ada.key))?
+            std.sys.Net.close_quiet(move fd)
+            check(mut failures, st == 403, "ssh ticket refused on /terminal: $st")
+            let (fd, st, _, _) = ssh_ws_open(p, path, api.SSH_PROTOCOL, t_ssh, key_auth(ada.key))?
+            std.sys.Net.close_quiet(move fd)
+            check(mut failures, st == 403, "mismatched ssh ticket was burned: $st")
+
+            let r = send(p, "POST", term_path, ada.key, "", "", r#"{"rows":24,"cols":80}"#)?
+            check(mut failures, r.status == 201, "owner gets terminal ticket: ${r.status} ${r.body}")
+            let t_term = json_field(r.body, "ticket")
+            tickets.push(t_term.clone())
+            let (fd, st, _, _) = ssh_ws_open(p, path, api.SSH_PROTOCOL, t_term, key_auth(ada.key))?
+            std.sys.Net.close_quiet(move fd)
+            check(mut failures, st == 403, "terminal ticket refused on /ssh: $st")
+            let (fd, st, _, _) = ssh_ws_open(p, "/sessions/$sid/terminal", api.TERMINAL_PROTOCOL, t_term, key_auth(ada.key))?
+            std.sys.Net.close_quiet(move fd)
+            check(mut failures, st == 403, "mismatched terminal ticket was burned: $st")
+
+            // Browser SSH ticket requires Origin on upgrade.
+            let r = send(p, "POST", path, "", ada.cookie, w.origin, body)?
+            check(mut failures, r.status == 201, "signed-in owner gets ssh ticket: ${r.status} ${r.body}")
+            let t_cook = json_field(r.body, "ticket")
+            tickets.push(t_cook.clone())
+            let (fd, st, _, _) = ssh_ws_open(p, path, api.SSH_PROTOCOL, t_cook, "Cookie: ${ada.cookie}\r\n")?
+            std.sys.Net.close_quiet(move fd)
+            check(mut failures, st == 403, "cookie without Origin refused on /ssh: $st")
+
+            // Valid SSH ticket opens with mend.ssh.v1, stays out of GET /terminals, and refuses
+            // terminal resize text frames with 1002.
+            let r = send(p, "POST", path, ada.key, "", "", body)?
+            let t_ok = json_field(r.body, "ticket")
+            let ssh_id = json_field(r.body, "ssh")
+            tickets.push(t_ok.clone())
+            let (fd, st, head, rest) = ssh_ws_open(p, path, api.SSH_PROTOCOL, t_ok, key_auth(ada.key))?
+            let rx = rest
+            let lines: Vec<str> = []
+            let talked = try {
+                check(mut failures, st == 101, "valid ssh ticket opens: $st $head")
+                check(mut failures, head.lower().contains("sec-websocket-protocol: mend.ssh.v1") && !head.contains(t_ok), "101 returns mend.ssh.v1 without ticket: $head")
+                let list = send(p, "GET", term_path, ada.key, "", "", "")?
+                check(mut failures, list.status == 200 && !list.body.contains(ssh_id), "ssh tunnel is not listed in GET /terminals: ${list.body}")
+                ws_send(fd, ws_input("ping-ssh\r"))?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "bin:ping-ssh", 20_000), "binary ssh frame echoed by stand-in: ${std.text.show(lines)}")
+                ws_send(fd, ws_masked(1, std.bytes.of_str(api.resize_frame(24, 80)).view_of()))?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "close:1002", 20_000), "terminal resize frame refused with 1002 on ssh: ${std.text.show(lines)}")
+            }
+            std.sys.Net.close_quiet(move fd)
+            talked?
+
+            // Carol's live SSH tunnel closes with 4004 (and no JSON text frame) once she is removed.
+            let c = carols[0].clone()
+            let r = send(p, "POST", "/sessions/${c.id}/ssh", carol.key, "", "", body)?
+            check(mut failures, r.status == 201, "Carol opens ssh in her own session: ${r.status} ${r.body}")
+            let t_carol = json_field(r.body, "ticket")
+            tickets.push(t_carol.clone())
+            let (fd, st, _, rest) = ssh_ws_open(p, "/sessions/${c.id}/ssh", api.SSH_PROTOCOL, t_carol, key_auth(carol.key))?
+            let rx = rest
+            let lines: Vec<str> = []
+            let talked = try {
+                check(mut failures, st == 101, "Carol's ssh opens: $st")
+                ws_send(fd, ws_input("alive\r"))?
+                check(mut failures, ws_until(fd, mut rx, mut lines, "bin:alive", 20_000), "Carol's ssh relays bytes")
+                let rm = send(p, "POST", "/org/members/${carol.id}/remove", "", ada.cookie, w.origin, "{}")?
+                check(mut failures, rm.status == 200, "Ada removes Carol: ${rm.status} ${rm.body}")
+                check(mut failures, ws_until(fd, mut rx, mut lines, "close:4004", 20_000), "removed owner's ssh closes with 4004: ${std.text.show(lines)}")
+                for l in lines { check(mut failures, !l.starts_with("text:"), "ssh close sends no terminal JSON text frame: $l") }
+            }
+            std.sys.Net.close_quiet(move fd)
+            talked?
+
+            // Audit log records ssh.opened and ssh.closed (including why: access and protocol).
+            let deadline = now_ns() + 20_000_000_000
+            let audit = send(p, "GET", "/org/audit", "", ada.cookie, w.origin, "")?
+            while now_ns() < deadline && !(audit.body.contains("ssh.closed") && audit.body.contains(r#"\"why\": \"access\""#)) {
+                sleep_ms(100)
+                audit = send(p, "GET", "/org/audit", "", ada.cookie, w.origin, "")?
+            }
+            check(mut failures, audit.body.contains("ssh.opened") && audit.body.contains("ssh.closed"), "audit records ssh.opened and ssh.closed: ${audit.body}")
+            check(mut failures, audit.body.contains(r#"\"why\": \"access\""#) && audit.body.contains(r#"\"why\": \"protocol\""#), "audit records close reasons: ${audit.body}")
+            check(mut failures, !audit.body.contains("ping-ssh") && !audit.body.contains("alive"), "nothing relayed is in the audit log")
+            let _ = private
+        }
+        let stopped = try stop_server(move srv)
+        provide { tls.Disabled } { pool.close() }
+        let written = match stopped { .Ok((_, l)) => l, .Err(_) => "" }
+        check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran.err())}")
+        check(mut failures, !written.is_empty(), "server log was read")
+        for t in tickets {
+            if t.is_empty() { continue }
+            for line in written.split("\n") { if line.contains(t) { failures.push("an ssh ticket is in the server's log: ${line.replace(t, "<TICKET>")}") } }
+        }
+        store.drop_scratch(base, db)?
+        assert report(failures)
+    }
+}

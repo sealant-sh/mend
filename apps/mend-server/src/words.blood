@@ -66,9 +66,10 @@ pub fn words() -> Vec<str> {
         "credential_gone",
         "access_gone",
         "server.first_link",
-        // Terminals (terminal.blood, relay.blood): the target, and why one ended (`api.Ended`'s
-        // words, and the relay's own).
+        // Terminals and workspace SSH (terminal.blood, relay.blood): the targets, and why one
+        // ended (`api.Ended`'s words, and the relay's own).
         "server.terminal",
+        "server.ssh",
         "protocol",
         "closed",
         "gone",

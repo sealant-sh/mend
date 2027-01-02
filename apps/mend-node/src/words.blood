@@ -4,8 +4,10 @@ namespace node
 /// send (`telemetry.Vocabulary`). `words_tests.blood` reads the sources and fails on one missing.
 pub fn words() -> Vec<str> {
     [
-        // Terminals (terminal.blood): the target, and why one ended or was refused.
+        // Terminals and workspace SSH (terminal.blood, ssh.blood): the targets, and why one ended
+        // or was refused.
         "node.terminal",
+        "node.ssh",
         "unattached",
         "stopped",
         "lost",

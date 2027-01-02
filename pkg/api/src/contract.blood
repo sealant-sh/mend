@@ -286,6 +286,11 @@ priv fn route_contract(r: Route) -> Contract {
         ]),
         .ListTerminals => on_id([ok(200, .TerminalList)], .None, [f(403, "not_owner"), f(403, "origin")]),
         .CloseTerminal => on_id([ok(200, .Done)], .None, [f(403, "not_owner"), f(403, "origin"), f(404, "no_terminal")]),
+        // A ticket, then the WebSocket at `SSH_PATH` (ssh.blood).
+        .OpenSsh => on_id([ok(201, .SshTicket)], .Json(.SshDraft), [
+            f(400, "invalid"), f(403, "not_owner"), f(403, "origin"),
+            f(409, "not_running"), f(409, "too_many"),
+        ]),
         .Record => {
             let c = on_id([ok(200, .RecordPage)], .None, [f(400, "invalid")])
             c.query.push(Query { name: "after", required: false, kind: "integer", description: "Events after this sequence number; 0 without it." })

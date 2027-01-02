@@ -1539,7 +1539,11 @@ priv fn was_of(lines: str) -> Vec<str> {
 /// no channel now, or whose variables cannot be read, is refused at once, in words.
 priv fn tell_terminals(mut e: Engine, asks: Vec<(str, nodeproto.ToNode)>) needs { std.Log, sql.Db, Hub, ossl.Sys, std.sys.Clock } {
     for (node, m) in asks {
-        let .Terminal { session, id, att, .. } = m else { continue }
+        let (session, id, att): (str, str, u64) = match m {
+            .Terminal { session, id, att, .. } => (session.clone(), id.clone(), att),
+            .Ssh { session, id, .. } => (session.clone(), id.clone(), 1u64),
+            _ => continue,
+        }
         let .Some(i) = link_of(e, node) else {
             let _ = Hub.terminal_refused(id, node, att, "the machine the workspace runs on is not connected now")
             continue

@@ -228,6 +228,7 @@ priv fn walk_body(r: api.Route, w: World, asker: Who) -> str {
         .ChangePassword => r#"{"old":"not the password","new":"a new long password"}"#,
         .DeleteAccount => r#"{"code":"000000","password":"not the password"}"#,
         .OperatorDeletePerson => r#"{"code":"000000"}"#,
+        .OpenSsh => r#"{"pubkey":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestKeyForWalk000000000000000000000000"}"#,
         _ => "",
     }
 }
@@ -364,6 +365,7 @@ priv fn walk_action(r: api.Route) -> Option<access.Action> {
         .ListSummaries | .SummaryFeed => .Some(.ListSessions),
         .MarkSession | .Record | .Change => .Some(.ReadSession),
         .OpenTerminal | .ListTerminals | .CloseTerminal => .Some(.OpenTerminal),
+        .OpenSsh => .Some(.OpenSsh),
     }
 }
 

@@ -89,6 +89,8 @@ pub fn route_access(r: api.Route) -> RouteAccess {
         .MarkSession | .Record | .Change => .Asks { action: .ReadSession, subject: .Path },
         // The session's owner alone, by key too (docs/blood-terminals.md).
         .OpenTerminal | .ListTerminals | .CloseTerminal => .Asks { action: .OpenTerminal, subject: .Path },
+        // Workspace SSH: the session's owner alone, distinct action for audit and future policy.
+        .OpenSsh => .Asks { action: .OpenSsh, subject: .Path },
     }
 }
 

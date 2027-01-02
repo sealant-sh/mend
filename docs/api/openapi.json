@@ -12354,6 +12354,166 @@
         ]
       }
     },
+    "/sessions/{id}/ssh": {
+      "post": {
+        "operationId": "OpenSsh",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SshDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshTicket"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request: invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "invalid"
+            ]
+          },
+          "401": {
+            "description": "Unauthorized: unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unauthorized"
+            ]
+          },
+          "403": {
+            "description": "Forbidden: forbidden, not_owner, origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "forbidden",
+              "not_owner",
+              "origin"
+            ]
+          },
+          "404": {
+            "description": "Not Found: not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "description": "Conflict: not_running, too_many",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "not_running",
+              "too_many"
+            ]
+          },
+          "413": {
+            "description": "Content Too Large: too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "too_large"
+            ]
+          },
+          "500": {
+            "description": "Internal Server Error: internal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "internal"
+            ]
+          },
+          "503": {
+            "description": "Service Unavailable: unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "key": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/sessions/{id}/title": {
       "post": {
         "operationId": "RenameSession",
@@ -17847,6 +18007,39 @@
         ],
         "description": "`GET /sessions/{id}/terminals`: the session's open terminals, newest first."
       },
+      "SshDraft": {
+        "type": "object",
+        "properties": {
+          "pubkey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pubkey"
+        ],
+        "description": "Body of `POST /sessions/{id}/ssh`: one OpenSSH public key authorizing this connection's `sshd -i`."
+      },
+      "SshTicket": {
+        "type": "object",
+        "properties": {
+          "ssh": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "expires_in": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "ssh",
+          "ticket",
+          "expires_in"
+        ],
+        "description": "Answer of `POST /sessions/{id}/ssh`: one-time ticket for the WebSocket upgrade at `SSH_PATH`."
+      },
       "RecordPage": {
         "type": "object",
         "properties": {
@@ -19596,6 +19789,8 @@
     "machine.cut_off",
     "terminal.opened",
     "terminal.closed",
+    "ssh.opened",
+    "ssh.closed",
     "agent.tool_called"
   ]
 }
