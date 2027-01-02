@@ -3,7 +3,7 @@
 /* oxlint-disable */
 
 /** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */
-export const API_REVISION = "7ac5484850be0d1bf19b36a70d80ce5aaddd0016a8f525306f2ab7d384b701d3";
+export const API_REVISION = "17c3692bcd245bed1fcf94c60093d128ba07d5cf6034e9020137773d1f4c4f34";
 
 /** `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
  * whose channel is open, or empty when none is. `console` is what the server does with its web
@@ -816,7 +816,8 @@ export type AddressCheckDraft = {
 /** What the look found. `reach`: `readable` (git answered, with the person's Git login for its
  * host when they have one), `private` (it needs a login, and they have none for the host: a
  * forge answers a private repository and a missing one alike), `not_found` (their Git login for
- * the host reads nothing there), `unreachable` (no answer: no address for the name, no
+ * the host reads nothing there), `login_refused` (the host did not take their Git login: 401,
+ * expired or revoked), `unreachable` (no answer: no address for the name, no
  * connection, a certificate that does not verify, an address the server may not reach),
  * `unclear` (no answer in time, or one that is not git's), `local` (a path on a machine: nothing
  * to look at), `unchecked` (an address this server does not look at, or a server that keeps no
@@ -3763,6 +3764,13 @@ export const OPERATIONS = {
      "not_found"
     ]
    },
+   "410": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "replaced"
+    ]
+   },
    "413": {
     "kind": "json",
     "schema": "ErrorBody",
@@ -3985,6 +3993,87 @@ export const OPERATIONS = {
     "codes": [
      "unavailable"
     ]
+   }
+  }
+ },
+ "RenameOrg": {
+  "id": "RenameOrg",
+  "method": "POST",
+  "path": "/org/name",
+  "body": "RenameDraft",
+  "params": [
+   {
+    "name": "traceparent",
+    "in": "header",
+    "required": false
+   }
+  ],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
+   },
+   "400": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "invalid"
+    ]
+   },
+   "401": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unauthorized"
+    ]
+   },
+   "403": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "forbidden"
+    ]
+   },
+   "404": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "not_found"
+    ]
+   },
+   "413": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "too_large"
+    ]
+   },
+   "500": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "internal"
+    ]
+   },
+   "503": {
+    "kind": "json",
+    "schema": "ErrorBody",
+    "codes": [
+     "unavailable"
+    ]
+   }
+  }
+ },
+ "FirstRun": {
+  "id": "FirstRun",
+  "method": "GET",
+  "path": "/auth/first-run",
+  "body": null,
+  "params": [],
+  "answers": {
+   "200": {
+    "kind": "json",
+    "schema": "Done"
    }
   }
  },
@@ -8228,6 +8317,7 @@ export interface Bodies {
   readonly UseReset: ResetDraft;
   readonly LookInvitation: TokenDraft;
   readonly AcceptInvitation: AcceptDraft;
+  readonly RenameOrg: RenameDraft;
   readonly CreateInvitation: InvitationDraft;
   readonly ChangeRole: RoleDraft;
   readonly ShareProject: ShareDraft;
@@ -8284,6 +8374,8 @@ export interface Answers {
   readonly LookInvitation: InvitationLook;
   readonly AcceptInvitation: Accepted;
   readonly GetOrg: Org;
+  readonly RenameOrg: Done;
+  readonly FirstRun: Done;
   readonly CreateInvitation: Invitation;
   readonly ListInvitations: InvitationList;
   readonly RevokeInvitation: Done;
@@ -8441,6 +8533,6 @@ export const WAITING_ON = ["request","login","operator","git_consent","machine",
 export type WaitingOn = (typeof WAITING_ON)[number];
 
 /** Every code this version's audit rows hold (`api.AuditAction`). An older row, or a newer server, may hold another: read it as text. */
-export const AUDIT_ACTIONS = ["organization.created","organization.limit_set","invitation.created","invitation.revoked","invitation.accepted","member.added","member.role_changed","member.removed","member.left","member.password_reset_issued","recovery.password_reset_issued","account.password_changed","account.disabled","account.enabled","server.error_reporting_changed","access_key.created","access_key.revoked","project.visibility_changed","project.renamed","project.taken_over","project.repository_changed","project.deleted","project.network_changed","project.env_changed","git_login.consented","session.stopped_no_access","machine.paired","machine.renamed","machine.drained","machine.undrained","machine.limited","machine.forgotten","machine.removed","machine.cut_off","terminal.opened","terminal.closed","agent.tool_called"] as const;
+export const AUDIT_ACTIONS = ["organization.created","organization.limit_set","organization.renamed","invitation.created","invitation.revoked","invitation.accepted","member.added","member.role_changed","member.removed","member.left","member.password_reset_issued","recovery.password_reset_issued","account.password_changed","account.disabled","account.enabled","server.error_reporting_changed","access_key.created","access_key.revoked","project.visibility_changed","project.renamed","project.taken_over","project.repository_changed","project.deleted","project.network_changed","project.env_changed","git_login.consented","session.stopped_no_access","machine.paired","machine.renamed","machine.drained","machine.undrained","machine.limited","machine.forgotten","machine.removed","machine.cut_off","terminal.opened","terminal.closed","agent.tool_called"] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
