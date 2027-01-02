@@ -382,6 +382,15 @@ test "a hello ends every terminal its node had taken and no longer names, and no
     for o in b.orders() { if o.id == "bbbbbbbbbbbbbbbb" && o.refused == "the machine no longer has this terminal's shell" { told = true } }
     assert told
     assert b.holds("cccccccccccccccc") && b.holds("dddddddddddddddd") && b.holds("eeeeeeeeeeeeeeee")
+    // A live SSH tunnel on `n1` is omitted from `Hello.terminals` by design, and must NOT be
+    // torn down by `unnamed` while its own `/node/terminal` connection is still up.
+    let ssh_live = node_entry("ffffffffffffffff", "s1", [9], [10])
+    ssh_live.ssh = true
+    assert b.mint(ssh_live) is .Ok(())
+    assert b.spend("s1", [9], [1, 2, 3], false, 1_100, true) == .Some(("ffffffffffffffff", 1))
+    assert b.spend_node("ffffffffffffffff", "n1", [10], 1_100) == 1
+    let ended2 = b.unnamed("n1", ["bbbbbbbbbbbbbbbb", "cccccccccccccccc"], 7_000)
+    assert ended2.is_empty() && b.holds("ffffffffffffffff")
 }
 
 test "a detached terminal its owner closes frees its place at once, and its stop is for its node" {

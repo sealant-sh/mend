@@ -21,7 +21,7 @@ priv fn ssh_bin() -> Option<str> needs { std.sys.Env } {
 
 priv fn srig(bin: str) -> SRig needs { std.sys.Process, Sys } fails { std.sys.IoError, std.sys.Nonzero } {
     let dir = tsh("mktemp -d \"$${TMPDIR:-/tmp}/mend-guest-stream.XXXXXX\"")?.trim()
-    let _ = tsh("mkdir -p '$dir/state'")?
+    let _ = tsh("mkdir -p '$dir/state' '$dir/ssh' && touch '$dir/ssh/auth-stale' '$dir/ssh/config-stale'")?
     let r = SRig { bin: bin.clone(), dir: dir.clone(), socket: "$dir/g.sock", ssh_dir: "$dir/ssh" }
     let inner = "exec '$bin' serve --socket '${r.socket}' --state '$dir/state' --tools-dir '$dir/tools' --ssh-dir '${r.ssh_dir}'"
     let _ = tsh("cat > '$dir/up.sh' <<'EOF'\n$inner\nEOF")?
@@ -66,8 +66,9 @@ test "Io.Stream transfers >16 MiB losslessly past the 8 MiB journal under backpr
         let r = srig(bin)?
         defer r.close()
 
-        // 1. `--ssh-dir` is created mode 0700 at guest startup.
+        // 1. `--ssh-dir` is created mode 0700 (when no `agent` user exists) and stale auth/config files swept.
         assert Sys.mode(cpath(r.ssh_dir).view_of()) == 0o700
+        assert !tsh_ok("test -e '${r.ssh_dir}/auth-stale' || test -e '${r.ssh_dir}/config-stale'")
 
         // 2. Generate a 16 MiB + 137 KiB deterministic payload and verify exact SHA-256 through a
         //    slow reader (>2x the 8 MiB default journal size), zero `.Gap`, and zero journal files.
@@ -161,12 +162,14 @@ test "Io.Stream transfers >16 MiB losslessly past the 8 MiB journal under backpr
         let _ = try c.call(.Remove { name: "ssh-half" })
         c.close()
 
-        // 4. Abrupt client disconnect stops an Io.Stream session (including a child trapping SIGTERM).
+        // 4. Abrupt client disconnect stops an Io.Stream session AND kills `setsid` + `nohup`
+        //    children spawned in new Linux sessions (matching `sshd -i` interactive PTY shells).
+        let setsid_pid_file = "${r.dir}/setsid-child.pid"
         let dc = Conn.open(r.socket) catch { b => { let _ = dbg(b.why); assert false; return } }
         let drop_rep = dc.call(.Start {
             start: guestproto.Start {
                 name: "ssh-disc"
-                argv: ["sh", "-c", "trap '' TERM; sleep 100 & wait"]
+                argv: ["sh", "-c", "trap '' TERM; setsid sh -c 'trap \"\" HUP TERM; echo $$$$ > \"$$1\"; exec sleep 100' _ '$setsid_pid_file' </dev/null >/dev/null 2>&1 & wait"]
                 env: ["PATH=/usr/local/bin:/usr/bin:/bin"]
                 cwd: "/"
                 user: .Current
@@ -175,6 +178,16 @@ test "Io.Stream transfers >16 MiB losslessly past the 8 MiB journal under backpr
         }) catch { b => { let _ = dbg(b.why); assert false; return } }
         assert drop_rep is .Started { .. }
         let _ = try dc.call(.Attach { name: "ssh-disc", from: 0 })
+        // Wait until the setsid child inside the new session is up and has written its PID.
+        let child_pid = ""
+        let dl_child = now() + 5_000
+        while child_pid.is_empty() && now() < dl_child {
+            let p = (tsh("cat '$setsid_pid_file' 2>/dev/null || true") ?? "").trim()
+            if !p.is_empty() { child_pid = p } else { let _ = Sys.sleep_ms(20) }
+        }
+        assert !child_pid.is_empty() && (std.num.parse_u64(child_pid) ?? 0) > 1
+        // Wait one tick so the guest records the descendant session before disconnect.
+        let _ = Sys.sleep_ms(100)
         dc.close()
 
         // Poll `List` from a fresh connection until `ssh-disc` has exited (SIGKILL after STREAM_STOP_GRACE_MS).
@@ -190,7 +203,27 @@ test "Io.Stream transfers >16 MiB losslessly past the 8 MiB journal under backpr
             }
             if !exited { let _ = Sys.sleep_ms(50) }
         }
-        chk.close()
         assert exited
+        // Confirm the `setsid` + `nohup` child inside the guest namespace is dead too!
+        let probe_rep = chk.call(.Start {
+            start: guestproto.Start {
+                name: "ssh-probe-dead"
+                argv: ["sh", "-c", "! kill -0 '$child_pid' 2>/dev/null"]
+                env: ["PATH=/usr/local/bin:/usr/bin:/bin"]
+                cwd: "/"
+                user: .Current
+                io: .Pipes
+            }
+        }) catch { b => { let _ = dbg(b.why); assert false; return } }
+        assert probe_rep is .Started { .. }
+        let _ = try chk.call(.Attach { name: "ssh-probe-dead", from: 0 })
+        let probe_exit: Option<guestproto.Exit> = .None
+        let dl4 = now() + 5_000
+        while probe_exit is .None && now() < dl4 {
+            let ev_opt = chk.next(500) catch { b => { let _ = dbg(b.why); assert false; break } }
+            if ev_opt is .Some(.Exited { name, exit: x, .. }) && name == "ssh-probe-dead" { probe_exit = .Some(x) }
+        }
+        chk.close()
+        assert probe_exit == .Some(.Code { code: 0 })
     }
 }

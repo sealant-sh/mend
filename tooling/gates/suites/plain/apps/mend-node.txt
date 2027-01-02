@@ -104,6 +104,7 @@ node.contract: an answer that cannot be read, or the end of the output, is unkno
 node.each repository of a session of several tells the server the commit it came in at, once, by a name it takes, and never one that is not a commit
 node.each repository's commands and skills are linked beside the repositories, to where they really are
 node.every code the node's sources send is one of its words
+node.exec_wait_bounded aborts and stops the guest process immediately on unbounded stdout
 node.git's words are read while it runs and kept within their bound, so a refusal of thousands of objects is said, not waited out
 node.lingering is said as it is, and not knowing is not a no
 node.no key for 12 hours stops a terminal, attached or not, counted from its last key
@@ -118,6 +119,7 @@ node.request keys name the process that asked and the agent's own id, and nothin
 node.room is made in what is kept together, least recently used first, and only a kept pack's own fault drops it
 node.scan_standbys finds ready, dead, half-booted, and orphan b-* dirs while excluding bound workspaces
 node.ssh environment merges workspace, project, and proxy defaults without TERM or multiline secrets
+node.sshd_argv pins all security-critical -o options before -f and parse_ssh_prep isolates uid/gid
 node.the agent starts with the project's variables and secrets, and starts again only for another revision
 node.the agents a session remembers survive a node restart, and records from before them still read
 node.the bridge's host and port come from an https address alone, with no login in it

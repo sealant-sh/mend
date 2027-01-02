@@ -20,26 +20,32 @@ namespace node
 
 /// The most bytes of a bundle this node takes out of a workspace.
 pub const EXPORT_MAX: u64 = 1_073_741_824
+/// Wall-clock cap for creating or streaming one export bundle inside a workspace.
+pub const EXPORT_TIMEOUT_MS: u64 = 300_000
 
 priv const EXPORT_SCRIPT: str = r#"set -eu
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 dir="${MEND_EXPORT_DIR:-/workspace/repo}"
 cd "$dir"
-idx=$(mktemp /tmp/mend-export-XXXXXX.index)
+tmpd=$(mktemp -d /tmp/mend-export-XXXXXX)
+chmod 700 "$tmpd"
+idx="$tmpd/index"
+bundle="$tmpd/bundle"
 trap 'rm -f "$idx"' EXIT
 export GIT_INDEX_FILE="$idx"
-if git rev-parse -q --verify HEAD >/dev/null; then git read-tree HEAD; set -- -p HEAD; else set --; fi
-git add -A
-tree=$(git write-tree)
-for s in $(git stash list --format=%H 2>/dev/null | head -n 50); do set -- "$@" -p "$s"; done
-commit=$(printf 'Work of a workspace that lost its worktree to another (%s)\n\nExported by Mend: the work tree as git add -A stages it, on its HEAD, with each stash as a parent.\n' "$MEND_EXPORT_ASK" | git -c user.name=Mend -c user.email=mend@localhost commit-tree "$tree" "$@")
-git update-ref refs/mend/export "$commit"
-rm -f /tmp/mend-export.bundle
-if git for-each-ref --format=x refs/remotes | grep -q x; then
-  git bundle create --quiet /tmp/mend-export.bundle refs/mend/export --not --remotes
+g() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.attributesfile=/dev/null "$@"; }
+if g rev-parse -q --verify HEAD >/dev/null; then g read-tree HEAD; set -- -p HEAD; else set --; fi
+g add -A
+tree=$(g write-tree)
+for s in $(g stash list --format=%H 2>/dev/null | head -n 50); do set -- "$@" -p "$s"; done
+commit=$(printf 'Work of a workspace that lost its worktree to another (%s)\n\nExported by Mend: the work tree as git add -A stages it, on its HEAD, with each stash as a parent.\n' "$MEND_EXPORT_ASK" | g -c user.name=Mend -c user.email=mend@localhost commit-tree "$tree" "$@")
+g update-ref refs/mend/export "$commit"
+if g for-each-ref --format=x refs/remotes | grep -q x; then
+  g bundle create --quiet "$bundle" refs/mend/export --not --remotes
 else
-  git bundle create --quiet /tmp/mend-export.bundle refs/mend/export
+  g bundle create --quiet "$bundle" refs/mend/export
 fi
-printf '%s\n' "$commit"
+printf '%s\n%s\n' "$commit" "$tmpd"
 "#
 
 /// Exports what workspace `workspace` holds as `branch`, and tells the server how it went under
@@ -185,20 +191,36 @@ priv fn export_fetch(repo: str, bundle: str, branch: str) -> std.sys.Command {
     cmd
 }
 
-/// Makes the export's commit and bundle in `repo_dir` of the workspace, and reads the bundle out.
+/// Validates the temporary directory path printed by `EXPORT_SCRIPT` (`/tmp/mend-export-<suffix>`).
+pub fn valid_export_tmpd(p: str) -> bool {
+    if !p.starts_with("/tmp/mend-export-") { return false }
+    let tail = p[17..]
+    if tail.is_empty() || tail.len() > 64 { return false }
+    for i in 0u64..tail.len() {
+        let b = tail.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Makes the export's commit and bundle in `repo_dir` of the workspace, and reads the bundle out
+/// under strict byte (`EXPORT_MAX`) and wall-clock (`EXPORT_TIMEOUT_MS`) bounds with no `stat`+`cat` TOCTOU.
 priv fn export_in(mut c: guesthost.Conn<runtime.Channel>, user: str, ask: u64, repo_dir: str = "/workspace/repo") -> (str, Vec<u8>) needs { std.sys.Clock, std.sys.Random } fails { Broke } {
     // A final save stopped every process: the export's git must run, and the agent stays paused.
     let _ = try c.thaw() // discard: a guest with nothing stopped refuses a thaw; one that stays stopped makes the export's git below fail, and that is said
-    let made = exec(mut c, user, ["sh", "-c", EXPORT_SCRIPT], "/", ["MEND_EXPORT_ASK=$ask", "MEND_EXPORT_DIR=$repo_dir"])?
+    let made = exec_bounded(mut c, user, ["sh", "-c", EXPORT_SCRIPT], "/", ["MEND_EXPORT_ASK=$ask", "MEND_EXPORT_DIR=$repo_dir"], 16_384, 65_536, EXPORT_TIMEOUT_MS)?
     if !made.ok() { fail broke("making the export in the workspace: ${made.why()}") }
-    let commit = (made.out.to_str() ?? "").trim()
+    let lines = (made.out.to_str() ?? "").trim().lines()
+    let commit = (lines.get_cloned(0) ?? "").trim()
+    let tmpd = (lines.get_cloned(1) ?? "").trim()
     if commit.len() != 40 && commit.len() != 64 { fail broke("the workspace's git said '$commit' for the export's commit") }
-    let size = exec(mut c, user, ["stat", "-c", "%s", "/tmp/mend-export.bundle"], "/", [])?
-    let n = std.num.parse_u64((size.out.to_str() ?? "").trim()) ?? std.u64.MAX
-    if !size.ok() || n > EXPORT_MAX { fail broke("the export's bundle is past ${EXPORT_MAX / 1_048_576} MiB, or cannot be read") }
-    let read = exec(mut c, user, ["cat", "/tmp/mend-export.bundle"], "/", [])?
-    if !read.ok() || read.out.len() != n { fail broke("the export's bundle could not be read whole") }
-    let _ = exec(mut c, user, ["rm", "-f", "/tmp/mend-export.bundle"], "/", [])?
+    if !valid_export_tmpd(tmpd) { fail broke("the workspace's export script returned an unexpected staging path") }
+    let bundle_path = "$tmpd/bundle"
+    let read_res = try exec_bounded(mut c, user, ["sh", "-c", "test -f \"$1\" && test ! -L \"$1\" && exec cat -- \"$1\"", "mend-export-read", bundle_path], "/", [], EXPORT_MAX, 65_536, EXPORT_TIMEOUT_MS)
+    let _ = try exec_bounded(mut c, user, ["rm", "-rf", "--", tmpd], "/", [], 4_096, 4_096, 15_000) // discard: best-effort cleanup of guest temp dir
+    let read = read_res?
+    if !read.ok() || read.out.len() == 0 { fail broke("the export's bundle could not be read whole: ${read.why()}") }
     (commit, std.bytes.Bytes.into_vec(move read.out))
 }
 
@@ -254,7 +276,7 @@ priv fn export_several_run(ctx: Ctx, reach: Reach, session: str, workspace: str,
             continue
         }
         let rdir = "/workspace/repo/${repo.name}"
-        let probe = try exec(mut c, rec.user, ["sh", "-c", "test -d \"$1\" && test ! -L \"$1\" && test -e \"$1/.git\"", "_", rdir.clone()], "/", [])
+        let probe = try exec_bounded(mut c, rec.user, ["sh", "-c", "test -d \"$1\" && test ! -L \"$1\" && test -e \"$1/.git\"", "_", rdir.clone()], "/", [], 4_096, 4_096, 15_000)
         let present = match probe { .Ok(o) => o.ok(), .Err(_) => false }
         if !present {
             extracted.push((repo.clone(), .Ok(.None)))

@@ -362,6 +362,118 @@ int32_t mg_kill_session(int32_t sid, int32_t sig) {
     return n;
 }
 
+struct mg_proc_entry {
+    int32_t pid;
+    int32_t ppid;
+    int32_t sid;
+    uint8_t marked;
+};
+
+static int mg_scan_procs(struct mg_proc_entry *list, int max_n) {
+    DIR *d = opendir("/proc");
+    if (!d) return neg();
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && n < max_n) {
+        char *end;
+        long pid = strtol(e->d_name, &end, 10);
+        if (*end != 0 || pid <= 1) continue;
+        char path[64], buf[512];
+        snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t got = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (got <= 0) continue;
+        buf[got] = 0;
+        char *r = strrchr(buf, ')');
+        if (!r) continue;
+        char state;
+        int ppid, pgrp, session;
+        if (sscanf(r + 1, " %c %d %d %d", &state, &ppid, &pgrp, &session) != 4) continue;
+        list[n].pid = (int32_t)pid;
+        list[n].ppid = (int32_t)ppid;
+        list[n].sid = (int32_t)session;
+        list[n].marked = 0;
+        n++;
+    }
+    closedir(d);
+    return n;
+}
+
+static int mg_has_sid(const int32_t *sids, int n, int32_t sid) {
+    for (int i = 0; i < n; i++) if (sids[i] == sid) return 1;
+    return 0;
+}
+
+static int mg_mark_tree(struct mg_proc_entry *list, int n, int32_t root_pid, int32_t *sids, int max_sids) {
+    int nsids = 0;
+    if (root_pid > 1 && nsids < max_sids) sids[nsids++] = root_pid;
+    for (int i = 0; i < n; i++) {
+        if (list[i].pid == root_pid || list[i].sid == root_pid) {
+            list[i].marked = 1;
+            if (list[i].sid > 1 && !mg_has_sid(sids, nsids, list[i].sid) && nsids < max_sids) {
+                sids[nsids++] = list[i].sid;
+            }
+        }
+    }
+    int changed = 1;
+    while (changed) {
+        changed = 0;
+        for (int i = 0; i < n; i++) {
+            if (list[i].marked) continue;
+            int hit = (list[i].sid > 1 && mg_has_sid(sids, nsids, list[i].sid));
+            if (!hit) {
+                for (int j = 0; j < n; j++) {
+                    if (list[j].marked && list[j].pid == list[i].ppid) { hit = 1; break; }
+                }
+            }
+            if (hit) {
+                list[i].marked = 1;
+                changed = 1;
+                if (list[i].sid > 1 && !mg_has_sid(sids, nsids, list[i].sid) && nsids < max_sids) {
+                    sids[nsids++] = list[i].sid;
+                }
+            }
+        }
+    }
+    return nsids;
+}
+
+// Collects all session IDs belonging to `root_pid` and any of its descendants (including PTY/setsid
+// children in new sessions). Returns count written to `out` or -errno.
+int32_t mg_tree_sids(int32_t root_pid, int32_t *out, size_t max_out) {
+    if (root_pid <= 1 || out == NULL || max_out == 0) return -EINVAL;
+    struct mg_proc_entry *list = (struct mg_proc_entry *)malloc(sizeof(struct mg_proc_entry) * 4096);
+    if (!list) return -ENOMEM;
+    int n = mg_scan_procs(list, 4096);
+    if (n < 0) { free(list); return n; }
+    int32_t sids[256];
+    int cap = max_out < 256 ? (int)max_out : 256;
+    int nsids = mg_mark_tree(list, n, root_pid, sids, cap);
+    for (int i = 0; i < nsids; i++) out[i] = sids[i];
+    free(list);
+    return nsids;
+}
+
+// Signals `root_pid`, every descendant in `/proc`, and every process sharing any descendant's
+// session (catching `sshd -i` PTY children that called `setsid()`). Returns count signalled.
+int32_t mg_kill_tree(int32_t root_pid, int32_t sig) {
+    if (root_pid <= 1) return -EINVAL;
+    struct mg_proc_entry *list = (struct mg_proc_entry *)malloc(sizeof(struct mg_proc_entry) * 4096);
+    if (!list) return -ENOMEM;
+    int n = mg_scan_procs(list, 4096);
+    if (n < 0) { free(list); return n; }
+    int32_t sids[256];
+    (void)mg_mark_tree(list, n, root_pid, sids, 256);
+    int32_t sent = 0;
+    for (int i = 0; i < n; i++) {
+        if (list[i].marked && kill((pid_t)list[i].pid, sig) == 0) sent++;
+    }
+    free(list);
+    return sent;
+}
+
 int32_t mg_resize(int32_t fd, uint16_t rows, uint16_t cols) {
     struct winsize ws = {.ws_row = rows, .ws_col = cols};
     return ioctl(fd, TIOCSWINSZ, &ws) < 0 ? neg() : 0;

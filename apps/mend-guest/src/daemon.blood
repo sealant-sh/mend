@@ -105,6 +105,9 @@ priv struct Proc {
     reaped_at: u64 = 0
     stopping: bool = false
     kill_at: Option<u64> = .None
+    /// Descendant session IDs observed while running (`pty`/`stream`), so `setsid()` children
+    /// (such as interactive PTY shells under `sshd -i`) are killed even if their parent exits first.
+    sids: Vec<i32> = []
     journal: Journal
     cur_fd: i32 = -1
     prev_fd: i32 = -1
@@ -290,15 +293,37 @@ priv fn blob(items: Vec<str>) -> std.bytes.Bytes {
     b
 }
 
+/// Records all session IDs currently in `p.pid`'s process tree so even orphaned `setsid()`
+/// children (e.g. interactive PTY shells spawned by `sshd -i`) stay tracked for `SIGKILL`.
+priv fn record_tree_sids(mut p: Proc) needs { Sys } {
+    if p.pid <= 1 { return }
+    if !p.sids.contains(p.pid) && p.sids.len() < 256 { p.sids.push(p.pid) }
+    let buf: Vec<i32> = []
+    for _ in 0u64..64 { buf.push(0) }
+    let n = Sys.tree_sids(p.pid, mut buf.items.slice_mut(0, 64))
+    if n <= 0 { return }
+    for i in 0u64..n.to_u64() {
+        let sid = buf[i]
+        if sid > 1 && !p.sids.contains(sid) && p.sids.len() < 256 { p.sids.push(sid) }
+    }
+}
+
+/// Signals `p.pid`, every live descendant (across `setsid()` boundaries), and every tracked session.
+priv fn kill_descendants(mut p: Proc, sig: i32) needs { Sys } {
+    record_tree_sids(mut p)
+    let _ = Sys.kill_tree(p.pid, sig)
+    for sid in p.sids { let _ = Sys.kill_session(sid, sig) }
+}
+
 /// Forgets process `i`, which has exited: its attachments, its files and its journal.
 priv fn forget(mut g: Guest, i: u64) needs { Sys } {
     let key = g.procs[i].key
     for c in mut g.clients { c.atts.retain { a => a.key != key } }
     let p = g.procs.remove(i) ?? return
     // A shell on a terminal or an `Io.Stream` session (e.g. `sshd -i` + its PTY/port-forward
-    // children) that a stop ended before its grace is out: the KILL still due goes to its whole
-    // session now, or children in their own groups run on.
-    if (p.pty || p.stream) && p.kill_at is .Some(_) { let _ = Sys.kill_session(p.pid, SIGKILL) }
+    // children) that a stop ended before its grace is out: kill its whole tree and tracked
+    // descendant sessions now, so `setsid()` children never outlive revocation or disconnect.
+    if (p.pty || p.stream) && p.kill_at is .Some(_) { kill_descendants(mut p, SIGKILL) }
     if p.cur_fd >= 0 { let _ = Sys.close(p.cur_fd) }
     if p.prev_fd >= 0 { let _ = Sys.close(p.prev_fd) }
     if !p.stream {
@@ -562,10 +587,15 @@ priv fn tick(mut g: Guest, now: u64) needs { Sys } {
         for a in c.atts { if !a.done { live_attached.push(a.key) } }
     }
     for p in mut g.procs {
+        if (p.pty || p.stream) && p.exit is .None { record_tree_sids(mut p) }
         if p.kill_at is .Some(at) && now >= at {
-            // A shell on a terminal or an `Io.Stream` session (e.g. `sshd -i`): its children may
-            // live in groups of their own, so the KILL goes to its whole session.
-            let _ = if p.pty || p.stream { Sys.kill_session(p.pid, SIGKILL) } else { Sys.kill_group(p.pid, SIGKILL) }
+            // A shell on a terminal or an `Io.Stream` session (e.g. `sshd -i`): its PTY children
+            // may live in new sessions (`setsid()`), so kill the whole tree and tracked sessions.
+            if p.pty || p.stream {
+                kill_descendants(mut p, SIGKILL)
+            } else {
+                let _ = Sys.kill_group(p.pid, SIGKILL)
+            }
             p.kill_at = .None
         }
         let .Some(exit) = p.exit else { continue }
@@ -639,12 +669,17 @@ priv fn timeout(g: Guest, now: u64) -> i32 {
 /// first, as a terminal that closes does: HUP to the group in its foreground and to its own, since
 /// an interactive shell ignores TERM.
 priv fn stop(mut p: Proc, now: u64, grace_ms: u64) needs { Sys } {
+    if p.pty || p.stream { record_tree_sids(mut p) }
     if p.pty {
         let fg = if p.out_fd >= 0 { Sys.foreground(p.out_fd) } else { -1 }
         if fg > 1 && fg != p.pid { let _ = Sys.kill_group(fg, SIGHUP) }
         let _ = Sys.kill_group(p.pid, SIGHUP)
     }
-    let _ = Sys.kill_group(p.pid, SIGTERM)
+    if p.stream {
+        kill_descendants(mut p, SIGTERM)
+    } else {
+        let _ = Sys.kill_group(p.pid, SIGTERM)
+    }
     p.stopping = true
     p.kill_at = .Some(now + grace_ms)
 }
@@ -1263,9 +1298,10 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
 const MAX_TOOL_CLIENTS: u64 = 32
 const TOOL_LINE_MAX: u64 = 1_048_576 + 512
 
-/// Creates the ephemeral tmpfs directory (`dir`, default `/run/mend-ssh`, mode `0700`) for
-/// `sshd -i` runtime files, owned by `agent` when running as root and `agent` exists. Said when
-/// it cannot: SSH then refuses cleanly and everything else goes on.
+/// Creates the ephemeral runtime directory (`dir`, default `/run/mend-ssh`) for `sshd -i` files:
+/// sweeps any leftover `auth-*` / `config-*` files from an earlier container run, and when running
+/// as root with `agent` present sets `0750 root:<agent-gid>` so `sshd` (as `agent`) can read
+/// per-connection files written by root but `agent` cannot create, replace, or tamper with them.
 priv fn prepare_ssh_dir(dir: str, euid: i64) needs { std.Log, Sys, std.sys.Fs } {
     if dir.is_empty() { return }
     let r = Sys.make_dir_mode(cpath(dir).view_of(), 0o700)
@@ -1273,13 +1309,21 @@ priv fn prepare_ssh_dir(dir: str, euid: i64) needs { std.Log, Sys, std.sys.Fs } 
         std.Log.log(.Warn, "guest.ssh", "cannot make $dir: errno ${-r}", [.Str(telemetry.ERROR_PLACE, "guest.ssh.dir")])
         return
     }
-    let _ = Sys.chmod(cpath(dir).view_of(), 0o700)
-    if euid == 0 {
-        if identity(.Name { name: "agent" }) is .Some(ids) && ids.len() >= 3 {
-            let cr = Sys.chown(cpath(dir).view_of(), ids[1], ids[2])
-            if cr < 0 { std.Log.log(.Warn, "guest.ssh", "cannot chown $dir to agent: errno ${-cr}", [.Str(telemetry.ERROR_PLACE, "guest.ssh.dir")]) }
+    // Sweep stale per-connection auth/config files (which may hold Direct secrets from a crashed run).
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.name.starts_with("auth-") || e.name.starts_with("config-") {
+            let _ = Sys.unlink(cpath(std.path.join(dir, e.name)).view_of())
         }
     }
+    if euid == 0 {
+        if identity(.Name { name: "agent" }) is .Some(ids) && ids.len() >= 3 {
+            let cr = Sys.chown(cpath(dir).view_of(), 0, ids[2])
+            if cr < 0 { std.Log.log(.Warn, "guest.ssh", "cannot chown $dir to root:agent: errno ${-cr}", [.Str(telemetry.ERROR_PLACE, "guest.ssh.dir")]) }
+            let _ = Sys.chmod(cpath(dir).view_of(), 0o750)
+            return
+        }
+    }
+    let _ = Sys.chmod(cpath(dir).view_of(), 0o700)
 }
 
 /// Listens on the tools socket, made anyone's to connect to, in `dir`, made the guest's alone to

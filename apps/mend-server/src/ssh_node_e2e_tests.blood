@@ -180,6 +180,13 @@ while True:
     if time.monotonic() >= clean_deadline:
         raise AssertionError(f"leaked ssh files in /run/mend-ssh: {entries}")
     time.sleep(0.1)
+
+# 6. Hardening check: `agent` cannot create, modify, or replace files inside `/run/mend-ssh`.
+r6 = subprocess.run(
+    ssh_base("yes") + ["sh -c 'touch /run/mend-ssh/tamper 2>/dev/null && echo WRITABLE || echo DENIED'"],
+    capture_output=True, text=True, timeout=60,
+)
+assert r6.returncode == 0 and r6.stdout.strip() == "DENIED", f"/run/mend-ssh was writable by agent: {r6.stdout!r} {r6.stderr!r}"
 print("ALL_SSH_CHECKS_OK")
 "#
 
