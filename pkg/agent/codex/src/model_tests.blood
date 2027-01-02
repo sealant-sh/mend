@@ -48,9 +48,9 @@ test "nothing chosen sends nothing; a choice names both; and back to what thread
     assert sent(high, "model") == "gpt-5.4-mini" && sent(high, "effort") == "high"
 }
 
-test "a resumed thread is ready only once the list has answered, and then names the list's default, never the thread's last model" {
+test "a resumed thread of a session that chose before is ready only once the list has answered, and then names the list's default, never the thread's last model" {
     let s = fresh()
-    let _ = s.resume_thread("thread-1", "/workspace")?
+    let _ = s.resume_thread("thread-1", "/workspace", true)?
     // Resume says the thread runs on what it last ran on: the mini, once chosen.
     let opened = feed_text(mut s, "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\",\"turns\":[]},\"model\":\"gpt-5.4-mini\",\"reasoningEffort\":\"low\"}}\n")
     assert opened.events.is_empty()
@@ -62,7 +62,7 @@ test "a resumed thread is ready only once the list has answered, and then names 
 
 test "a resumed thread whose list failed is ready, and Codex's own default stands" {
     let s = fresh()
-    let _ = s.resume_thread("thread-1", "/workspace")?
+    let _ = s.resume_thread("thread-1", "/workspace", true)?
     let _ = feed_text(mut s, "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\",\"turns\":[]},\"model\":\"gpt-5.4-mini\"}}\n")
     let failed = feed_text(mut s, "{\"id\":3,\"error\":{\"code\":-32601,\"message\":\"no list\"}}\n")
     assert failed.events == [agent.Event.SessionReady { thread_id: "thread-1" }]
@@ -84,12 +84,23 @@ test "with no list, its default is left to Codex on a fresh process, and asked f
     assert (try s.start_turn("back")).err() == .Some(Error.NoDefault)
 }
 
-test "a model Codex refuses in turn/start is its own no, in its own words, and nothing runs" {
-    let s = ready()?
+test "a model Codex refuses in turn/start is its own no, in its own words, and the next turn names again" {
+    let s = started()?
     let req = s.start_turn("hello", "gpt-nope", "")?
     let out = feed_text(mut s, "{\"id\":${req.id},\"error\":{\"code\":-32602,\"message\":\"model gpt-nope is not available\"}}\n")
     assert out.events == [agent.Event.TurnRefused { request_id: req.id, reason: "model gpt-nope is not available" }]
-    assert s.start_turn("again")?.id == req.id + 1
+    // The refused start may have changed the thread: the default is named, not left out.
+    let again = s.start_turn("again")?
+    assert again.id == req.id + 1 && sent(again, "model") == "gpt-5.4" && sent(again, "effort") == "medium"
+}
+
+test "a resumed thread of a session that never chose is ready at once, and sends nothing: the workspace's own config stands" {
+    let s = fresh()
+    let _ = s.resume_thread("thread-1", "/workspace", false)?
+    let opened = feed_text(mut s, "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\",\"turns\":[]},\"model\":\"gpt-5.4-mini\"}}\n")
+    assert opened.events == [agent.Event.SessionReady { thread_id: "thread-1" }]
+    let t = s.start_turn("hello")?
+    assert sent(t, "model") == "" && sent(t, "effort") == ""
 }
 
 test "what runs is what Codex says: the thread's settings for the turn running, and a reroute" {
@@ -114,4 +125,15 @@ priv fn models_line() -> str {
         n += 1
     }
     ""
+}
+
+test "an effort alone on a process that named no model leaves Codex's model, and goes back to the default effort" {
+    // thread/start named no model here.
+    let s = ready()?
+    let t = s.start_turn("hello", "", "high")?
+    assert sent(t, "model") == "" && sent(t, "effort") == "high"
+    let _ = feed_text(mut s, "{\"id\":${t.id},\"result\":{\"turn\":{\"id\":\"turn-1\"}}}\n{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}}\n")
+    // Back to the default effort: the list's default model's, said, with no model named.
+    let back = s.start_turn("again")?
+    assert sent(back, "model") == "" && sent(back, "effort") == "medium"
 }

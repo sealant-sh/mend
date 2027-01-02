@@ -206,14 +206,21 @@ What Mend does with it:
   on its own (`get_settings`); "" later goes back to that model by name, and to `effortLevel: null`.
   Codex names both in every `turn/start` once anything was chosen: "" is, on a thread this process
   started, what `thread/start` answered; on a resumed thread, the model its `model/list` marks
-  default with that model's default effort. A resumed thread is ready only once the list answered
+  default with that model's default effort, but only when the session chose something before
+  (`Run.named`, from its turns): a session that never chose sends nothing there either, and
+  doesn't wait for the list. A resumed thread that is named is ready only once the list answered
   or failed, as resume may bring back the thread's last model (a rollout needs a real turn, so what
   it does can't be seen offline); when the list fails, Codex's own default stands.
 - **A choice an agent doesn't take never runs on another model.** Claude's refusal, or an applied
   model or effort other than the one chosen (the prompt goes only once `get_settings` agrees), or
   Codex's refusal in `turn/start`, or Codex's default asked for when it is unknown, fails the turn in
   the agent's own words, and its prompt is not sent. The choice stays the session's, so the words
-  end with the way out: `mend send <session> --model default --effort default`. An effort the new
+  end with the way out: `mend send <session> --model default --effort default`, as do a turn's
+  later failure over its model (the reason names it, or says "model"). A choice half taken (Claude
+  took the model, then not the effort; a stop between the steps) leaves the process naming both
+  and checking on every turn until a check agrees; Claude's own model is read once per process,
+  before anything is set. Codex, once anything was named on a process, goes on naming, also after
+  a refusal, as a refused start may have left the thread changed. An effort the new
   model lacks is the agent's to refuse, the same way. A provider's reroute is not a refusal: the
   turn goes on, and what ran is shown.
 - **What ran** comes back as `Body.Ran` and `turn.model` (`model`, `effort`, `ran_model`,

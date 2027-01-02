@@ -23,6 +23,9 @@ pub struct TurnRow {
     pub effort: str = ""
     pub ran_model: str = ""
     pub ran_effort: str = ""
+    /// It, or a turn of its session before it, chose a model or effort: an agent resumed for it
+    /// may still run on that, so it names its default.
+    pub named: bool = false
     /// The node the session runs on, '' before it has one, and the agent's id for its
     /// conversation, '' before it has one.
     pub node: str = ""
@@ -42,7 +45,7 @@ pub struct TurnRow {
 
 priv fn turn_select() -> str {
     let created = iso("t.created_at")
-    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, t.first_seq, $created AS created_at, coalesce((SELECT r.url FROM sessions s JOIN first_repositories r ON r.project_id = s.project_id WHERE s.id = t.session_id), '') AS repo, coalesce((SELECT string_agg(a.url, E'\\n' ORDER BY a.until DESC) FROM sessions s JOIN first_repositories r ON r.project_id = s.project_id JOIN repository_addresses a ON a.repository_id = r.id WHERE s.id = t.session_id), '') AS repo_was, coalesce((SELECT s.node_id FROM sessions s WHERE s.id = t.session_id), '') AS node, coalesce((SELECT s.agent_thread FROM sessions s WHERE s.id = t.session_id), '') AS thread, coalesce((SELECT s.agent FROM sessions s WHERE s.id = t.session_id), 'codex') AS agent, coalesce((SELECT s.approvals FROM sessions s WHERE s.id = t.session_id), false) AS approvals, coalesce((SELECT s.owner_id::text FROM sessions s WHERE s.id = t.session_id), '') AS owner, coalesce((SELECT s.project_id::text FROM sessions s WHERE s.id = t.session_id), '') AS project, t.trace, t.model, t.effort, t.ran_model, t.ran_effort, greatest(0, (extract(epoch FROM clock_timestamp() - t.created_at) * 1000))::bigint AS queued_ms FROM turns t"
+    "SELECT t.id::text AS id, t.session_id::text AS session_id, t.ordinal::bigint AS ordinal, t.prompt, t.phase, t.outcome, t.epoch, t.held, t.stop, t.first_seq, $created AS created_at, coalesce((SELECT r.url FROM sessions s JOIN first_repositories r ON r.project_id = s.project_id WHERE s.id = t.session_id), '') AS repo, coalesce((SELECT string_agg(a.url, E'\\n' ORDER BY a.until DESC) FROM sessions s JOIN first_repositories r ON r.project_id = s.project_id JOIN repository_addresses a ON a.repository_id = r.id WHERE s.id = t.session_id), '') AS repo_was, coalesce((SELECT s.node_id FROM sessions s WHERE s.id = t.session_id), '') AS node, coalesce((SELECT s.agent_thread FROM sessions s WHERE s.id = t.session_id), '') AS thread, coalesce((SELECT s.agent FROM sessions s WHERE s.id = t.session_id), 'codex') AS agent, coalesce((SELECT s.approvals FROM sessions s WHERE s.id = t.session_id), false) AS approvals, coalesce((SELECT s.owner_id::text FROM sessions s WHERE s.id = t.session_id), '') AS owner, coalesce((SELECT s.project_id::text FROM sessions s WHERE s.id = t.session_id), '') AS project, t.trace, t.model, t.effort, t.ran_model, t.ran_effort, (t.model <> '' OR t.effort <> '' OR EXISTS (SELECT 1 FROM turns e WHERE e.session_id = t.session_id AND e.ordinal < t.ordinal AND (e.model <> '' OR e.effort <> ''))) AS named, greatest(0, (extract(epoch FROM clock_timestamp() - t.created_at) * 1000))::bigint AS queued_ms FROM turns t"
 }
 
 pub fn outcome_name(o: session.Outcome) -> str {

@@ -13,7 +13,9 @@ agent.claude.a request with no turn is denied at once; other control requests ar
 agent.claude.a result before the echo starts and ends the turn; repeats and other turns' results change nothing
 agent.claude.a resume of a conversation the home does not hold fails the open, and is never ready
 agent.claude.a small Unicode transcript split at every byte position has identical events
+agent.claude.a turn stopped between the steps leaves the next turn naming both again
 agent.claude.a turn stopped while its model is set ends interrupted, and its prompt is never sent
+agent.claude.after a choice half taken, the next turn names both again and checks: default never runs on the half-set model
 agent.claude.an overlong line is dropped through its newline, with memory bounded, and the next is read
 agent.claude.an unknown message is counted, an unknown block is kept as Other, a hostile line errs and parsing goes on
 agent.claude.argv runs stream-json with the session's own id, and resumes by it

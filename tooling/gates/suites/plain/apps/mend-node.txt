@@ -128,6 +128,7 @@ node.the pack's git looks for no delta for a loose file of 8 MiB or more, reads 
 node.the replay agents' scripts, land: included, are bash that parses
 node.the scripts the node runs in the guest hold no NUL byte: an argument of a process cannot, and one would cut the script short
 node.the shells of a save's stop are stopped all at once, their exits heard, and waited for once
+node.the way out goes with a failure over the turn's own model, and not with every failure
 node.two skills that would be linked under one name are neither linked, the clash said for each
 node.what a proxy is given again, as it was, is said once; a change in it is said
 node.what a start queues for the background comes back once, one for each pair, and a record that names no process of ours ends none

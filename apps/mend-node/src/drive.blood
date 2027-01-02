@@ -681,6 +681,9 @@ priv fn on_stdout(mut s: Slot, mut r: Run, mut c: guesthost.Conn<runtime.Channel
                         .Interrupted => (session.Outcome.Interrupted, if untold_turn(s, ours) { nodeproto.UNTOLD_ASK_WORDS } else { "$who stopped the turn" }, false),
                         .Failed { reason, login } => (session.Outcome.Failed, if login { "$who: the provider refused the login: $reason" } else { "$who: $reason" }, login),
                     }
+                    // A turn on a choice of its own that failed over its model, as the provider said
+                    // it after taking the start: the choice stays the session's, so say how out.
+                    let reason = if o == session.Outcome.Failed && !refused && find(s.st, ours) is .Some(i) && of_model(s.st.turns[i], reason) { "$reason. $WAY_OUT" } else { reason }
                     finish(mut s, r, mut c, up, base, ours, o, reason, refused)?
                     r.active = .None
                 }
@@ -925,7 +928,9 @@ priv fn resume(mut s: Slot, mut c: guesthost.Conn<runtime.Channel>, up: std.sync
         .Err(.Refused { error: .UnknownProcess }) => fail Lost { why: "$who is gone from the workspace" },
         .Err(e) => fail Lost { why: "attaching to $who: ${show_error(e)}" },
     }
-    let open = try r.adapter.open(s.st.opened_with, REPO)
+    // Whether the session chose a model or effort before: a resumed agent may still run on it.
+    let named = s.st.turns.any { t => t.named || chose(t) }
+    let open = try r.adapter.open(s.st.opened_with, REPO, named)
     let .Ok(bytes) = open else { fail Lost { why: "the adapter refused to open the conversation" } }
     write(mut s, mut r, mut c, bytes.view_of(), "")?
     let inputs = s.st.inputs.clone()

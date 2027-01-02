@@ -11857,6 +11857,15 @@
                 "approvals": {
                   "type": "boolean",
                   "default": false
+                },
+                "model": {
+                  "type": "string",
+                  "default": "",
+                  "description": "What its next turn runs on, as its start or its latest prompt chose, \"\" each for the\nagent's default."
+                },
+                "effort": {
+                  "type": "string",
+                  "default": ""
                 }
               },
               "required": [
@@ -11890,6 +11899,15 @@
           "approvals": {
             "type": "boolean",
             "default": false
+          },
+          "model": {
+            "type": "string",
+            "default": "",
+            "description": "What its turns run on, \"\" each for the agent's default (docs/blood-agents.md, \"Model and\neffort\"): the agent decides what it allows."
+          },
+          "effort": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
@@ -11934,6 +11952,15 @@
           "approvals": {
             "type": "boolean",
             "default": false
+          },
+          "model": {
+            "type": "string",
+            "default": "",
+            "description": "What its next turn runs on, as its start or its latest prompt chose, \"\" each for the\nagent's default."
+          },
+          "effort": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
@@ -11984,6 +12011,15 @@
               "approvals": {
                 "type": "boolean",
                 "default": false
+              },
+              "model": {
+                "type": "string",
+                "default": "",
+                "description": "What its next turn runs on, as its start or its latest prompt chose, \"\" each for the\nagent's default."
+              },
+              "effort": {
+                "type": "string",
+                "default": ""
               }
             },
             "required": [
@@ -12030,6 +12066,23 @@
                   "minimum": 0,
                   "default": 0,
                   "description": "The sequence number of the turn's first event, `turn.queued`. A client that follows this\nturn alone asks for the events after `first_seq - 1`."
+                },
+                "model": {
+                  "type": "string",
+                  "default": "",
+                  "description": "What its prompt chose it to run on (\"\" each for the agent's default), and what it ran on\nas the agent said it (\"\" until it says; `ran_effort` \"\" where the agent never says it)."
+                },
+                "effort": {
+                  "type": "string",
+                  "default": ""
+                },
+                "ran_model": {
+                  "type": "string",
+                  "default": ""
+                },
+                "ran_effort": {
+                  "type": "string",
+                  "default": ""
                 }
               },
               "required": [
@@ -12380,6 +12433,19 @@
         "properties": {
           "text": {
             "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A model and effort for this turn and the ones after it: left out, the session's stay; \"\"\nis the agent's default."
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -12420,6 +12486,23 @@
             "minimum": 0,
             "default": 0,
             "description": "The sequence number of the turn's first event, `turn.queued`. A client that follows this\nturn alone asks for the events after `first_seq - 1`."
+          },
+          "model": {
+            "type": "string",
+            "default": "",
+            "description": "What its prompt chose it to run on (\"\" each for the agent's default), and what it ran on\nas the agent said it (\"\" until it says; `ran_effort` \"\" where the agent never says it)."
+          },
+          "effort": {
+            "type": "string",
+            "default": ""
+          },
+          "ran_model": {
+            "type": "string",
+            "default": ""
+          },
+          "ran_effort": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
@@ -16408,6 +16491,15 @@
           },
           "prompt": {
             "type": "string"
+          },
+          "model": {
+            "type": "string",
+            "default": "",
+            "description": "What its prompt chose it to run on, \"\" each for the agent's default; left out by a server\nbefore it."
+          },
+          "effort": {
+            "type": "string",
+            "default": ""
           }
         },
         "required": [
@@ -16560,6 +16652,34 @@
           "usage"
         ],
         "description": "`turn.usage`: the turn's tokens so far, as its agent counts them."
+      },
+      "TurnModel": {
+        "type": "object",
+        "properties": {
+          "turn_id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string",
+            "default": ""
+          },
+          "effort": {
+            "type": "string",
+            "default": ""
+          },
+          "ran_model": {
+            "type": "string"
+          },
+          "ran_effort": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "turn_id",
+          "ran_model"
+        ],
+        "description": "`turn.model`: what the turn runs on, as its agent says it, beside what its prompt chose (\"\" each\nfor the agent's default). `ran_effort` is \"\" where the agent doesn't say it. Said each time\nwhat it runs on changes."
       },
       "TurnRequest": {
         "type": "object",
@@ -17478,6 +17598,9 @@
     },
     "turn.usage": {
       "$ref": "#/components/schemas/TurnUsage"
+    },
+    "turn.model": {
+      "$ref": "#/components/schemas/TurnModel"
     },
     "turn.request": {
       "$ref": "#/components/schemas/TurnRequest"

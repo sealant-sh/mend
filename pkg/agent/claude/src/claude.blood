@@ -90,6 +90,11 @@ pub struct State {
     /// `set_model "default"` would override it.
     priv base_model: str
     priv base_effort: str
+    /// A step was sent and no check agreed since: Claude may be on something half set, so every
+    /// turn names both and checks until one agrees. And whether the baseline was asked for on
+    /// this process: once, before any set, never after one.
+    priv dirty: bool
+    priv baselined: bool
     priv ran_told: str
     priv setting: Option<Setting>
 }
@@ -100,7 +105,7 @@ pub fn State.new(key: std.crypto.SipKey, max_line: u64 = MAX_LINE) -> State {
         opening: .None, ready: false, turn: .Idle, stopping: false, requests: std.SecureMap.with_key(key),
         tools: std.SecureMap.with_key(key), message: "", blocks: std.SecureMap.with_key(key),
         cursors: std.SecureMap.with_key(key), ignored: 0, sent_model: .None, sent_effort: .None,
-        applied_model: "", applied_effort: "", base_model: "", base_effort: "", ran_told: "", setting: .None,
+        applied_model: "", applied_effort: "", base_model: "", base_effort: "", dirty: false, baselined: false, ran_told: "", setting: .None,
     }
 }
 
@@ -143,13 +148,13 @@ pub fn State.start_turn(mut s: State, text: str, uuid: str, model: str = "", eff
     // What this process was set to, "" each for its own: nothing set yet is its own.
     let was_model = s.sent_model.clone() ?? ""
     let was_effort = s.sent_effort.clone() ?? ""
-    // Nothing chosen, or nothing changed: the prompt alone.
-    if was_model == model && was_effort == effort { return Request { id, bytes: std.bytes.of_str(user_line(s, text, uuid)) } }
+    // Nothing chosen, or nothing changed, and nothing half set: the prompt alone.
+    if !s.dirty && was_model == model && was_effort == effort { return Request { id, bytes: std.bytes.of_str(user_line(s, text, uuid)) } }
     let steps: Vec<Step> = []
-    // The first change on this process: what it applies on its own first.
-    if s.sent_model.is_none() && s.sent_effort.is_none() { steps.push(.Baseline) }
-    if was_model != model { steps.push(.Model) }
-    if was_effort != effort { steps.push(.Effort) }
+    // The first change on this process: what it applies on its own first, before anything is set.
+    if !s.baselined && !s.dirty { steps.push(.Baseline) }
+    if s.dirty || was_model != model { steps.push(.Model) }
+    if s.dirty || was_effort != effort { steps.push(.Effort) }
     steps.push(.Check)
     let st = Setting { id, uuid: uuid.clone(), text: text.clone(), alias: model.clone(), effort: effort.clone(), steps, at: 0, req: "", resolved: "" }
     let line = step_line(mut s, mut st)?
@@ -163,6 +168,11 @@ priv fn step_line(mut s: State, mut st: Setting) -> str fails { Error } {
     st.req = "mend-$n"
     // "" goes back to the model this process applied on its own, by name.
     let name = if !st.alias.is_empty() { st.alias.clone() } else if !s.base_model.is_empty() { s.base_model.clone() } else { "default" }
+    match st.steps[st.at] {
+        .Baseline => s.baselined = true,
+        .Model | .Effort => s.dirty = true,
+        .Check => (),
+    }
     let request = match st.steps[st.at] {
         .Baseline => "{\"subtype\":\"get_settings\"}",
         .Model => "{\"subtype\":\"set_model\",\"model\":${std.json.encode(name)}}",
@@ -230,6 +240,7 @@ priv fn setting_reply(mut s: State, r: std.json.DocNode, mut out: Output) {
             }
             s.sent_model = .Some(st.alias.clone())
             s.sent_effort = .Some(st.effort.clone())
+            s.dirty = false
             s.applied_model = am
             s.applied_effort = ae
             s.setting = .None

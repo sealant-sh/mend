@@ -43,6 +43,11 @@ test "a session's model and effort: chosen at its start, changed by a prompt fro
                 let t3 = queue_prompt(grant_as(carol, .Steer, sid)? ?? fail sql.Error.NotFound, sid, "three", .None, "", .Some(""), .Some(""))? ?? fail sql.Error.NotFound
                 assert t3.model == "" && t3.effort == "" && session_model(sid)? == "/"
                 assert turn_model(t1.id)? == "opus/low>/" && turn_model(t2.id)? == "sonnet/high>/"
+                // Each of them is named: it, or a turn before it, chose. A session that never chose isn't.
+                assert t1.named && t2.named && t3.named
+                let plain = (create_session(grant_as(carol, .CreateSession, pid)? ?? fail sql.Error.NotFound, pid, "", "codex")? ?? fail sql.Error.NotFound).id
+                let p1 = queue_prompt(grant_as(carol, .Steer, plain)? ?? fail sql.Error.NotFound, plain, "go")? ?? fail sql.Error.NotFound
+                assert !p1.named
                 // The queued event carries what it chose.
                 assert sql"SELECT data->>'model' FROM session_events WHERE turn_id = ${t2.id}::uuid AND kind = 'turn.queued'".scalar<str>()? == "sonnet"
                 // What ran, as the node says it: kept, on the record once each time it changes.

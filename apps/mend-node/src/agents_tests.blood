@@ -218,3 +218,13 @@ test "contract gate, joined again in the middle: the same output and inputs ask 
         assert !first[2].is_empty()
     }
 }
+
+test "the way out goes with a failure over the turn's own model, and not with every failure" {
+    let chosen = TurnRec { turn: "t", held: "ended", outcome: "failed", stop: false, reason: "", codex: "", model: "gpt-nope" }
+    let plain = TurnRec { turn: "t", held: "ended", outcome: "failed", stop: false, reason: "", codex: "" }
+    assert of_model(chosen, "Codex: The model `gpt-nope` does not exist or you do not have access to it.")
+    assert of_model(chosen, "Codex: gpt-nope is not available on your plan")
+    assert !of_model(chosen, "Codex: the sandbox could not start")
+    assert !of_model(plain, "Codex: unknown model")
+    assert !of_model(chosen, "model refused. Choose another with your next prompt: mend send <session> --model default")
+}

@@ -30,7 +30,7 @@ priv const UNCERTAIN_WRITE: str = "the node stopped while it was writing to the 
 pub enum SlotMsg {
     /// Serve `session`. `gen` numbers the assignment, and the slot names it in what it says.
     Assign { session: str, gen: u64 }
-    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<nodeproto.RunRepo> = [], model: str = "", effort: str = "" }
+    Run { turn: str, prompt: str, repo: str, thread: str, inc: u64 = 0, ask: u64 = 0, agent: str = "codex", approvals: bool = false, trace: str = "", repo_was: Vec<str> = [], project: str = "", repos: Vec<nodeproto.RunRepo> = [], model: str = "", effort: str = "", named: bool = false }
     /// The person's answer to request `request`.
     Answer { request: str, decision: str, keys: Vec<str>, values: Vec<str> }
     /// The session owner's login for its agent, newest first.
@@ -525,7 +525,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             s.release = true
             return
         },
-        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was, project, repos, model, effort } => {
+        .Run { turn, prompt, repo, thread, inc, ask, agent, approvals, trace, repo_was, project, repos, model, effort, named } => {
             // The server gives this node a turn: the session runs here again.
             if s.st.moved {
                 s.st.moved = false
@@ -549,7 +549,7 @@ priv fn on_msg(mut s: Slot, up: std.sync.Channel<Up>, m: SlotMsg) needs { std.sy
             let admitted = inc == 0 || ledger_apply(s.cfg.ctx.root, s.st.workspace, .Adopt { inc })?.0
             std.sys.Fs.write_atomic(prompt_path(s.dir, turn), std.bytes.of_str(prompt).view_of()) catch { e => fail io("write", e) }
             log_entry(mut s, up, turn, .Taken, NO_SRC)?
-            s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "", ask, trace: trace.clone(), model: model.clone(), effort: effort.clone() })
+            s.st.turns.push(TurnRec { turn: turn.clone(), held: "taken", outcome: "", stop: false, reason: "", codex: "", ask, trace: trace.clone(), model: model.clone(), effort: effort.clone(), named })
             // Its repositories are what its first turn said, for good (`session_repos_after`).
             s.st.repos = session_repos_after(s.st.repo, s.st.repos, repos)
             if s.st.repo.is_empty() { s.st.repo = repo.clone() }
