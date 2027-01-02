@@ -24,6 +24,7 @@ import { useFocusAfterChange } from "#/components/focus-back.ts";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
 import { SettingRow, SettingSection, SettingsPage } from "#/components/settings/settings-page.tsx";
 import { GitLoginsSection } from "#/pages/git-logins.tsx";
+import { AGENT_NAMES, type Agent } from "#/lib/agents.ts";
 import { failureOf, loginsQuery } from "#/lib/queries.ts";
 import { day, since } from "#/lib/time.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
@@ -36,9 +37,7 @@ import { failureWords, sentence, type Words } from "#/lib/words.ts";
  * does the same from a terminal.
  */
 
-export type Agent = "codex" | "claude";
-
-export const AGENT_NAMES: Readonly<Record<Agent, string>> = { codex: "Codex", claude: "Claude Code" };
+export { AGENT_NAMES, type Agent };
 
 /** The ways each agent's login is given in the browser, by the server's `kind`. */
 export const KINDS: Readonly<Record<Agent, ReadonlyArray<{ readonly kind: string; readonly label: string }>>> = {

@@ -15,14 +15,13 @@ import { newOperation } from "#/api/client.ts";
 import { createSession, sendPrompt } from "#/api/routes.ts";
 import { type Choice, ModelPicker } from "#/components/model-picker.tsx";
 import { QueryError, QueryPending, QueryStale } from "#/components/route-screens.tsx";
+import { AGENT_NAMES, type Agent } from "#/lib/agents.ts";
 import { type Attempt, nextAttempt } from "#/lib/attempt.ts";
 import { loadDraft, saveDraft } from "#/lib/drafts.ts";
 import { rememberStarted } from "#/lib/started.ts";
 import { failureOf, loginsQuery, projectsQuery } from "#/lib/queries.ts";
 import { useWide } from "#/lib/wide.ts";
 import { failureWords, sentence, type Words } from "#/lib/words.ts";
-
-import { AGENT_NAMES, type Agent } from "./settings-logins.tsx";
 
 /**
  * Home: the New session composer (DESIGN.md §3: on a desktop, home is just the composer; the inbox

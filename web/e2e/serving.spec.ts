@@ -41,8 +41,8 @@ test("an upgrade under an open page says Mend was updated, and a reload opens th
   const lazyOf = (dir: string) => readdirSync(join(dir, "assets")).find((f) => f.startsWith("settings-account-") && f.endsWith(".js"));
   expect(lazyOf(BUILD_A)).not.toEqual(lazyOf(BUILD_B));
   await server.restart(BUILD_B);
-  // The old file's request fails, as it must; nothing else may.
-  watched.allow(/a file of the console failed to load: (404|net::ERR_ABORTED) \/assets\/settings-account-/);
+  // The old lazy files' requests fail, as they must; nothing else may.
+  watched.allow(/a file of the console failed to load: (404|net::ERR_ABORTED) \/assets\/settings-(account|page)-/);
   watched.allow(/Failed to fetch dynamically imported module/);
   await page.getByRole("link", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: "Mend was updated" })).toBeVisible();

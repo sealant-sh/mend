@@ -6,9 +6,6 @@ import { AppFrame } from "#/components/app-frame.tsx";
 import { NotFoundScreen, PendingScreen, RouteErrorScreen, UpdatedScreen } from "#/components/route-screens.tsx";
 import { SettingsList } from "#/components/settings/settings-nav.tsx";
 import { HomePage } from "#/pages/home.tsx";
-import { ProjectPage, ProjectsPage } from "#/pages/projects.tsx";
-import { JoinPage } from "#/pages/join.tsx";
-import { ResetPage } from "#/pages/reset.tsx";
 import { type Reason, SignInPage } from "#/pages/sign-in.tsx";
 import { readerOf } from "#/lib/inbox.ts";
 import { isSignedOut, meQuery } from "#/lib/session.ts";
@@ -69,8 +66,34 @@ const signInRoute = createRoute({
   },
 });
 
-const joinRoute = createRoute({ getParentRoute: () => rootRoute, path: "/join", component: JoinPage });
-const resetRoute = createRoute({ getParentRoute: () => rootRoute, path: "/reset", component: ResetPage });
+/**
+ * A page loaded only when it is opened. A file that fails to load reaches the route's error screen,
+ * which asks the server which build it serves: another one means Mend was updated
+ * (`RouteErrorScreen`). The router's own lazy loader reloads the page instead, losing what was
+ * typed in it, so it is not used.
+ */
+const lazyPage = (load: () => Promise<ComponentType>) => {
+  const Page = lazy(async () => ({ default: await load() }));
+  return function LazyPage() {
+    return (
+      <Suspense fallback={<PendingScreen />}>
+        <Page />
+      </Suspense>
+    );
+  };
+};
+
+const joinRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/join",
+  component: lazyPage(async () => (await import("#/pages/join.tsx")).JoinPage),
+});
+
+const resetRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/reset",
+  component: lazyPage(async () => (await import("#/pages/reset.tsx")).ResetPage),
+});
 
 /** Every signed-in page: nobody signed in goes to sign in, and comes back after. */
 const appRoute = createRoute({
@@ -145,7 +168,11 @@ const sessionRoute = createRoute({
 /** The session page, loaded when a session is opened: the conversation and its kit stay out of the first load. */
 const SessionPage = lazy(async () => ({ default: (await import("#/pages/session.tsx")).SessionPage }));
 
-const projectsRoute = createRoute({ getParentRoute: () => appRoute, path: "/p", component: ProjectsPage });
+const projectsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/p",
+  component: lazyPage(async () => (await import("#/pages/projects.tsx")).ProjectsPage),
+});
 
 /** The machines page, loaded when it is opened. */
 const MachinesPage = lazy(async () => ({ default: (await import("#/pages/machines.tsx")).MachinesPage }));
@@ -163,32 +190,22 @@ const machinesRoute = createRoute({
   },
 });
 
+/** One project's page, loaded when a project is opened. */
+const ProjectPage = lazy(async () => ({ default: (await import("#/pages/project.tsx")).ProjectPage }));
+
 const projectRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/p/$id",
   component: function Project() {
     const { id } = projectRoute.useParams();
     const me = useSuspenseQuery(meQuery()).data;
-    return <ProjectPage id={id} me={me} />;
-  },
-});
-
-/**
- * A page loaded only when it is opened. A file that fails to load reaches the route's error screen,
- * which asks the server which build it serves: another one means Mend was updated
- * (`RouteErrorScreen`). The router's own lazy loader reloads the page instead, losing what was
- * typed in it, so it is not used.
- */
-const lazyPage = (load: () => Promise<ComponentType>) => {
-  const Page = lazy(async () => ({ default: await load() }));
-  return function LazyPage() {
     return (
       <Suspense fallback={<PendingScreen />}>
-        <Page />
+        <ProjectPage id={id} me={me} />
       </Suspense>
     );
-  };
-};
+  },
+});
 
 const accountPage = lazyPage(async () => (await import("#/pages/settings-account.tsx")).AccountSettings);
 

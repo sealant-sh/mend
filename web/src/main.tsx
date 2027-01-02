@@ -5,12 +5,14 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
+import { captureFragmentSecret } from "#/lib/fragment.ts";
 import { followTheme } from "#/lib/theme.ts";
 import { watchForUpdates } from "#/lib/updated.ts";
 import { makeRouter } from "#/router.tsx";
 
 followTheme(window);
 watchForUpdates(window);
+captureFragmentSecret(window.location, window.history);
 
 const queryClient = new QueryClient({
   defaultOptions: {
