@@ -485,6 +485,9 @@ pub struct LandingRow {
     /// An agent's call of `pull_request` asked for it: what its pull request is to be, as JSON
     /// (`PullAsk`); "" for every other landing.
     pub pull_ask: str = ""
+    /// 0 for all repositories of a session (or the one of a session of one), or the 1-based
+    /// position in `session_repositories` when one repository alone was named.
+    pub only_repository: i64 = 0
 }
 
 /// What an agent's call of `pull_request` asks its pull request to be: the title and the
@@ -497,6 +500,7 @@ pub struct PullAsk {
     pub base: str
     pub repository: str
     pub forge: str
+    @std.Json(omit_empty) pub repository_name: str = ""
 }
 
 /// `l`'s pull request ask, or none for a landing of `land` or a person's.
@@ -508,7 +512,100 @@ pub fn LandingRow.pull(l: LandingRow) -> Option<PullAsk> {
 priv fn landing_select() -> str {
     let asked = iso("l.asked_at")
     let done = iso("l.done_at")
-    "SELECT l.id::text AS id, l.seq, l.session_id::text AS session_id, l.by_id::text AS by_id, l.branch, l.named, l.state, l.why, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit, l.when_secs, $asked AS asked_at, coalesce($done, '') AS done_at, coalesce(extract(epoch FROM now() - l.mark_asked_at)::bigint, -1) AS mark_secs, extract(epoch FROM now() - l.asked_at)::bigint AS age_secs, l.by_tool, coalesce(l.turn_id::text, '') AS turn_id, coalesce(l.pull_ask::text, '') AS pull_ask FROM landings l"
+    "SELECT l.id::text AS id, l.seq, l.session_id::text AS session_id, l.by_id::text AS by_id, l.branch, l.named, l.state, l.why, l.mark_n, l.checkpoint_n, l.commit_id, l.mend_commit, l.when_secs, $asked AS asked_at, coalesce($done, '') AS done_at, coalesce(extract(epoch FROM now() - l.mark_asked_at)::bigint, -1) AS mark_secs, extract(epoch FROM now() - l.asked_at)::bigint AS age_secs, l.by_tool, coalesce(l.turn_id::text, '') AS turn_id, coalesce(l.pull_ask::text, '') AS pull_ask, l.only_repository::bigint AS only_repository FROM landings l"
+}
+
+/// One repository's part of a landing of a session of several repositories.
+@derive(sql.Row, Eq, Show)
+pub struct LandingPartRow {
+    pub landing_id: str
+    pub repository: i64
+    pub name: str
+    pub repo_url: str
+    pub state: str
+    pub why: str
+    pub commit_id: str
+    pub tree_id: str
+    pub mend_commit: bool
+    pub asked_login: str
+    pub done_at: str
+}
+
+priv fn landing_part_select() -> str {
+    let done = iso("p.done_at")
+    "SELECT p.landing_id::text AS landing_id, p.repository::bigint AS repository, p.name, p.repo_url, p.state, p.why, p.commit_id, p.tree_id, p.mend_commit, p.asked_login, coalesce($done, '') AS done_at FROM landing_parts p"
+}
+
+/// Whether a landing part in state `s` is over.
+pub fn part_done(s: str) -> bool { s == "pushed" || s == "nothing" || s == "gone" || s == "refused" || s == "declined" || s == "failed" }
+
+/// The parts of landing `landing_id`, in repository order.
+pub fn landing_parts_of(landing_id: str) -> Vec<LandingPartRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(landing_id) { return [] }
+    let ps = landing_part_select()
+    sql"${sql.frag(ps)} WHERE p.landing_id = $landing_id::uuid ORDER BY p.repository".query_as<LandingPartRow>()?
+}
+
+/// All parts of the landings of session `session_id` (for `GET /landings`), ordered by landing and
+/// repository.
+pub fn landing_parts_for_session(session_id: str) -> Vec<LandingPartRow> needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(session_id) { return [] }
+    let ps = landing_part_select()
+    sql"${sql.frag(ps)} JOIN landings l ON l.id = p.landing_id WHERE l.session_id = $session_id::uuid ORDER BY l.seq DESC, p.repository".query_as<LandingPartRow>()?
+}
+
+/// Ensures `landing_parts` holds one row for each `(position, name, url)` of landing `landing_id`.
+/// Idempotent: rows already there are left as they are.
+pub fn ensure_landing_parts(landing_id: str, parts: Vec<(i64, str, str)>) needs { sql.Db } fails { sql.Error } {
+    sql.tx({ mut tx =>
+        for (pos, name, url) in parts {
+            let _ = tx.exec(sql"INSERT INTO landing_parts (landing_id, repository, name, repo_url) VALUES ($landing_id::uuid, $pos::int, $name, $url) ON CONFLICT (landing_id, repository) DO NOTHING")?
+        }
+    })?
+}
+
+/// Updates part `repository` of landing `landing_id` with its state, why, commit, tree and flags.
+pub fn landing_part_set(landing_id: str, repository: i64, state: str, why: str, commit_id: str, tree_id: str, mend_commit: bool, repo_url: str = "") needs { sql.Db } fails { sql.Error } {
+    let words = keep_ends(why, 4_000)
+    let done = part_done(state)
+    let _ = sql"UPDATE landing_parts SET state = $state, why = $words, commit_id = $commit_id, tree_id = $tree_id, mend_commit = $mend_commit, repo_url = CASE WHEN $repo_url = '' THEN repo_url ELSE $repo_url END, done_at = CASE WHEN $done THEN coalesce(done_at, now()) ELSE done_at END WHERE landing_id = $landing_id::uuid AND repository = $repository::int".exec()?
+}
+
+/// Moves part `repository` of landing `landing_id` from `from` to `to` with `why`. Returns whether
+/// it moved.
+pub fn landing_part_step(landing_id: str, repository: i64, from: str, to: str, why: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let words = keep_ends(why, 4_000)
+    let done = part_done(to)
+    sql"UPDATE landing_parts SET state = $to, why = $words, done_at = CASE WHEN $done THEN coalesce(done_at, now()) ELSE done_at END WHERE landing_id = $landing_id::uuid AND repository = $repository::int AND state = $from".exec()? == 1
+}
+
+/// Moves every part of landing `landing_id` in state `from` to `to` (with `why` when non-empty).
+pub fn landing_parts_move(landing_id: str, from: str, to: str, why: str = "") needs { sql.Db } fails { sql.Error } {
+    let words = keep_ends(why, 4_000)
+    let done = part_done(to)
+    let _ = sql"UPDATE landing_parts SET state = $to, why = CASE WHEN $words = '' THEN why ELSE $words END, done_at = CASE WHEN $done THEN coalesce(done_at, now()) ELSE done_at END WHERE landing_id = $landing_id::uuid AND state = $from".exec()?
+}
+
+/// Records the Git login account shown to the person for part `repository` of landing `landing_id`.
+pub fn landing_part_asked_login(landing_id: str, repository: i64, login: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE landing_parts SET asked_login = $login WHERE landing_id = $landing_id::uuid AND repository = $repository::int".exec()?
+}
+
+/// The commit the last landing of session `id` that pushed repository `repository` to `branch`
+/// pushed, or "".
+pub fn last_pushed_part(id: str, branch: str, repository: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce((SELECT p.commit_id FROM landing_parts p JOIN landings l ON l.id = p.landing_id WHERE l.session_id = $id::uuid AND l.branch = $branch AND p.repository = $repository::int AND p.state = 'pushed' ORDER BY p.done_at DESC NULLS LAST, l.seq DESC LIMIT 1), '')".scalar<str>()?
+}
+
+/// What checkpoint `n` of session `id` held beside its repositories, or empty.
+pub fn checkpoint_beside(id: str, n: i64) -> Beside needs { sql.Db } fails { sql.Error } {
+    if n <= 0 { return Beside {} }
+    for row in checkpoint_rows(id, n)? {
+        if (row.state == "made" || row.state == "gone") && !row.beside.is_empty() {
+            return Beside { named: row.beside.clone(), more: row.beside_more, cut: row.beside_cut }
+        }
+    }
+    Beside {}
 }
 
 /// Why a landing did not start.
@@ -523,7 +620,7 @@ pub enum Started {
 
 /// Starts a landing of session `id` to `branch`, for `g` (`Land`), whose commit is dated `when`.
 /// The session's row is held: one landing of a session at a time.
-pub fn start_landing(g: access.Grant, id: str, branch: str, named: bool, when: i64, mark_n: i64, op: Option<Op> = .None) -> Started needs { sql.Db } fails { sql.Error } {
+pub fn start_landing(g: access.Grant, id: str, branch: str, named: bool, when: i64, mark_n: i64, op: Option<Op> = .None, only_repository: i64 = 0) -> Started needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.Land || g.subject() != id { return Started.Gone }
     let by = g.person()
     sql.tx({ mut tx =>
@@ -539,7 +636,7 @@ pub fn start_landing(g: access.Grant, id: str, branch: str, named: bool, when: i
         }
         // A person's landing is something asked of the session: its idle time starts again.
         touch(tx, id)?
-        let made = tx.scalar<str>(sql"INSERT INTO landings (session_id, by_id, branch, named, when_secs, state, mark_n, checkpoint_n) VALUES ($id::uuid, $by::uuid, $branch, $named, $when, $state, $mark_n, $mark_n) RETURNING id::text")?
+        let made = tx.scalar<str>(sql"INSERT INTO landings (session_id, by_id, branch, named, when_secs, state, mark_n, checkpoint_n, only_repository) VALUES ($id::uuid, $by::uuid, $branch, $named, $when, $state, $mark_n, $mark_n, $only_repository::int) RETURNING id::text")?
         keep_op(tx, by, op, id, sql"jsonb_build_object('landing', $made::text)")?
         let _ = append_event(tx, id, "", "landing.started", sql"jsonb_build_object('landing', $made::text, 'branch', $branch::text)")?
         Started.Started(tx.query_one<LandingRow>(sql"${sql.frag(select)} WHERE l.id = $made::uuid")?)
@@ -566,7 +663,7 @@ pub enum ToolStart {
 /// time, and a call that finds another under way is answered `busy` in the same transaction. A
 /// landing still asking whose turn is over is not under way: it ends first, with `over` or `gone`
 /// (`end_asks_of_ended_turns`), so a person who stops the agent and says "now push it" is asked.
-pub fn start_tool_call(g: access.Grant, id: str, op: str, turn: str, branch: str, when: i64, mark_n: i64, busy: str, over: str, gone: str, pull: Option<PullAsk> = .None) -> ToolStart needs { sql.Db } fails { sql.Error } {
+pub fn start_tool_call(g: access.Grant, id: str, op: str, turn: str, branch: str, when: i64, mark_n: i64, busy: str, over: str, gone: str, pull: Option<PullAsk> = .None, only_repository: i64 = 0) -> ToolStart needs { sql.Db } fails { sql.Error } {
     if g.action() != access.Action.UseTool || g.subject() != id || mark_n <= 0 { return ToolStart.Gone }
     let by = g.person()
     let b = without_nul(busy)
@@ -588,7 +685,7 @@ pub fn start_tool_call(g: access.Grant, id: str, op: str, turn: str, branch: str
         let .Some(w) = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $id::uuid FOR UPDATE")? else { return ToolStart.Gone }
         add_checkpoint(tx, w, mark_n)?
         let _ = tx.exec(sql"UPDATE checkpoints SET by_tool = true WHERE worktree_id = $w::uuid AND n = $mark_n")?
-        let made = tx.scalar<str>(sql"INSERT INTO landings (session_id, by_id, branch, named, when_secs, state, mark_n, checkpoint_n, by_tool, turn_id, pull_ask) VALUES ($id::uuid, $by::uuid, $branch, true, $when, 'deriving', $mark_n, $mark_n, true, $turn::uuid, $ask_json::jsonb) RETURNING id::text")?
+        let made = tx.scalar<str>(sql"INSERT INTO landings (session_id, by_id, branch, named, when_secs, state, mark_n, checkpoint_n, by_tool, turn_id, pull_ask, only_repository) VALUES ($id::uuid, $by::uuid, $branch, true, $when, 'deriving', $mark_n, $mark_n, true, $turn::uuid, $ask_json::jsonb, $only_repository::int) RETURNING id::text")?
         let _ = tx.exec(sql"UPDATE tool_calls SET landing_id = $made::uuid WHERE session_id = $id::uuid AND op = $op")?
         let _ = append_event(tx, id, turn, "landing.started", sql"jsonb_build_object('landing', $made::text, 'branch', $branch::text)")?
         ToolStart.Started(tx.query_one<LandingRow>(sql"${sql.frag(select)} WHERE l.id = $made::uuid")?)
@@ -608,7 +705,10 @@ priv fn end_asks_of_ended_turns(tx: sql.Tx, id: str, over: str, gone: str) needs
         let words = if x.why == gone { gone } else { over }
         let lid = x.id.clone()
         let moved = tx.scalar_opt<str>(sql"UPDATE landings SET state = 'declined', why = $words, done_at = now() WHERE id = $lid::uuid AND state = 'asking' RETURNING id::text")?
-        if moved is .Some(_) { landing_ended(tx, id, lid, x.branch, "declined", "", words)? }
+        if moved is .Some(_) {
+            let _ = tx.exec(sql"UPDATE landing_parts SET state = 'declined', why = $words, done_at = coalesce(done_at, now()) WHERE landing_id = $lid::uuid AND state = 'ready'")?
+            landing_ended(tx, id, lid, x.branch, "declined", "", words)?
+        }
     }
 }
 
@@ -619,6 +719,17 @@ priv fn end_asks_of_ended_turns(tx: sql.Tx, id: str, over: str, gone: str) needs
 pub fn declined_in_turn(id: str, turn: str, branch: str, tree: str) -> bool needs { sql.Db } fails { sql.Error } {
     if tree.is_empty() { return false }
     sql"SELECT EXISTS (SELECT 1 FROM landings l JOIN agent_requests r ON r.landing_id = l.id JOIN worktrees w ON w.session_id = l.session_id JOIN checkpoints k ON k.worktree_id = w.id AND k.n = l.checkpoint_n AND k.repository = l.repository WHERE l.session_id = $id::uuid AND l.turn_id = $turn::uuid AND l.branch = $branch AND k.tree_id = $tree AND l.state = 'declined' AND r.decision = 'decline' AND r.answered_by IS NOT NULL)".scalar<bool>()?
+}
+
+/// The same for a session of several: whether `turn` already had a landing to `branch` declined by
+/// the person whose declined parts hold the exact same `(repository, tree_id)` pairs as `wanted`
+/// (in repository order).
+pub fn declined_in_turn_parts(id: str, turn: str, branch: str, wanted: Vec<(i64, str)>) -> bool needs { sql.Db } fails { sql.Error } {
+    if wanted.is_empty() { return false }
+    let sig_parts: Vec<str> = []
+    for (pos, tree) in wanted { sig_parts.push("$pos:$tree") }
+    let sig = std.text.join(sig_parts, ",")
+    sql"SELECT EXISTS (SELECT 1 FROM landings l JOIN agent_requests r ON r.landing_id = l.id WHERE l.session_id = $id::uuid AND l.turn_id = $turn::uuid AND l.branch = $branch AND l.state = 'declined' AND r.decision = 'decline' AND r.answered_by IS NOT NULL AND coalesce((SELECT string_agg(p.repository::text || ':' || p.tree_id, ',' ORDER BY p.repository) FROM landing_parts p WHERE p.landing_id = l.id AND p.state = 'declined' AND p.tree_id <> ''), '') = $sig)".scalar<bool>()?
 }
 
 pub fn landing(id: str) -> Option<LandingRow> needs { sql.Db } fails { sql.Error } {
@@ -673,7 +784,7 @@ pub fn landing_step(id: str, from: str, to: str, why: str, mark_n: i64, checkpoi
 }
 
 /// Whether a landing in state `s` is over.
-pub fn landing_done(s: str) -> bool { s == "pushed" || s == "nothing" || s == "refused" || s == "declined" || s == "failed" }
+pub fn landing_done(s: str) -> bool { s == "pushed" || s == "partial" || s == "nothing" || s == "refused" || s == "declined" || s == "failed" }
 
 @derive(sql.Row)
 priv struct LandingMoved { session_id: str, branch: str, by_id: str = "", pull_ask: str = "" }
@@ -690,7 +801,7 @@ priv fn ask_tool_pull(tx: sql.Tx, moved: LandingMoved, lid: str) needs { sql.Db 
     let shown = tx.scalar_opt<str>(sql"SELECT data FROM agent_requests WHERE landing_id = $lid::uuid")? ?? ""
     let asked: Option<api.PublishAsk> = (try std.json.decode<api.PublishAsk>(shown)).ok()
     let base = match asked { .Some(a) => if a.base.is_empty() { p.base.clone() } else { a.base.clone() }, .None => p.base.clone() }
-    let _ = tx.exec(sql"INSERT INTO pull_requests (session_id, landing_id, repository, head, base, title, body, by_id, forge) VALUES ($sid::uuid, $lid::uuid, ${p.repository}, $head, $base, ${p.title}, ${p.body}, $by::uuid, ${p.forge}) ON CONFLICT DO NOTHING")?
+    let _ = tx.exec(sql"INSERT INTO pull_requests (session_id, landing_id, repository, repository_name, head, base, title, body, by_id, forge) VALUES ($sid::uuid, $lid::uuid, ${p.repository}, ${p.repository_name}, $head, $base, ${p.title}, ${p.body}, $by::uuid, ${p.forge}) ON CONFLICT DO NOTHING")?
 }
 
 /// `landing.ended` for landing `lid` of session `sid` to `branch`, now `state`, in `tx`, which
@@ -700,6 +811,7 @@ priv fn ask_tool_pull(tx: sql.Tx, moved: LandingMoved, lid: str) needs { sql.Db 
 priv fn landing_ended(tx: sql.Tx, sid: str, lid: str, branch: str, state: str, commit: str, why: str = "") needs { sql.Db } fails { sql.Error } {
     let words = match state {
         "pushed" => "landed on $branch",
+        "partial" => "partially landed on $branch: some repositories pushed and others did not; land again to push the rest",
         "nothing" => "there was nothing new to land on $branch",
         "refused" => "it was not landed: the server cannot land what it holds as it is",
         // An agent's call the person did not say yes to: their no, nobody in time, or the turn over.

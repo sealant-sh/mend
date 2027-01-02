@@ -41,6 +41,55 @@ priv fn shown(s: str) -> str { tools.visible(std.bytes.of_str(s).view_of()) }
 /// What `mend answer` prints of publish ask `a` of session `short`.
 pub fn publish_text(a: api.PublishAsk, short: str) -> str {
     let lines: Vec<str> = []
+    if !a.parts.is_empty() && a.tool == "land" {
+        let names: Vec<str> = []
+        for p in a.parts { names.push(shown(p.name)) }
+        lines.push("The agent wants to push `${a.branch}` across ${std.text.join(names, ", ")}, with the change saved at ${saved_words(a.saved_at)}.")
+        lines.push("If any of these repositories run checks on each push, this code runs there.")
+        for p in a.parts {
+            let under = if p.login.is_empty() { "" } else { ", under your Git login `${shown(p.login)}`" }
+            lines.push("Repository ${shown(p.name)} (${shown(p.repository)})$under, commit `${short_commit(p.commit)}`:")
+            let pn = if p.files_count > 0 { p.files_count } else { p.files.len() }
+            lines.push("  Changes $pn file${if pn == 1 { "" } else { "s" }}${if p.cut { ", ${p.files.len()} of them shown" } else { "" }}:")
+            for f in p.files { lines.push("    ${f.status}  ${shown_path(f)}") }
+            if p.commits > 1 {
+                let earlier: Vec<str> = []
+                for ep in p.earlier { earlier.push(tools.visible(std.bytes.of_str(ep).view_of())) }
+                lines.push("  Pushes ${p.commits} commits${if earlier.is_empty() { "." } else { "; earlier ones also hold: ${std.text.join(earlier, ", ")}${if p.earlier_cut { ", and more" } else { "" }}" }}")
+            }
+            if p.forge_runs_unknown {
+                lines.push("  The server could not read where the commit's links lead: every file it changes is taken as one the forge may run.")
+            } else if !p.forge_runs.is_empty() {
+                let runs: Vec<str> = []
+                for f in p.forge_runs { runs.push(shown_path(f)) }
+                let more = if p.forge_runs_cut { ", and ${p.forge_runs_count - p.forge_runs.len()} more" } else { "" }
+                lines.push("  Edits a file the forge runs: ${std.text.join(runs, ", ")}$more")
+            }
+            if !p.notifies.is_empty() {
+                let who: Vec<str> = []
+                for n in p.notifies { who.push(shown(n)) }
+                let more = if p.notifies_count > p.notifies.len() { ", and ${p.notifies_count - p.notifies.len()} more" } else { "" }
+                lines.push("  Its commits' messages would notify, or close: ${std.text.join(who, ", ")}$more")
+            }
+        }
+        if !a.skipped.is_empty() {
+            let sk: Vec<str> = []
+            for s in a.skipped { sk.push(shown(s)) }
+            lines.push("Unchanged or removed (not pushed): ${std.text.join(sk, ", ")}")
+        }
+        if !a.beside.is_empty() {
+            let bs: Vec<str> = []
+            for b in a.beside { bs.push(shown(b)) }
+            let more = match a.beside_more {
+                .Some(m) if m > 0 => if a.beside_cut == .Some(true) { ", and at least $m more" } else { ", and $m more" },
+                _ => if a.beside_cut == .Some(true) { ", and more" } else { "" },
+            }
+            lines.push("Not landed (files in no repository): ${std.text.join(bs, ", ")}$more")
+        }
+        lines.push("See the change: mend diff $short --checkpoint ${a.checkpoint}")
+        lines.push("Answer it: mend answer $short --accept, or --decline. Each publish is asked on its own.")
+        return "${std.text.join(lines, "\n")}\n"
+    }
     let under = if a.login.is_empty() { "" } else { ", under your Git login `${shown(a.login)}`" }
     let repo = if a.repository.is_empty() { "the project's repository" } else { shown(a.repository) }
     if a.tool == "pull_request" {
@@ -86,6 +135,15 @@ pub fn publish_text(a: api.PublishAsk, short: str) -> str {
         for f in a.forge_runs { runs.push(shown_path(f)) }
         let more = if a.forge_runs_cut { ", and ${a.forge_runs_count - a.forge_runs.len()} more" } else { "" }
         lines.push("It edits a file the forge runs: ${std.text.join(runs, ", ")}$more")
+    }
+    if !a.beside.is_empty() {
+        let bs: Vec<str> = []
+        for b in a.beside { bs.push(shown(b)) }
+        let more = match a.beside_more {
+            .Some(m) if m > 0 => if a.beside_cut == .Some(true) { ", and at least $m more" } else { ", and $m more" },
+            _ => if a.beside_cut == .Some(true) { ", and more" } else { "" },
+        }
+        lines.push("Not landed (files in no repository): ${std.text.join(bs, ", ")}$more")
     }
     lines.push("See the change: mend diff $short --checkpoint ${a.checkpoint}")
     lines.push("Answer it: mend answer $short --accept, or --decline. Each publish is asked on its own.")

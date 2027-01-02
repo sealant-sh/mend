@@ -494,7 +494,12 @@ priv fn column_writes() -> Vec<(str, str)> {
         ("c.tree_id", "UPDATE checkpoints SET tree_id = 'feedfacefeedfacefeedfacefeedfacefeedface' WHERE worktree_id IN (SELECT id FROM worktrees WHERE session_id = $$1)"),
         ("l.state", "UPDATE landings SET state = 'failed' WHERE session_id = $$1"),
         ("l.checkpoint_n", "UPDATE landings SET checkpoint_n = checkpoint_n + 1 WHERE session_id = $$1"),
+        ("l.id", "a key"),
         ("l.seq", "an identity, never written"),
+        ("pt.state", "UPDATE landing_parts SET state = 'pushed' WHERE landing_id IN (SELECT id FROM landings WHERE session_id = $$1)"),
+        ("pt.tree_id", "UPDATE landing_parts SET tree_id = 'feedfacefeedfacefeedfacefeedfacefeedface' WHERE landing_id IN (SELECT id FROM landings WHERE session_id = $$1)"),
+        ("pt.landing_id", "never changed; a part made or deleted moves its session"),
+        ("pt.repository", "never changed; a part made or deleted moves its session"),
         ("m.done_at", "written only by mark_session, which moves the mark's own touched_xid"),
         ("m.snoozed_until", "written only by mark_session, which moves the mark's own touched_xid"),
         ("m.session_id", "a mark's key"),
@@ -535,6 +540,14 @@ priv fn column_writes() -> Vec<(str, str)> {
         ("cp.tree_id", "the lateral's output"),
         ("lp.checkpoint_n", "the lateral's output"),
         ("lk.tree_id", "the lateral's output"),
+        ("sl.moved", "the lateral's output"),
+        ("rp2.pos", "the series' output"),
+        ("z2.n", "the lateral's output"),
+        ("z2.state", "the lateral's output"),
+        ("z2.tree_id", "the lateral's output"),
+        ("z2.files", "the lateral's output"),
+        ("pp.checkpoint_n", "the lateral's output"),
+        ("pp.tree_id", "the lateral's output"),
     ]
 }
 
@@ -564,7 +577,8 @@ test "every column a summary reads moves its session's key in the feed when writ
                 let w = worktree_of(sid)? ?? fail sql.Error.NotFound
                 let wid = w.id
                 let _ = sql"INSERT INTO checkpoints (worktree_id, n, state, algo, commit_id) VALUES (${wid}::uuid, 7, 'made', 'sha1', '0123456789abcdef0123456789abcdef01234567')".exec()?
-                let _ = sql"INSERT INTO landings (session_id, by_id, branch, state, when_secs) VALUES (${sid}::uuid, ${carol}::uuid, 'mend/one', 'marking', 0)".exec()?
+                let lid = sql"INSERT INTO landings (session_id, by_id, branch, state, when_secs) VALUES (${sid}::uuid, ${carol}::uuid, 'mend/one', 'marking', 0) RETURNING id::text".scalar<str>()?
+                let _ = sql"INSERT INTO landing_parts (landing_id, repository, name, state) VALUES (${lid}::uuid, 1, 'api', 'pending')".exec()?
                 let _ = sql"INSERT INTO agent_requests (session_id, turn_id, id, node_id, ask, kind, title, reason, state, deadline) SELECT ${sid}::uuid, t.id, 'r1', '', 'approval', 'command', 't', 'r', 'open', now() + interval '1 hour' FROM turns t WHERE t.session_id = ${sid}::uuid LIMIT 1".exec()?
                 let failed: Vec<str> = []
                 for (col, write) in known {

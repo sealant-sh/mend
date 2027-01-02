@@ -24,10 +24,15 @@ test "an MCP line is a request with its id as it came, a notification, or an err
 test "land's arguments are a name, or words that say what it takes" {
     let ok = land_args((try std.json.decode_value_bytes(std.bytes.of_str("{\"name\":\"fix-login\"}").view_of(), 8)).ok() ?? std.json.Value.Null)
     assert ok == .Ok(LandArgs { name: "fix-login" })
+    let with_repo = land_args((try std.json.decode_value_bytes(std.bytes.of_str("{\"name\":\"fix-login\",\"repository\":\" api \"}").view_of(), 8)).ok() ?? std.json.Value.Null)
+    assert with_repo == .Ok(LandArgs { name: "fix-login", repository: "api" })
+    let bad_repo = land_args((try std.json.decode_value_bytes(std.bytes.of_str("{\"name\":\"fix-login\",\"repository\":7}").view_of(), 8)).ok() ?? std.json.Value.Null)
+    assert bad_repo is .Err(_)
     assert land_args(std.json.Value.Null) is .Err(w) && w.contains("{\"name\": \"fix-login\"}")
     let no_name = land_args((try std.json.decode_value_bytes(std.bytes.of_str("{\"name\":3}").view_of(), 8)).ok() ?? std.json.Value.Null)
     assert no_name is .Err(_)
     assert tool_named("land") == .Some(Tool.Land) && tool_named("pull_request") == .Some(Tool.PullRequest) && tool_named("merge") is .None
+    assert list_result().contains("\"repository\"")
 }
 
 priv fn args_of(text: str) -> std.json.Value { (try std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), 8)).ok() ?? std.json.Value.Null }

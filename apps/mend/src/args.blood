@@ -95,11 +95,11 @@ pub enum Cmd {
     Checkpoints { session: str, json: bool }
     /// `mend shell <session> [--attach [<terminal>]] [--list] [--close <terminal>]`.
     Shell { session: str, attach: bool = false, terminal: str = "", list: bool = false, close: str = "" }
-    /// `mend land <session> [--as NAME] [--json] [--no-wait]`.
-    Land { session: str, name: str, json: bool, wait: bool = true, pr: bool = false, base: str = "", title: str = "", body: Option<str> = .None }
-    /// `mend pr <session> [--base B] [--title T] [--body TEXT] [--list]`: a pull request on GitHub,
+    /// `mend land <session> [--as NAME] [--repository NAME] [--json] [--no-wait]`.
+    Land { session: str, name: str, repository: str = "", json: bool, wait: bool = true, pr: bool = false, base: str = "", title: str = "", body: Option<str> = .None }
+    /// `mend pr <session> [--repository NAME] [--base B] [--title T] [--body TEXT] [--list]`: a pull request on GitHub,
     /// or a merge request on GitLab, for the session's last landing, or its requests.
-    Pr { session: str, base: str = "", title: str = "", body: Option<str> = .None, list: bool = false, json: bool, wait: bool = true, show: bool = false, merge: bool = false, method: str = "", pull: str = "", head: str = "" }
+    Pr { session: str, repository: str = "", base: str = "", title: str = "", body: Option<str> = .None, list: bool = false, json: bool, wait: bool = true, show: bool = false, merge: bool = false, method: str = "", pull: str = "", head: str = "" }
     /// `mend server start`. Empty fields were not given, so what the install remembers is used.
     /// `boot`: as a service of the user's own, that starts again after a reboot.
     ServerStart { runtime: str, image: str, port: u16, replay_agents: bool = false, boot: bool = false, wait: bool = false }
@@ -659,14 +659,14 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             .Checkpoints { session: one(w, topic, "a session")?, json: w.json }
         },
         "land" => {
-            let w = words(args, 1, topic, ["--as", "--json", "--no-wait", "--pr", "--base", "--title", "--body"])?
+            let w = words(args, 1, topic, ["--as", "--repository", "--json", "--no-wait", "--pr", "--base", "--title", "--body"])?
             if w.help { return .Help { topic } }
             let pr = w.switches.contains("--pr")
             if !pr && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--base, --title and --body go with --pr.", topic) }
-            .Land { session: one(w, topic, "a session")?, name: w.values.lookup("--as") ?? "", json: w.json, wait: !w.switches.contains("--no-wait"), pr, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body") }
+            .Land { session: one(w, topic, "a session")?, name: w.values.lookup("--as") ?? "", repository: w.values.lookup("--repository") ?? "", json: w.json, wait: !w.switches.contains("--no-wait"), pr, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body") }
         },
         "pr" => {
-            let w = words(args, 1, topic, ["--base", "--title", "--body", "--list", "--json", "--no-wait", "--show", "--merge", "--method", "--pull", "--head"])?
+            let w = words(args, 1, topic, ["--repository", "--base", "--title", "--body", "--list", "--json", "--no-wait", "--show", "--merge", "--method", "--pull", "--head"])?
             if w.help { return .Help { topic } }
             let list = w.switches.contains("--list")
             if list && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--list asks for nothing: it takes no --base, --title or --body.", topic) }
@@ -674,13 +674,13 @@ pub fn parse_args(args: Vec<str>) -> Cmd fails { Usage } {
             let merge = w.switches.contains("--merge")
             if (show && merge) || ((show || merge) && list) { fail usage("--list, --show and --merge are each a command of their own: name one.", topic) }
 
-            if merge && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--merge merges a pull request already made: it takes --head, --method and --pull only.", topic) }
+            if merge && (w.values.contains("--base") || w.values.contains("--title") || w.values.contains("--body")) { fail usage("--merge merges a pull request already made: it takes --head, --method, --pull and --repository only.", topic) }
             if !merge && (w.values.contains("--method") || w.values.contains("--pull") || w.values.contains("--head")) { fail usage("--head, --method and --pull go with --merge.", topic) }
             let head = (w.values.lookup("--head") ?? "").lower()
             if w.values.contains("--head") && !is_commit_prefix(head) { fail usage("--head is the commit you saw at the pull request's head, as mend pr --show prints it: 7 to 40 hex digits.", topic) }
             let method = w.values.lookup("--method") ?? ""
             if method != "" && method != "merge" && method != "squash" && method != "rebase" && method != "fast_forward" && method != "rebase_merge" { fail usage("--method is merge, squash or rebase on GitHub; merge, fast_forward, rebase_merge or squash on GitLab.", topic) }
-            .Pr { session: one(w, topic, "a session")?, base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body"), list, json: w.json, wait: !w.switches.contains("--no-wait"), show, merge, method, pull: w.values.lookup("--pull") ?? "", head }
+            .Pr { session: one(w, topic, "a session")?, repository: w.values.lookup("--repository") ?? "", base: w.values.lookup("--base") ?? "", title: w.values.lookup("--title") ?? "", body: w.values.lookup("--body"), list, json: w.json, wait: !w.switches.contains("--no-wait"), show, merge, method, pull: w.values.lookup("--pull") ?? "", head }
         },
         _ => fail usage("there is no command called $topic.", ""),
     }
@@ -1190,16 +1190,19 @@ pub fn help_for(topic: str) -> Option<str> {
 
             """,
         "pr" => """
-            Usage: mend pr <session> [--base <branch>] [--title <title>] [--body <text>]
-                           [--json] [--no-wait]
-                   mend pr <session> --show [--base <branch>] [--json]
-                   mend pr <session> --merge [--head <commit>] [--method <way>]
-                           [--pull <number>] [--json] [--no-wait]
+            Usage: mend pr <session> [--repository <name>] [--base <branch>] [--title <title>]
+                           [--body <text>] [--json] [--no-wait]
+                   mend pr <session> --show [--repository <name>] [--base <branch>] [--json]
+                   mend pr <session> --merge [--repository <name>] [--head <commit>]
+                           [--method <way>] [--pull <number>] [--json] [--no-wait]
                    mend pr <session> --list [--json]
 
             Asks GitHub for a pull request, or GitLab for a merge request, from the
             session's last landing (its branch mend/<name>) into --base, or the
-            repository's default branch. It is made with
+            repository's default branch. For a session of several repositories, omit
+            --repository to preview and open one for each repository the last landing
+            pushed (printing each title and repository before asking), or name one with
+            --repository. It is made with
             your own Git login, as the landing was pushed. Its title and body are the
             agent's own commits' words: one commit's subject and message, or the newest's
             subject and a list of them all; Mend's own words only when it made none. Give
@@ -1222,10 +1225,11 @@ pub fn help_for(topic: str) -> Option<str> {
             minute. A GitLab served under a path of its host is not yet one Mend works with.
         """,
         "land" => """
-            Usage: mend land <session> [--as <name>] [--json] [--no-wait]
+            Usage: mend land <session> [--as <name>] [--repository <name>] [--json] [--no-wait]
                              [--pr [--base <branch>] [--title <title>] [--body <text>]]
 
-            Lands the session's change as the branch mend/<name> of the project's repository:
+            Lands the session's change as the branch mend/<name> of the project's repository
+            (or each changed repository of a session of several, or --repository alone):
             what the agent committed, and what it left uncommitted committed as you. The
             workspace saves its work first, so nothing it holds is left behind. The branch only
             ever moves forward, never by force, and the session's own branch is never touched.

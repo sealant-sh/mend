@@ -240,3 +240,94 @@ test "a mark of a session of several is a checkpoint of each repository, its cap
         checked?
     }
 }
+
+@tag("db")
+test "landings of several repositories track parts, partial state, since_landing, session_unlanded, declined_in_turn_parts and per-repository pull requests" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("several landings store") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, sid, w) = a_session()?
+                let pid = sql"SELECT project_id::text FROM sessions WHERE id = $sid::uuid".scalar<str>()?
+                let _ = sql"UPDATE repositories SET name = 'api', url = 'https://github.com/acme/api.git' WHERE project_id = $pid::uuid AND position = 1".exec()?
+                let _ = sql"INSERT INTO repositories (project_id, url, position, name) VALUES ($pid::uuid, 'https://github.com/acme/web.git', 2, 'web')".exec()?
+                let _ = sql"INSERT INTO session_repositories (session_id, position, repository_id) SELECT $sid::uuid, r.position, r.id FROM repositories r WHERE r.project_id = $pid::uuid".exec()?
+                let _ = take_lease(w, "n1/a", false)?
+                let t = p_queue_prompt(ada, sid, "work")? ?? fail sql.Error.NotFound
+                // Checkpoint 1: api changed (files=1), web unchanged (files=0).
+                assert register(mark_reg(w, 1, 1, 1, 0, "mark"), true, "")?.answer == .Taken
+                let tree_a1 = "a1".repeat(20)
+                let tree_w0 = "b0".repeat(20)
+                let tree_w1 = "b1".repeat(20)
+                checkpoint_made(w, 1, Made { algo: "sha1", commit: "11".repeat(20), tree: tree_a1.clone(), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "", added: 3, removed: 0, files: 1 }, 1)?
+                checkpoint_made(w, 1, Made { algo: "sha1", commit: "20".repeat(20), tree: tree_w0.clone(), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "", added: 0, removed: 0, files: 0 }, 2)?
+                assert session_unlanded(sid)?
+                // Landing 1: api pushed, web nothing -> landing pushed, since_landing false, unlanded false.
+                let g = grant_as(ada, .Land, sid)? ?? fail sql.Error.NotFound
+                let Started.Started(l1) = start_landing(g, sid, "mend/one", true, 100, 1)? else { fail sql.Error.NotFound }
+                ensure_landing_parts(l1.id, [(1, "api", "https://github.com/acme/api.git"), (2, "web", "https://github.com/acme/web.git")])?
+                landing_part_set(l1.id, 1, "pushed", "", "11".repeat(20), tree_a1.clone(), false)?
+                landing_part_set(l1.id, 2, "nothing", "no change", "", tree_w0.clone(), false)?
+                assert landing_step(l1.id, "deriving", "pushed", "", 1, 1, "11".repeat(20), false)?
+                let sum1 = listed(ada, "", 10)?.rows.find { r => r.id == sid } ?? fail sql.Error.NotFound
+                assert sum1.landing == "pushed" && !sum1.since_landing
+                assert !session_unlanded(sid)?
+                assert last_pushed_part(sid, "mend/one", 1)? == "11".repeat(20)
+                assert last_pushed_part(sid, "mend/one", 2)?.is_empty()
+                // Checkpoint 2: web now has a change (files=1), api unchanged -> since_landing true & unlanded true.
+                assert register(mark_reg(w, 1, 2, 2, 1, "mark"), true, "")?.answer == .Taken
+                checkpoint_made(w, 2, Made { algo: "sha1", commit: "11".repeat(20), tree: tree_a1.clone(), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "", added: 3, removed: 0, files: 1 }, 1)?
+                checkpoint_made(w, 2, Made { algo: "sha1", commit: "21".repeat(20), tree: tree_w1.clone(), head: "", branch: "refs/heads/main", foreign_count: 0, foreign_paths: "", notes: "", added: 4, removed: 0, files: 1 }, 2)?
+                let sum2 = listed(ada, "", 10)?.rows.find { r => r.id == sid } ?? fail sql.Error.NotFound
+                assert sum2.since_landing
+                assert session_unlanded(sid)?
+                // Landing 2: partial (api pushed new commit, web refused) -> landing == "partial", since_landing true, unlanded true.
+                let Started.Started(l2) = start_landing(g, sid, "mend/two", true, 200, 2)? else { fail sql.Error.NotFound }
+                ensure_landing_parts(l2.id, [(1, "api", "https://github.com/acme/api.git"), (2, "web", "https://github.com/acme/web.git")])?
+                landing_part_set(l2.id, 1, "pushed", "", "12".repeat(20), tree_a1.clone(), false)?
+                landing_part_set(l2.id, 2, "refused", "diverged", "", tree_w1.clone(), false)?
+                assert landing_step(l2.id, "deriving", "partial", "pushed api; web refused: diverged", 2, 2, "12".repeat(20), false)?
+                let sum3 = listed(ada, "", 10)?.rows.find { r => r.id == sid } ?? fail sql.Error.NotFound
+                assert sum3.landing == "partial" && sum3.since_landing
+                assert session_unlanded(sid)?
+                // Landing 3: web pushed -> pushed, since_landing false, unlanded false.
+                let Started.Started(l3) = start_landing(g, sid, "mend/two", true, 300, 2)? else { fail sql.Error.NotFound }
+                ensure_landing_parts(l3.id, [(1, "api", "https://github.com/acme/api.git"), (2, "web", "https://github.com/acme/web.git")])?
+                landing_part_set(l3.id, 1, "nothing", "nothing new", "12".repeat(20), tree_a1.clone(), false)?
+                landing_part_set(l3.id, 2, "pushed", "", "21".repeat(20), tree_w1.clone(), false)?
+                assert landing_step(l3.id, "deriving", "pushed", "", 2, 2, "21".repeat(20), false)?
+                let sum4 = listed(ada, "", 10)?.rows.find { r => r.id == sid } ?? fail sql.Error.NotFound
+                assert sum4.landing == "pushed" && !sum4.since_landing
+                assert !session_unlanded(sid)?
+                // Pull requests on the same (session, head, base) for TWO different repositories do not collide.
+                let pr1 = ask_pull(g, l2.id, "https://github.com/acme/api.git", "mend/two", "main", "API PR", "", .None, "github", "api")?
+                let pr2 = ask_pull(g, l3.id, "https://github.com/acme/web.git", "mend/two", "main", "Web PR", "", .None, "github", "web")?
+                assert pr1 is .Asked(r1) && r1.repository_name == "api"
+                assert pr2 is .Asked(r2) && r2.repository_name == "web"
+                assert live_pull_of(sid, "mend/two", "https://github.com/acme/api.git")?.map({ move x => x.repository_name }) == .Some("api")
+                assert live_pull_of(sid, "mend/two", "https://github.com/acme/web.git")?.map({ move x => x.repository_name }) == .Some("web")
+                // declined_in_turn_parts matches the exact declined (repository, tree) set.
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = ${t.id}::uuid".exec()?
+                let gt = grant_as(ada, .UseTool, sid)? ?? fail sql.Error.NotFound
+                let ToolStart.Started(lt) = start_tool_call(gt, sid, "op-multi-1", t.id, "mend/t", 400, 2, "busy", "over", "gone")? else { fail sql.Error.NotFound }
+                ensure_landing_parts(lt.id, [(1, "api", "https://github.com/acme/api.git"), (2, "web", "https://github.com/acme/web.git")])?
+                landing_part_set(lt.id, 1, "declined", "no", "", tree_a1.clone(), false)?
+                landing_part_set(lt.id, 2, "declined", "no", "", tree_w1.clone(), false)?
+                let ask_data = std.json.encode(api.PublishAsk { tool: "land", landing: lt.id.clone(), branch: "mend/t", repository: "", login: "", checkpoint: 2, commit: "", saved_at: "", files: [] })
+                assert open_publish_request(sid, t.id, lt.id, "pub-1", "ask", ask_data, 60)?
+                let _ = sql"UPDATE agent_requests SET state = 'answered', decision = 'decline', answered_by = $ada::uuid WHERE landing_id = ${lt.id}::uuid".exec()?
+                assert landing_step(lt.id, "deriving", "declined", "no", 2, 2, "", false)?
+                assert declined_in_turn_parts(sid, t.id, "mend/t", [(1, tree_a1.clone()), (2, tree_w1.clone())])?
+                assert !declined_in_turn_parts(sid, t.id, "mend/t", [(1, tree_a1.clone()), (2, "cc".repeat(20))])?
+                assert !declined_in_turn_parts(sid, t.id, "mend/t", [(1, tree_a1.clone())])?
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

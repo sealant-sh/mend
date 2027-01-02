@@ -31,7 +31,7 @@ pub fn running_turn(session: str) -> str needs { sql.Db } fails { sql.Error } {
 
 /// What an agent's call of a tool can come to, as its audit row says it: only these words are
 /// written, never what the agent or a forge wrote.
-pub const TOOL_OUTCOMES: [str; 12] = ["refused", "there", "declined", "no_answer", "turn_over", "gone", "pushed", "nothing", "opened", "pushed_no_pull", "failed", "more"]
+pub const TOOL_OUTCOMES: [str; 13] = ["refused", "there", "declined", "no_answer", "turn_over", "gone", "pushed", "partial", "nothing", "opened", "pushed_no_pull", "failed", "more"]
 
 /// How many calls of one turn are audited each with a row of its own; past them, one row of the
 /// turn (outcome `more`) counts the rest, so an agent stuck calling writes a bounded number.

@@ -32,6 +32,7 @@ mend.server.a node's word ends only its own terminals, and activity is an attach
 mend.server.a node's word is said to its viewer in its own words, never as a terminal the server lost
 mend.server.a node's word of a shell's end on its channel ends a terminal nobody is attached to, and only notes it for one a viewer has, which its relay ends once with its bytes
 mend.server.a part of an export's bundle is written only whole, within the bound, and with room left on the disk
+mend.server.a partial landing of several leads with what was pushed and names files in no repository
 mend.server.a patch of several opens with each repository that has no changes and what is in no repository, in lines git apply passes over
 mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
 mend.server.a policy's hosts are checked as the proxy checks them, and kept normalized
@@ -42,6 +43,7 @@ mend.server.a push goes only to an address the guard allows, pinned to it, with 
 mend.server.a push to a URL is refused in words by a git older than 2.37, which would look the name up again
 mend.server.a pushed branch whose pull request is another, opened before this call, is said so: this call opened none and its text was not used
 mend.server.a pushed branch whose pull request the forge refused is half done: the branch is there, and the agent is told why there is no pull request
+mend.server.a pushed landing of several lists every pushed repository and notes removed ones
 mend.server.a pusher goes on past each landing it does nothing with, and stops at the first it pushes
 mend.server.a reattach its node refuses leaves the terminal detached, its shell running
 mend.server.a refusal is said once for each host and kind in a turn, again in the next, and outside a turn once until the next

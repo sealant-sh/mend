@@ -2,6 +2,7 @@
 # Written by `gates.py lists --update landing`; read by `gates.py run landing`.
 mend.server.a checkpoint is git's tree at each turn's end, its diffs outlive the workspace, and mend land lands it as the owner
 mend.server.a landing asked twice at once, killed at each step, onto a branch that moved, while a turn runs and while the machine is frozen lands once or says why
+mend.server.a session of several lands changed repositories, survives a kill between parts, refuses all on a pre-push fault, ends partial on a diverged branch, and pushes only the rest on retry
 mend.server.a shallow session has a repository of its own, a pack of a new generation is read, and a deleted session leaves no ref and no row whichever of the sweep and the purge comes first
 mend.server.an agent's call of land a person declines lands nothing, is not asked again, and an ask ends with its turn
 mend.server.an agent's call of land is asked of its owner, and a yes pushes exactly the checkpoint asked about

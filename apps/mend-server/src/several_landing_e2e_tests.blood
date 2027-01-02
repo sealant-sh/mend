@@ -1,0 +1,382 @@
+namespace mend.server
+
+// Landing of a session of several repositories end to end (docs/blood-repositories.md, PR 5a):
+// - unchanged repository (`docs`) plans `nothing` and is not pushed;
+// - files in no repository (`mine.txt`) are named on the landing and by `mend land`;
+// - server killed between two pushes (`MEND_SERVER_TEST_LANDING_DIE=between_parts`) resumes from
+//   `landing_parts`, pushes the rest, and pushes nothing twice;
+// - pre-push refusal (`--as main`) stops every push before the first;
+// - forge/target divergence on one repository ends `partial`, leading with what pushed, and
+//   landing again pushes only the rest.
+
+/// Waits until landing `id` of session `sid` ends (including `partial` and `declined`).
+priv fn wait_several_landing_at(port: u16, key: str, sid: str, id: str, ms: u64) -> Option<api.Landing> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        let body = (try call(port, "GET", "/sessions/$sid/landings", key, "")).ok().map { move r => r.body } ?? ""
+        let v: Option<api.LandingList> = try std.json.decode<api.LandingList>(body)
+        if v is .Some(l) {
+            if (l.landings.find { x => x.id == id }) is .Some(x) {
+                if x.state == "pushed" || x.state == "partial" || x.state == "nothing" || x.state == "refused" || x.state == "declined" || x.state == "failed" { return .Some(x) }
+            }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(250)
+    }
+}
+
+priv fn wait_several_landing(s: Saving, id: str, ms: u64) -> Option<api.Landing> needs { std.sys.Net, std.sys.Clock } {
+    wait_several_landing_at(s.port, s.r.key, s.sid, id, ms)
+}
+
+priv fn several_landing_round(name: str) -> bool needs { linux.Sys, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, capture.disk.Sys, czstd.Sys, ossl.Sys, std.test.Asserts } {
+    let failures: Vec<str> = []
+    let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+    if cli.is_empty() {
+        std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built CLI; set MEND_CLI_BIN")
+        return false
+    }
+    let .Some(kit) = needs_node(name) else { return node_unset() }
+    let .Some(r) = rig_said(kit, mut failures) else { return report(failures) }
+    let urls: Vec<str> = []
+    let made: Result<(), std.sys.IoError> = try {
+        for n in ["api", "web", "docs"] {
+            let d = rig_path(r, n)
+            std.sys.Fs.make_dir_all(d)?
+            make_repo(d, "normal", 3)?
+            urls.push(d)
+        }
+    }
+    if made is .Err(e) {
+        failures.push("the repositories: ${std.text.show(e)}")
+        end_rig(r)
+        return report(failures)
+    }
+    let port = match try free_port(r) {
+        .Ok(p) => p,
+        .Err(e) => {
+            failures.push("a free port: ${std.text.show(e)}")
+            end_rig(r)
+            return report(failures)
+        },
+    }
+    let base_env = landing_env(600)
+    base_env.push("$SEVERAL_ENV=1")
+    let s = Saving { r: r.clone(), port, store: store_for(r), server_log: rig_path(r, "server.log"), node_log: rig_path(r, "node.log"), server_env: base_env.clone(), node_env: [], sid: "", starts: 0 }
+    let srv = match try bg_server_env(s) {
+        .Ok(b) => b,
+        .Err(e) => {
+            failures.push("the server: ${std.text.show(e)}")
+            end_rig(r)
+            return report(failures)
+        },
+    }
+    let node = match try bg_node_several(r, port, s.node_log, "web", []) {
+        .Ok(b) => b,
+        .Err(e) => {
+            kill_bg(srv)
+            failures.push("node: ${std.text.show(e)}")
+            end_rig(r)
+            return report(failures)
+        },
+    }
+    let api_dir = rig_path(r, "api")
+    let web_dir = rig_path(r, "web")
+    let docs_dir = rig_path(r, "docs")
+    let ran = try {
+        connect_test_login(port, r.key, "codex")?
+        let p = several_project(port, r.key, "trio", urls, mut failures)?
+        s.sid = session_in(port, r.key, p, mut failures)?
+        check(mut failures, turn(s, "first", mut failures)? == "completed", "the first turn completed")
+        // Edit api and web, leave docs untouched, and write a file in no repository.
+        let did = in_workspace(r, s.sid, "agent", "set -e; cd /workspace/repo; printf 'api1\\n' > api/one.txt; printf 'web1\\n' > web/one.txt; printf 'outside\\n' > mine.txt")?
+        check(mut failures, did.status == (std.sys.Exit.Code { code: 0 }), "the work is made: ${did.stderr}")
+        // 1. Pre-push refusal (workspace's own branch `mend/same` on web): refuses ALL
+        //    repositories before the first push; neither api nor web is pushed.
+        let _ = in_workspace(r, s.sid, "agent", "set -e; git -C /workspace/repo/web checkout -q -b mend/same")?
+        let bad = land_now(s, "same")?
+        if landing_of(bad) is .Some(l) {
+            let done = wait_several_landing(s, l.id, 180_000)
+            check(mut failures, done is .Some(d) && d.state == "refused" && d.why.contains("own branch in the workspace") && d.why.contains("Nothing was pushed"), "workspace branch on web refuses the whole landing: ${std.text.show(done)}")
+        } else {
+            failures.push("the same landing was not taken: ${bad.status} ${bad.body}")
+        }
+        check(mut failures, !git_ok(api_dir, "rev-parse --verify refs/heads/mend/same"), "api was not pushed when web failed pre-push check")
+        let _ = in_workspace(r, s.sid, "agent", "set -e; git -C /workspace/repo/web checkout -q main; git -C /workspace/repo/web branch -D mend/same")?
+        // 2. Server killed between two pushes (`between_parts`): api pushes, server dies right
+        //    after recording api as pushed; on restart, it goes on from landing_parts, pushes
+        //    web, leaves docs as nothing, and never pushes api twice.
+        kill_bg(srv)
+        s.server_env = base_env.clone()
+        s.server_env.push("MEND_SERVER_TEST_LANDING_DIE=between_parts")
+        let before_die = count_of(std.sys.Fs.read_text(s.server_log) ?? "", "the test asks the server to die at 'between_parts'")
+        srv = bg_server_env(s)?
+        let split = land_now(s, "split")?
+        check(mut failures, split.status == 202, "the split landing is taken: ${split.status} ${split.body}")
+        let died = wait_said(s.server_log, "the test asks the server to die at 'between_parts'", before_die + 1, 180_000)
+        check(mut failures, died, "the server died between parts")
+        let api_tip_mid = git_in(api_dir, "rev-parse refs/heads/mend/split")
+        check(mut failures, api_tip_mid.len() == 40, "api was already pushed before the kill: $api_tip_mid")
+        check(mut failures, !git_ok(web_dir, "rev-parse --verify refs/heads/mend/split"), "web was not pushed before the kill")
+        kill_bg(srv)
+        s.server_env = base_env.clone()
+        srv = bg_server_env(s)?
+        if landing_of(split) is .Some(l) {
+            let done = wait_several_landing(s, l.id, 180_000)
+            check(mut failures, done is .Some(d) && d.state == "pushed" && d.beside.contains("mine.txt"), "after restart it completes pushed and names mine.txt beside: ${std.text.show(done)}")
+            if done is .Some(d) {
+                let pa = d.parts.find { x => x.repository == "api" }
+                let pw = d.parts.find { x => x.repository == "web" }
+                let pd = d.parts.find { x => x.repository == "docs" }
+                check(mut failures, pa is .Some(x) && x.state == "pushed" && x.commit == api_tip_mid, "api stayed at its pushed commit: ${std.text.show(pa)}")
+                check(mut failures, pw is .Some(x) && x.state == "pushed" && x.commit == git_in(web_dir, "rev-parse refs/heads/mend/split"), "web pushed after restart: ${std.text.show(pw)}")
+                check(mut failures, pd is .Some(x) && x.state == "nothing", "unchanged docs planned nothing: ${std.text.show(pd)}")
+            }
+        }
+        check(mut failures, git_in(api_dir, "show refs/heads/mend/split:one.txt") == "api1", "api has one.txt")
+        check(mut failures, git_in(web_dir, "show refs/heads/mend/split:one.txt") == "web1", "web has one.txt")
+        check(mut failures, !git_ok(docs_dir, "rev-parse --verify refs/heads/mend/split"), "docs got no branch")
+        // 3. Partial landing: advance web's mend/split with a teammate commit, edit both api and
+        //    web, and land with `mend land --as split`. api pushes, web is refused -> partial.
+        let web_before = git_in(web_dir, "rev-parse refs/heads/mend/split")
+        let _ = sh_run("set -e; cd '$web_dir'; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; t=$$(git commit-tree -p refs/heads/mend/split -m teammate refs/heads/mend/split^{tree}); git update-ref refs/heads/mend/split $$t")?
+        let _ = in_workspace(r, s.sid, "agent", "set -e; cd /workspace/repo; printf 'api2\\n' > api/two.txt; printf 'web2\\n' > web/two.txt")?
+        let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+        let login = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+        check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "CLI logs in: ${login.stderr}")
+        let cli_partial = sh_run("$at land ${s.sid} --as split </dev/null")?
+        check(mut failures, cli_partial.status == (std.sys.Exit.Code { code: 1 }), "mend land exits 1 on partial: ${cli_partial.stderr}")
+        check(mut failures, cli_partial.stderr.contains("partially landed") && cli_partial.stderr.contains("pushed api") && cli_partial.stderr.contains("web") && cli_partial.stderr.contains("mine.txt"), "mend land leads with pushed api, names web and mine.txt: ${cli_partial.stderr}")
+        check(mut failures, git_in(api_dir, "show refs/heads/mend/split:two.txt") == "api2", "api got two.txt")
+        let sum_partial = listed_summary(port, r.key, s.sid)
+        check(mut failures, sum_partial is .Some(x) && x.landing == "partial" && x.since_landing, "summary shows partial and since_landing: ${std.text.show(sum_partial)}")
+        // 4. Restore web's branch and land again: api is nothing new, ONLY web pushes, landing ends pushed!
+        let _ = sh_run("set -e; cd '$web_dir'; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; git update-ref refs/heads/mend/split $web_before")?
+        let retry = land_now(s, "split")?
+        if landing_of(retry) is .Some(l) {
+            let done = wait_several_landing(s, l.id, 180_000)
+            check(mut failures, done is .Some(d) && d.state == "pushed", "retrying after partial ends pushed: ${std.text.show(done)}")
+            if done is .Some(d) {
+                let pa = d.parts.find { x => x.repository == "api" }
+                let pw = d.parts.find { x => x.repository == "web" }
+                check(mut failures, pa is .Some(x) && x.state == "nothing", "retry skips already-pushed api: ${std.text.show(pa)}")
+                check(mut failures, pw is .Some(x) && x.state == "pushed", "retry pushes only web: ${std.text.show(pw)}")
+            }
+        }
+        check(mut failures, git_in(web_dir, "show refs/heads/mend/split:two.txt") == "web2", "web now has two.txt")
+    }
+    check(mut failures, ran.is_ok(), "ran without I/O errors: ${std.text.show(ran)}")
+    end_saving(s, srv, node, failures)
+    report(failures)
+}
+
+@tag("db")
+@tag("landing")
+@timeout(ms: 1_800_000)
+test "a session of several lands changed repositories, survives a kill between parts, refuses all on a pre-push fault, ends partial on a diverged branch, and pushes only the rest on retry" {
+    provide { linux.Sys, std.sys.Host, capture.disk.Sys, czstd.Sys, ossl.Sys } {
+        assert several_landing_round("several landing")
+    }
+}
+
+/// Arguments for the replay agent's `pr:<name>` with an optional `repository` field.
+@derive(std.Json)
+priv struct SeveralPrArgs {
+    name: str
+    @std.Json(omit_empty) repository: str = ""
+    title: str
+    description: str = ""
+    base: str = ""
+}
+
+/// Writes `args` as JSON into the agent's `~/pr-args/<file>.json`.
+priv fn put_several_pr_args(r: Rig, sid: str, file: str, args: SeveralPrArgs) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let json = std.json.encode(args)
+    let b = std.bytes.of_str(json)
+    let b64 = ""
+    std.enc.push_base64(mut b64, b.view_of(), b.len(), std.enc.Base64.Standard)
+    let made = in_workspace(r, sid, "agent", "mkdir -p \"$$HOME/pr-args\" && printf '%s' '$b64' | base64 -d > \"$$HOME/pr-args/$file.json\"")?
+    if made.status != (std.sys.Exit.Code { code: 0 }) { fail std.sys.IoError { kind: .Other { code: 0 }, path: "pr args: ${made.stderr}" } }
+}
+
+@tag("db")
+@timeout(ms: 1_800_000)
+test "a session of several on a forge: unchanged repository asks for no login, missing login stops every push before the first, mend pr previews and opens one for each pushed repository, and agent land and pull_request honor secrets, beside files and repository" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let name = "a session of several on a forge"
+        let cli = std.sys.Env.var("MEND_CLI_BIN") ?? ""
+        if cli.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs the built CLI; set MEND_CLI_BIN")
+            assert false
+            return
+        }
+        let .Some(kit) = needs_node(name) else {
+            assert node_unset()
+            return
+        }
+        let forge_image = std.sys.Env.var("MEND_NODE_NET_TEST_IMAGE") ?? ""
+        if forge_image.is_empty() {
+            std.sys.Stdio.eprintln("SKIPPED (not passed): \"$name\" runs its forge in a container; set MEND_NODE_NET_TEST_IMAGE")
+            assert false
+            return
+        }
+        let failures: Vec<str> = []
+        let .Some(r0) = rig_said(kit, mut failures) else { assert report(failures); return }
+        let f = match try start_lend_forge(r0, forge_image) {
+            .Ok(x) => x,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("the stand-in forge: ${std.text.show(e)}")
+                end_rig(r0)
+                fail e
+            },
+        }
+        let prep: Result<(), std.sys.IoError> = try {
+            forge_repo(f.dir, "private/web", "true")?
+            // Map both forge.test (logged in) and api.test (no Git login for Ada) to the forge.
+            std.sys.Fs.write(std.path.join(f.dir, "names.json"), std.bytes.of_str("{\"forge.test\": [\"${f.addr}\"], \"api.test\": [\"${f.addr}\"]}"))?
+            std.sys.Fs.write(f.hosts, std.bytes.of_str("${f.addr} forge.test\n${f.addr} api.test\n"))?
+        }
+        if prep is .Err(e) {
+            std.sys.Stdio.eprintln("the forge's extra repo: ${std.text.show(e)}")
+            end_lend_forge(f)
+            end_rig(r0)
+            fail e
+        }
+        let image = match try image_trusting(r0, f.ca) {
+            .Ok(x) => x,
+            .Err(e) => {
+                end_lend_forge(f)
+                end_rig(r0)
+                fail e
+            },
+        }
+        let rk = r0.kit.clone()
+        rk.image = image.clone()
+        let r = Rig { kit: rk, db: r0.db.clone(), db_url: r0.db_url.clone(), key: r0.key.clone(), dir: r0.dir.clone() }
+        let server_log = rig_path(r, "server.log")
+        let started: Option<(u16, Bg, Bg)> = try {
+            let port = free_port(r)?
+            let srv = start_bg(
+                [r.kit.server.clone(), "--listen", "127.0.0.1:$port", "--database-url", r.db_url.clone(), "--store", rig_path(r, "store"), "--forge-host", "forge.test", "--forge-ca-file", f.ca.clone()],
+                ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "MEND_SERVER_TEST_HOSTS_FILE=${f.hosts}", "MEND_SERVER_TEST_PULL_READ_SECS=2", "$SEVERAL_ENV=1"],
+                server_log,
+            )?
+            let node = bg_node_several(r, port, rig_path(r, "node.log"), "app", ["MEND_NODE_EGRESS_DNS=${f.addr}:${f.dns}", "MEND_NODE_TEST_EGRESS_OPEN=${f.addr}/32", "MEND_NODE_EGRESS_ROOTS=${f.ca}"])?
+            (port, srv, node)
+        }
+        let .Some((port, srv, node)) = started else {
+            std.sys.Stdio.eprintln("the server or the node did not start: ${std.sys.Fs.read_text(server_log) ?? ""}")
+            end_lend_forge(f)
+            end_rig(r)
+            let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+            assert false
+            return
+        }
+        check(mut failures, wait_listening(server_log, port, 1, 60_000), "the server started")
+        let ran: Option<()> = try {
+            let base = "https://forge.test:${f.https}"
+            let other = "https://api.test:${f.https}"
+            connect_test_login(port, r.key, "codex")?
+            // Ada connects a Git login ONLY for forge.test, never for api.test.
+            let g = call(port, "POST", "/git-logins", r.key, "{\"forge\":\"github\",\"host\":\"forge.test:${f.https}\",\"token\":\"$LEND_TOKEN\"}")?
+            check(mut failures, g.status == 201, "Ada connects her Git login for forge.test: ${g.status} ${g.body}")
+            let pid = several_project(port, r.key, "multi", ["$base/private/app.git", "$base/private/web.git", "$other/open/pub.git"], mut failures)?
+            let sid = session_in(port, r.key, pid, mut failures)?
+            let (out1, _) = several_turn(port, r.key, sid, mut failures)?
+            check(mut failures, out1 == "completed", "first turn completed: $out1")
+
+            let at = "env MEND_CONFIG_DIR='${rig_path(r, "cli")}' '$cli'"
+            let login = sh_run("printf '%s\\n' '${r.key}' | $at login http://127.0.0.1:$port")?
+            check(mut failures, login.status == (std.sys.Exit.Code { code: 0 }), "CLI logs in: ${login.stderr}")
+
+            // 1. Rule 1: unchanged `pub` on api.test (no login) asks for nothing; `app` and `web` push.
+            let _ = in_workspace(r, sid, "agent", "set -e; cd /workspace/repo; printf 'app1\\n' > app/one.txt; printf 'web1\\n' > web/one.txt; printf 'note\\n' > mine.txt")?
+            let l1 = sh_run("$at land $sid --as first </dev/null")?
+            check(mut failures, l1.status == (std.sys.Exit.Code { code: 0 }), "mend land pushes app and web with unchanged pub needing no login: ${l1.stderr}")
+            check(mut failures, !forge_ref(f, "private/app", "refs/heads/mend/first").is_empty(), "private/app has mend/first")
+            check(mut failures, !forge_ref(f, "private/web", "refs/heads/mend/first").is_empty(), "private/web has mend/first")
+            check(mut failures, forge_ref(f, "open/pub", "refs/heads/mend/first").is_empty(), "open/pub was not pushed")
+            check(mut failures, l1.stderr.contains("mine.txt"), "mend land names files in no repository: ${l1.stderr}")
+
+            // 2. Rule 3: editing `pub` (missing login on api.test) stops ALL pushes before the first.
+            let _ = in_workspace(r, sid, "agent", "set -e; cd /workspace/repo; printf 'app2\\n' > app/two.txt; printf 'pub2\\n' > pub/two.txt")?
+            let l2 = call(port, "POST", "/sessions/$sid/land", r.key, "{\"name\":\"needs-login\"}")?
+            if landing_of(l2) is .Some(ld) {
+                let done = wait_several_landing_at(port, r.key, sid, ld.id, 180_000)
+                check(mut failures, done is .Some(d) && d.state == "refused" && d.why.contains("api.test"), "missing login on changed pub refuses all: ${std.text.show(done)}")
+            } else {
+                failures.push("needs-login landing not taken: ${l2.status} ${l2.body}")
+            }
+            check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/needs-login").is_empty(), "app was not pushed when pub lacked a login")
+            let _ = in_workspace(r, sid, "agent", "rm -f /workspace/repo/app/two.txt /workspace/repo/pub/two.txt")?
+
+            // 3. Rule 6: `mend pr --show` shows both pushed repositories, and `mend pr` with no
+            //    `--repository` prints each repository and title before asking and opens both PRs.
+            let shown = sh_run("$at pr $sid --show </dev/null")?
+            check(mut failures, shown.status == (std.sys.Exit.Code { code: 0 }) && shown.stderr.contains("app (") && shown.stderr.contains("web (") && shown.stderr.contains("mend/first"), "mend pr --show shows both pushed repos: ${shown.stderr}\n${shown.stdout}")
+            let opened = sh_run("$at pr $sid </dev/null")?
+            check(mut failures, opened.status == (std.sys.Exit.Code { code: 0 }), "mend pr opens both PRs: ${opened.stderr}\n${opened.stdout}")
+            check(mut failures, opened.stderr.contains("opening 2 pull/merge requests") && opened.stderr.contains("app (") && opened.stderr.contains("web ("), "mend pr prints each repository and title before asking: ${opened.stderr}")
+            check(mut failures, opened.stdout.contains("/private/app/pull/") && opened.stdout.contains("/private/web/pull/"), "mend pr prints both PR URLs: ${opened.stdout}")
+            check(mut failures, gh_pull_rows(f).len() == 2, "GitHub has 2 PRs, one per pushed repository: ${gh_pulls(f)}")
+            let listed = sh_run("$at pr $sid --list </dev/null")?
+            check(mut failures, listed.status == (std.sys.Exit.Code { code: 0 }) && listed.stdout.contains("[app]") && listed.stdout.contains("[web]"), "mend pr --list names each PR's repository: ${listed.stdout}")
+
+            // 4. Agent tools: secret in any repo refuses all before asking; clean `land` sends one
+            //    ask with parts, skipped, and beside; `pull_request` requires `repository` and
+            //    opens one for the named repository.
+            let sec = call(port, "POST", "/projects/$pid/env", r.key, "{\"changes\":[{\"name\":\"MULTI_SECRET\",\"lane\":\"secret\",\"value\":\"multisecret-0123456789\"}],\"revision\":0}")?
+            check(mut failures, sec.status == 200, "project secret is set: ${sec.status} ${sec.body}")
+            let _ = in_workspace(r, sid, "agent", "set -e; cd /workspace/repo; printf 'ok\\n' > app/ok.txt; printf 'multisecret-0123456789\\n' > web/leak.txt")?
+            let ts = prompt(port, r.key, sid, "land:secretcheck", mut failures)?
+            let ans_s = call_answer(r, sid, "secretcheck", 1, 240_000)
+            check(mut failures, ans_s.contains("MULTI_SECRET") && ans_s.contains("web") && !ans_s.contains("multisecret-0123456789"), "secret in web refuses all before asking, never printing value: $ans_s")
+            check(mut failures, forge_ref(f, "private/app", "refs/heads/mend/secretcheck").is_empty(), "app was not pushed when web held a secret")
+            let _ = read_until_settled(port, r.key, sid, ts, 300_000)?
+
+            let _ = in_workspace(r, sid, "agent", "set -e; rm -f /workspace/repo/web/leak.txt; printf 'clean\\n' > /workspace/repo/web/clean.txt")?
+            let tl = prompt(port, r.key, sid, "land:agentland", mut failures)?
+            let ql = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, ql is .Some(x) && x.publish is .Some(a) && a.tool == "land" && a.parts.len() == 2 && a.skipped.any({ s => s.contains("pub") }) && a.beside.contains("mine.txt"), "agent land asks once with both parts, skipped pub, and mine.txt beside: ${std.text.show(ql)}")
+            if ql is .Some(x) {
+                let yes = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
+                check(mut failures, yes.status == 200, "Ada accepts agent land: ${yes.status} ${yes.body}")
+            }
+            let ans_l = call_answer(r, sid, "agentland", 1, 240_000)
+            check(mut failures, ans_l.contains("Landed mend/agentland") && ans_l.contains("app") && ans_l.contains("web") && ans_l.contains("mine.txt"), "agent hears landed app and web and beside mine.txt: $ans_l")
+            check(mut failures, !forge_ref(f, "private/app", "refs/heads/mend/agentland").is_empty() && !forge_ref(f, "private/web", "refs/heads/mend/agentland").is_empty(), "both repos pushed mend/agentland")
+            let _ = read_until_settled(port, r.key, sid, tl, 300_000)?
+
+            put_several_pr_args(r, sid, "norepo", SeveralPrArgs { name: "agentland", title: "Missing repository" })?
+            let tn = prompt(port, r.key, sid, "pr:norepo", mut failures)?
+            let ans_n = call_answer(r, sid, "norepo", 1, 240_000)
+            check(mut failures, ans_n.contains("repository") && ans_n.contains("\"isError\":true"), "pull_request without repository is refused: $ans_n")
+            let _ = read_until_settled(port, r.key, sid, tn, 300_000)?
+
+            put_several_pr_args(r, sid, "apppr", SeveralPrArgs { name: "agentland", repository: "app", title: "App PR from agent", description: "Only app", base: "main" })?
+            let tp = prompt(port, r.key, sid, "pr:apppr", mut failures)?
+            let qp = open_publish(port, r.key, sid, 240_000)
+            check(mut failures, qp is .Some(x) && x.publish is .Some(a) && a.tool == "pull_request" && a.parts.len() == 1 && a.parts[0].name == "app", "agent pull_request asks for app: ${std.text.show(qp)}")
+            if qp is .Some(x) {
+                let yes = call(port, "POST", "/sessions/$sid/answer", r.key, "{\"request\":${std.json.encode(x.id)},\"decision\":\"accept\"}")?
+                check(mut failures, yes.status == 200, "Ada accepts app PR: ${yes.status} ${yes.body}")
+            }
+            let ans_p = call_answer(r, sid, "apppr", 1, 240_000)
+            check(mut failures, ans_p.contains("opened pull request #3") && ans_p.contains("/private/app/pull/3"), "agent pull_request opens #3 on app: $ans_p")
+            let _ = read_until_settled(port, r.key, sid, tp, 300_000)?
+            check(mut failures, gh_pull_rows(f).len() == 3, "GitHub now has 3 PRs: ${gh_pulls(f)}")
+        }
+        check(mut failures, ran.is_some(), "ran without errors")
+        kill_bg(node)
+        kill_bg(srv)
+        end_lend_forge(f)
+        let log = std.sys.Fs.read_text(server_log) ?? ""
+        check(mut failures, !log.contains(LEND_TOKEN) && !log.contains("multisecret-0123456789"), "server log holds neither token nor project secret")
+        if !failures.is_empty() {
+            std.sys.Stdio.eprintln("--- server\n$log--- node\n${std.sys.Fs.read_text(rig_path(r, "node.log")) ?? ""}--- pulls\n${gh_pulls(f)}---")
+        }
+        end_rig(r)
+        let _ = try sh_run("'${kit.docker}' rmi -f '$image' >/dev/null 2>&1; true")
+        assert report(failures)
+    }
+}

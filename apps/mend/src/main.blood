@@ -186,11 +186,11 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
             .Diff { session, turn, checkpoint, repository } => diff(mut io, at, session, turn, checkpoint, repository)?,
             .Checkpoints { session, json } => checkpoints(mut io, at, session, json)?,
             .Shell { session, attach, terminal, list, close } => shell(mut io, at, session, attach, terminal, list, close)?,
-            .Land { session, name, json, wait, pr, base, title, body } => {
-                let landed = land(mut io, at, session, name, json, wait || pr)?
-                if landed != 0 || !pr { landed } else { ask_pr(mut io, at, session, base, title, body, json, wait)? }
+            .Land { session, name, repository, json, wait, pr, base, title, body } => {
+                let landed = land(mut io, at, session, name, repository, json, wait || pr)?
+                if landed != 0 || !pr { landed } else { ask_pr(mut io, at, session, repository, base, title, body, json, wait)? }
             },
-            .Pr { session, base, title, body, list, json, wait, show, merge, method, pull, head } => if list { list_prs(mut io, at, session, json)? } else if show { show_pr(mut io, at, session, base, title, body, json)? } else if merge { merge_pr(mut io, at, session, method, pull, head, json, wait)? } else { ask_pr(mut io, at, session, base, title, body, json, wait)? },
+            .Pr { session, repository, base, title, body, list, json, wait, show, merge, method, pull, head } => if list { list_prs(mut io, at, session, json)? } else if show { show_pr(mut io, at, session, repository, base, title, body, json)? } else if merge { merge_pr(mut io, at, session, repository, method, pull, head, json, wait)? } else { ask_pr(mut io, at, session, repository, base, title, body, json, wait)? },
             .Nodes { json } => nodes_list(mut io, at, json)?,
             .NodesApprove { code } => nodes_approve(at, code),
             .NodesChange { machine, change, json } => nodes_change(mut io, at, machine, change, json)?,
@@ -768,16 +768,19 @@ pub fn landing_subject_words(subject: str, short: str) -> str {
 }
 
 /// `mend land`.
-priv fn land(mut io: Io, at: Endpoint, wanted: str, name: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+priv fn land(mut io: Io, at: Endpoint, wanted: str, name: str, repository: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
-    let body = std.json.encode(api.LandDraft { name: name.clone() })
+    let body = std.json.encode(api.LandDraft { name: name.clone(), repository: repository.clone() })
     // What a commit it writes is titled, before anything is pushed: often the prompt's first words.
     let listed = try call_json<api.LandingList>(mut io, at, .Get, api.Route.Landings.path_for(session.id), "", 200)
     if !json && listed is .Ok(l) && !l.subject.is_empty() { say(landing_subject_words(l.subject, short)) }
     io.hold = true
     let started = call_json<api.Landing>(mut io, at.with_operation()?, .Post, api.Route.Land.path_for(session.id), body, 202)?
     io.hold = false
-    if !json { say("landing session $short to ${clean_text(started.branch)} of ${clean_text(started.repository)}") }
+    if !json {
+        let where_ = if !started.repository.is_empty() { " of ${clean_text(started.repository)}" } else if !repository.is_empty() { " (${clean_text(repository)})" } else { "" }
+        say("landing session $short to ${clean_text(started.branch)}$where_")
+    }
     if !wait {
         if json { out_text("${std.json.encode(started)}\n") }
         return 0
@@ -791,8 +794,24 @@ priv fn land(mut io: Io, at: Endpoint, wanted: str, name: str, json: bool, wait:
             say(clean_text(l.words))
             said = l.words.clone()
         }
-        if l.state == "pushed" || l.state == "nothing" || l.state == "refused" || l.state == "failed" {
-            if json { out_text("${std.json.encode(l)}\n") }
+        if l.state == "pushed" || l.state == "partial" || l.state == "nothing" || l.state == "refused" || l.state == "declined" || l.state == "failed" {
+            if json {
+                out_text("${std.json.encode(l)}\n")
+            } else {
+                // Lead with pushed parts, then refused/failed, then nothing/gone.
+                for p in l.parts { if p.state == "pushed" { say("  ${clean_text(p.repository)}: ${clean_text(p.words)}") } }
+                for p in l.parts { if p.state == "refused" || p.state == "failed" || p.state == "declined" { say("  ${clean_text(p.repository)}: ${clean_text(p.words)}") } }
+                for p in l.parts { if p.state == "nothing" || p.state == "gone" { say("  ${clean_text(p.repository)}: ${clean_text(p.words)}") } }
+                if !l.beside.is_empty() {
+                    let clean: Vec<str> = []
+                    for b in l.beside { clean.push(clean_text(b)) }
+                    let more = match l.beside_more {
+                        .Some(m) if m > 0 => if l.beside_cut == .Some(true) { ", and at least $m more" } else { ", and $m more" },
+                        _ => if l.beside_cut == .Some(true) { ", and more" } else { "" },
+                    }
+                    say("not landed (files in no repository): ${std.text.join(clean, ", ")}$more")
+                }
+            }
             return if l.state == "pushed" { 0 } else { 1 }
         }
         if now_ms() >= deadline {
@@ -806,16 +825,46 @@ priv fn land(mut io: Io, at: Endpoint, wanted: str, name: str, json: bool, wait:
 /// How long `mend pr` waits for the forge's answer.
 pub const PR_WAIT_MS: u64 = 180_000
 
+/// For a session of several repositories when `--repository` was not given: the newest landing
+/// that pushed at least one repository, and its pushed parts; `None` for a session of one.
+priv fn several_pushed_parts(mut io: Io, at: Endpoint, session_id: str) -> Option<(api.Landing, Vec<api.LandingPart>)> needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble } {
+    let list = call_json<api.LandingList>(mut io, at, .Get, api.Route.Landings.path_for(session_id), "", 200)?
+    for l in list.landings {
+        if (l.state == "pushed" || l.state == "partial") && !l.parts.is_empty() {
+            let pushed: Vec<api.LandingPart> = []
+            for p in l.parts { if p.state == "pushed" { pushed.push(p.clone()) } }
+            if !pushed.is_empty() { return .Some((l.clone(), pushed)) }
+        }
+    }
+    .None
+}
+
+/// Builds the preview query URL for session `session_id`.
+priv fn preview_path(session_id: str, landing: str, base: str, repository: str) -> str {
+    let qs: Vec<str> = []
+    if !landing.is_empty() { qs.push("landing=${forge.url_part(landing)}") }
+    if !base.is_empty() { qs.push("base=${forge.url_part(base)}") }
+    if !repository.is_empty() { qs.push("repository=${forge.url_part(repository)}") }
+    let base_path = api.Route.PullRequestPreview.path_for(session_id)
+    if qs.is_empty() { base_path } else { "$base_path?${std.text.join(qs, "&")}" }
+}
+
 /// `mend pr`, and `mend land --pr` once the landing pushed: asks the project's forge for a pull
 /// request (GitHub) or merge request (GitLab) from the session's last landing, says what it sent,
-/// and waits for the forge's answer.
-priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, body: Option<str>, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+/// and waits for the forge's answer. With no `--repository` on a session of several, previews and
+/// prints every repository and title before opening one for each pushed repository.
+priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, repository: str, base: str, title: str, body: Option<str>, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
-    let draft = std.json.encode(api.PullRequestDraft { base: base.clone(), title: title.clone(), body: body.clone() })
+    if repository.is_empty() {
+        if several_pushed_parts(mut io, at, session.id)? is .Some((landed, pushed)) {
+            return ask_pr_several(mut io, at, session.id, short, landed.id, pushed, base, title, body, json, wait)?
+        }
+    }
+    let draft = std.json.encode(api.PullRequestDraft { repository: repository.clone(), base: base.clone(), title: title.clone(), body: body.clone() })
     // The title, before the request goes: the one given, or the one the forge would get.
     if !json {
         let shown = if !title.trim().is_empty() { title.clone() } else {
-            let p = try call_json<api.PullRequestPreview>(mut io, at, .Get, api.Route.PullRequestPreview.path_for(session.id), "", 200)
+            let p = try call_json<api.PullRequestPreview>(mut io, at, .Get, preview_path(session.id, "", base, repository), "", 200)
             if p is .Ok(x) { x.title.clone() } else { "" }
         }
         if !shown.is_empty() { say("asking with the title: ${clean_text(shown)}") }
@@ -825,7 +874,8 @@ priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bod
     io.hold = false
     if !json {
         let into = if asked.base.is_empty() { "the repository's default branch" } else { clean_text(asked.base) }
-        say("a ${forge.noun(forge.kind_named(asked.forge))} from ${clean_text(asked.head)} into $into of ${clean_text(asked.repository)}")
+        let of = if asked.repository_name.is_empty() { clean_text(asked.repository) } else { "${clean_text(asked.repository_name)} (${clean_text(asked.repository)})" }
+        say("a ${forge.noun(forge.kind_named(asked.forge))} from ${clean_text(asked.head)} into $into of $of")
         say("  title: ${clean_text(asked.title)}")
         let lines = asked.body.lines()
         say(if lines.is_empty() { "  body: (none)" } else { "  body: ${clean_text(lines[0])}${if lines.len() > 1 { " (and ${lines.len() - 1} more lines)" } else { "" }}" })
@@ -866,30 +916,125 @@ priv fn ask_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, bod
     }
 }
 
-/// `mend pr <session> --show`: what an ask would send, and asks nothing.
-priv fn show_pr(mut io: Io, at: Endpoint, wanted: str, base: str, title: str, body: Option<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+/// `mend pr` with no `--repository` on a session of several: previews every pushed part and prints
+/// every repository and title before asking for any, then opens one for each pushed part.
+priv fn ask_pr_several(mut io: Io, at: Endpoint, session_id: str, short: str, landing_id: str, pushed: Vec<api.LandingPart>, base: str, title: str, body: Option<str>, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let previews: Vec<api.PullRequestPreview> = []
+    for part in pushed {
+        let p0 = call_json<api.PullRequestPreview>(mut io, at, .Get, preview_path(session_id, landing_id, base, part.repository), "", 200)?
+        let shown_title = if title.trim().is_empty() { p0.title.clone() } else { title.clone() }
+        let shown_body = match body { .Some(b) => b.clone(), .None => p0.body.clone() }
+        previews.push(api.PullRequestPreview { landing: p0.landing.clone(), head: p0.head.clone(), base: p0.base.clone(), title: shown_title, body: shown_body, from: p0.from.clone(), forge: p0.forge.clone(), repository_name: p0.repository_name.clone(), repository: p0.repository.clone() })
+    }
+    if !json {
+        say("opening ${previews.len()} pull/merge request${if previews.len() == 1 { "" } else { "s" }} from ${clean_text(previews[0].head)}:")
+        for p in previews {
+            let into = if p.base.is_empty() { "default branch" } else { clean_text(p.base) }
+            say("  ${clean_text(p.repository_name)} (${clean_text(p.repository)}) into $into: ${clean_text(p.title)}")
+        }
+    }
+    let asked: Vec<api.PullRequest> = []
+    for part in pushed {
+        let draft = std.json.encode(api.PullRequestDraft { landing: landing_id.clone(), repository: part.repository.clone(), base: base.clone(), title: title.clone(), body: body.clone() })
+        io.hold = true
+        let one = call_json<api.PullRequest>(mut io, at.with_operation()?, .Post, api.Route.AskPullRequest.path_for(session_id), draft, 202)?
+        io.hold = false
+        asked.push(one)
+    }
+    if !wait {
+        if json { out_text("${std.json.encode(api.PullRequestList { pull_requests: asked })}\n") }
+        return 0
+    }
+    let deadline = now_ms() + PR_WAIT_MS
+    let said_map: Map<str, str> = Map.new()
+    loop {
+        let list = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session_id), "", 200)?
+        let settled: Vec<api.PullRequest> = []
+        let all_done = true
+        for a in asked {
+            let .Some(p) = list.pull_requests.find { x => x.id == a.id } else { fail Trouble.Status { status: 404, code: "not_found", message: "the ${forge.noun(forge.kind_named(a.forge))} for ${a.repository_name} is no longer there" } }
+            let prev = said_map.lookup(p.id) ?? ""
+            if p.words != prev && !json {
+                say("  ${clean_text(p.repository_name)}: ${clean_text(p.words)}")
+                said_map.insert(p.id.clone(), p.words.clone())
+            }
+            if p.state == "asked" { all_done = false }
+            settled.push(p)
+        }
+        if all_done {
+            if json {
+                out_text("${std.json.encode(api.PullRequestList { pull_requests: settled.clone() })}\n")
+            } else {
+                for p in settled {
+                    if !p.url.is_empty() { out_text("${clean_text(p.repository_name)}\t${clean_text(p.url)}\n") }
+                }
+            }
+            let ok = settled.all({ p => p.state == "open" || p.state == "merged" })
+            return if ok { 0 } else { 1 }
+        }
+        if now_ms() >= deadline {
+            say("not every forge has answered yet; mend pr $short --list says when they do")
+            return 4
+        }
+        io.sleep(1_000)?
+    }
+}
+
+/// `mend pr <session> --show`: what an ask would send, and asks nothing. On a session of several
+/// with no `--repository`, shows every pushed repository.
+priv fn show_pr(mut io: Io, at: Endpoint, wanted: str, repository: str, base: str, title: str, body: Option<str>, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
-    let path = if base.is_empty() { api.Route.PullRequestPreview.path_for(session.id) } else { "${api.Route.PullRequestPreview.path_for(session.id)}?base=${forge.url_part(base)}" }
-    let p0 = call_json<api.PullRequestPreview>(mut io, at, .Get, path, "", 200)?
-    // What an ask with these would send: --title and --body over the preview's, --body "" none.
-    let shown_title = if title.trim().is_empty() { p0.title.clone() } else { title.clone() }
-    let shown_body = match body { .Some(b) => b.clone(), .None => p0.body.clone() }
-    let p = api.PullRequestPreview { landing: p0.landing.clone(), head: p0.head.clone(), base: p0.base.clone(), title: shown_title, body: shown_body, from: p0.from.clone(), forge: p0.forge.clone() }
-    // The open one `--merge` would take, with the head it merges at.
     let list = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
     let opens: Vec<api.PullRequest> = []
     for x in list.pull_requests { if x.state == "open" { opens.push(x.clone()) } }
+    if repository.is_empty() {
+        if several_pushed_parts(mut io, at, session.id)? is .Some((landed, pushed)) {
+            let previews: Vec<Shown> = []
+            for part in pushed {
+                let p0 = call_json<api.PullRequestPreview>(mut io, at, .Get, preview_path(session.id, landed.id, base, part.repository), "", 200)?
+                let shown_title = if title.trim().is_empty() { p0.title.clone() } else { title.clone() }
+                let shown_body = match body { .Some(b) => b.clone(), .None => p0.body.clone() }
+                let o = opens.find { x => x.repository_name == part.repository }
+                previews.push(Shown { landing: p0.landing.clone(), head: p0.head.clone(), base: p0.base.clone(), title: shown_title, body: shown_body, from: p0.from.clone(), forge: p0.forge.clone(), repository_name: p0.repository_name.clone(), repository: p0.repository.clone(), open: o })
+            }
+            if json {
+                out_text("${std.json.encode(ShownMany { pull_requests: previews })}\n")
+                return 0
+            }
+            for p in previews {
+                let into = if p.base.is_empty() { "the repository's default branch" } else { clean_text(p.base) }
+                say("${clean_text(p.repository_name)} (${clean_text(p.repository)}): a ${forge.noun(forge.kind_named(p.forge))} from ${clean_text(p.head)} into $into would say:")
+                if p.from == "mend" && title.trim().is_empty() { say("  (these are Mend's own words: the agent made no commit of its own; give --title and --body to say what the change does)") }
+                let said = if body is .Some(b) && b.is_empty() { "(no description: --body \"\" sends none)" } else { clean_text(p.body) }
+                out_text("${clean_text(p.title)}\n\n$said\n")
+                if p.open is .Some(o) {
+                    let k = forge.kind_named(o.forge)
+                    out_text("\n${forge.numbered(k, o.number.to_i64())} is open on ${clean_text(o.repository_name)}: ${clean_text(o.head)} at ${short_sha(o.head_sha)} into ${clean_text(o.base)}.\n")
+                    if !o.head_sha.is_empty() { out_text("Merge it at that head: ${merge_command(short, o, opens.len() > 1)}\n") }
+                }
+                out_text("\n")
+            }
+            return 0
+        }
+    }
+    let p0 = call_json<api.PullRequestPreview>(mut io, at, .Get, preview_path(session.id, "", base, repository), "", 200)?
+    // What an ask with these would send: --title and --body over the preview's, --body "" none.
+    let shown_title = if title.trim().is_empty() { p0.title.clone() } else { title.clone() }
+    let shown_body = match body { .Some(b) => b.clone(), .None => p0.body.clone() }
+    let p = api.PullRequestPreview { landing: p0.landing.clone(), head: p0.head.clone(), base: p0.base.clone(), title: shown_title, body: shown_body, from: p0.from.clone(), forge: p0.forge.clone(), repository_name: p0.repository_name.clone(), repository: p0.repository.clone() }
+    let open = if repository.is_empty() { opens.get_cloned(0) } else { opens.find { x => x.repository_name == repository } }
     if json {
-        let shown = Shown { landing: p.landing.clone(), head: p.head.clone(), base: p.base.clone(), title: p.title.clone(), body: p.body.clone(), from: p.from.clone(), forge: p.forge.clone(), open: opens.get_cloned(0) }
+        let shown = Shown { landing: p.landing.clone(), head: p.head.clone(), base: p.base.clone(), title: p.title.clone(), body: p.body.clone(), from: p.from.clone(), forge: p.forge.clone(), repository_name: p.repository_name.clone(), repository: p.repository.clone(), open }
         out_text("${std.json.encode(shown)}\n")
         return 0
     }
     let into = if p.base.is_empty() { "the repository's default branch" } else { clean_text(p.base) }
-    say("a ${forge.noun(forge.kind_named(p.forge))} from ${clean_text(p.head)} into $into would say:")
+    let where_ = if p.repository_name.is_empty() { "" } else { " of ${clean_text(p.repository_name)}" }
+    say("a ${forge.noun(forge.kind_named(p.forge))} from ${clean_text(p.head)} into $into$where_ would say:")
     if p.from == "mend" && title.trim().is_empty() { say("  (these are Mend's own words: the agent made no commit of its own; give --title and --body to say what the change does)") }
     let said = if body is .Some(b) && b.is_empty() { "(no description: --body \"\" sends none)" } else { clean_text(p.body) }
     out_text("${clean_text(p.title)}\n\n$said\n")
-    if opens.get_cloned(0) is .Some(o) {
+    if open is .Some(o) {
         let k = forge.kind_named(o.forge)
         out_text("\n${forge.numbered(k, o.number.to_i64())} is open: ${clean_text(o.head)} at ${short_sha(o.head_sha)} into ${clean_text(o.base)}.\n")
         if !o.head_sha.is_empty() { out_text("Merge it at that head: ${merge_command(short, o, opens.len() > 1)}\n") }
@@ -908,28 +1053,43 @@ priv struct Shown {
     body: str
     from: str
     forge: str
+    @std.Json(omit_empty) repository_name: str = ""
+    @std.Json(omit_empty) repository: str = ""
     open: Option<api.PullRequest>
+}
+
+@derive(std.Json)
+priv struct ShownMany {
+    pull_requests: Vec<Shown>
 }
 
 /// A commit as a person reads it: its first seven hex digits.
 priv fn short_sha(sha: str) -> str { clean_text(sha[0..std.num.min(sha.len(), 7)]) }
 
 /// The command that merges `p` at the head it has now; with `--pull` when it is not the only
-/// open one.
+/// open one, and `--repository` when it belongs to a repository of a session of several.
 priv fn merge_command(short: str, p: api.PullRequest, several: bool) -> str {
     let k = forge.kind_named(p.forge)
+    let repo = if p.repository_name.is_empty() { "" } else { " --repository ${api.shell_word(p.repository_name)}" }
     let pull = if several { " --pull '${forge.numbered(k, p.number.to_i64())}'" } else { "" }
-    "mend pr $short --merge --head ${short_sha(p.head_sha)}$pull"
+    "mend pr $short --merge --head ${short_sha(p.head_sha)}$repo$pull"
 }
 
 /// `mend pr <session> --merge`: its owner merges the newest open pull request, or `pull`'s (`#12`
 /// on GitHub, `!12` on GitLab, or the number alone), with the head printed, waiting for the
 /// forge's word.
-priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, method: str, pull: str, head: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
+priv fn merge_pr(mut io: Io, at: Endpoint, wanted: str, repository: str, method: str, pull: str, head: str, json: bool, wait: bool) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
     let list = call_json<api.PullRequestList>(mut io, at, .Get, api.Route.PullRequests.path_for(session.id), "", 200)?
+    let scoped: Vec<api.PullRequest> = if repository.is_empty() { list.pull_requests.clone() } else { list.pull_requests.filter { x => x.repository_name == repository } }
     let n = if pull.starts_with("#") || pull.starts_with("!") { pull[1..pull.len()].clone() } else { pull.clone() }
-    let picked = if pull.is_empty() { list.pull_requests.find { x => x.state == "open" } } else { list.pull_requests.find { x => "${x.number}" == n || x.id == pull } }
+    let matches: Vec<api.PullRequest> = if pull.is_empty() { scoped.filter { x => x.state == "open" } } else { scoped.filter { x => "${x.number}" == n || x.id == pull } }
+    if matches.len() > 1 && !pull.is_empty() && repository.is_empty() {
+        let names: Vec<str> = []
+        for x in matches { if !x.repository_name.is_empty() { names.push(x.repository_name.clone()) } }
+        fail Trouble.Status { status: 409, code: "ambiguous", message: "more than one repository has $pull (${std.text.join(names, ", ")}): name which one with --repository" }
+    }
+    let picked = matches.get_cloned(0)
     let .Some(p) = picked else {
         fail Trouble.Status { status: 404, code: "not_found", message: if pull.is_empty() { "session $short has no open pull or merge request to merge" } else { "session $short has no pull or merge request $pull" } }
     }
@@ -1003,7 +1163,8 @@ priv fn list_prs(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs 
     }
     if list.pull_requests.is_empty() { say("session $short has asked for no pull or merge request") }
     for p in list.pull_requests {
-        out_text("${clean_text(p.words)}${if p.url.is_empty() { "" } else { " · ${clean_text(p.url)}" }}${if p.read_at.is_empty() { "" } else { " · read ${clean_text(p.read_at)}" }}\n")
+        let of = if p.repository_name.is_empty() { "" } else { "[${clean_text(p.repository_name)}] " }
+        out_text("$of${clean_text(p.words)}${if p.url.is_empty() { "" } else { " · ${clean_text(p.url)}" }}${if p.read_at.is_empty() { "" } else { " · read ${clean_text(p.read_at)}" }}\n")
         if !p.pushed_since.is_empty() { out_text("  ${clean_text(p.pushed_since)}\n") }
     }
     0

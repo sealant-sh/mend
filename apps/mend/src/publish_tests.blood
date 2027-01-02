@@ -95,3 +95,36 @@ test "a pull request's ask shows its title and description raw, every hidden par
     c.base_default_unread = true
     assert publish_text(c, "ab12cd34").contains("into `release` (the repository's default branch could not be read, so whether this is it is not known)")
 }
+
+test "mend answer shows a multi-repository land ask per repository and names files in no repository" {
+    let a = api.PublishAsk {
+        tool: "land", landing: "l-multi", branch: "mend/fix-both", repository: "", login: "",
+        checkpoint: 4, commit: "", saved_at: "2027-01-02T05:00:00Z", files: [],
+        parts: [
+            api.PublishPart {
+                name: "api", repository: "https://github.com/acme/api.git", login: "ada-gh",
+                commit: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                files: [api.ChangedFile { path: "src/a.ts", status: "modified", added: 2, removed: 1, binary: false, repository: "api" }],
+                files_count: 1, commits: 1,
+            },
+            api.PublishPart {
+                name: "web", repository: "https://github.com/acme/web.git", login: "ada-gh",
+                commit: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                files: [api.ChangedFile { path: ".github/workflows/ci.yml", status: "modified", added: 1, removed: 0, binary: false, repository: "web" }],
+                files_count: 1, commits: 2, earlier: ["old.txt"],
+                forge_runs: [api.ChangedFile { path: ".github/workflows/ci.yml", status: "modified", added: 1, removed: 0, binary: false, repository: "web" }],
+                forge_runs_count: 1,
+            },
+        ],
+        skipped: ["docs (no changes)"],
+        beside: ["notes.txt"],
+        beside_more: .Some(2),
+    }
+    let text = publish_text(a, "ab12cd34")
+    assert text.contains("push `mend/fix-both` across api, web")
+    assert text.contains("Repository api (https://github.com/acme/api.git), under your Git login `ada-gh`, commit `1111111`:")
+    assert text.contains("Repository web (https://github.com/acme/web.git), under your Git login `ada-gh`, commit `2222222`:")
+    assert text.contains("Edits a file the forge runs: .github/workflows/ci.yml")
+    assert text.contains("Unchanged or removed (not pushed): docs (no changes)")
+    assert text.contains("Not landed (files in no repository): notes.txt, and 2 more")
+}

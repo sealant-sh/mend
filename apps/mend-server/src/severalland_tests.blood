@@ -1,0 +1,53 @@
+namespace mend.server
+
+// Pure tests for multi-repository landing views and tool results.
+
+priv fn sample_landing(state: str, why: str = "") -> store.LandingRow {
+    store.LandingRow {
+        id: "l1", seq: 1, session_id: "s1", by_id: "p1", branch: "mend/fix", named: true,
+        state: state.clone(), why: why.clone(), mark_n: 2, checkpoint_n: 2, commit_id: "", mend_commit: false,
+        when_secs: 0, asked_at: "2027-01-02T05:00:00Z", done_at: "2027-01-02T05:00:05Z",
+        mark_secs: 0, age_secs: 5,
+    }
+}
+
+priv fn sample_part(pos: i64, name: str, state: str, commit: str = "", why: str = "") -> store.LandingPartRow {
+    store.LandingPartRow {
+        landing_id: "l1", repository: pos, name: name.clone(), repo_url: "https://github.com/acme/$name.git",
+        state: state.clone(), why: why.clone(), commit_id: commit.clone(), tree_id: "", mend_commit: false, asked_login: "", done_at: "",
+    }
+}
+
+test "a partial landing of several leads with what was pushed and names files in no repository" {
+    let l = sample_landing("partial", "pushed api; web refused: branch diverged")
+    let parts: Vec<store.LandingPartRow> = [
+        sample_part(1, "api", "pushed", "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        sample_part(2, "web", "refused", "", "branch diverged"),
+        sample_part(3, "docs", "nothing", "", "the session has no change"),
+    ]
+    let beside = store.Beside { named: "scratch.txt\ntmp.md", more: 1, cut: false }
+    let view = several_landing_view(l, parts, beside)
+    assert view.state == "partial"
+    assert view.words.starts_with("partially landed · mend/fix · pushed api; web refused: branch diverged")
+    assert view.parts.len() == 3 && view.parts[0].repository == "api" && view.parts[0].state == "pushed"
+    assert view.beside == ["scratch.txt", "tmp.md"] && view.beside_more == .Some(1)
+    let res = several_tool_result(l, parts, beside)
+    assert res.contains("\"isError\":false")
+    assert res.contains("Partially landed mend/fix")
+    assert res.contains("api (https://github.com/acme/api.git): pushed mend/fix")
+    assert res.contains("web: refused (branch diverged)")
+    assert res.contains("scratch.txt") && res.contains("(not landed)")
+}
+
+test "a pushed landing of several lists every pushed repository and notes removed ones" {
+    let l = sample_landing("pushed")
+    let parts: Vec<store.LandingPartRow> = [
+        sample_part(1, "api", "pushed", "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        sample_part(2, "web", "pushed", "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        sample_part(3, "docs", "gone", "", "docs is not in the workspace"),
+    ]
+    let view = several_landing_view(l, parts, store.Beside {})
+    assert view.state == "pushed"
+    assert view.words == "pushed · mend/fix · api, web (docs removed)"
+    assert view.beside.is_empty()
+}

@@ -81,3 +81,9 @@ pub fn land_as_command(session: str) -> str {
     let n = std.num.min(8, session.len())
     "mend land ${session[0..n]} --as NAME"
 }
+
+/// The command that lands repository `repository` of session `session` alone.
+pub fn land_repository_command(session: str, repository: str) -> str {
+    let n = std.num.min(8, session.len())
+    "mend land ${session[0..n]} --repository ${shell_word(repository)}"
+}

@@ -1,0 +1,54 @@
+namespace store
+
+/// Landings and pull requests of a session of several repositories (docs/blood-repositories.md,
+/// PR 5a). A landing of several has one row per repository in `landing_parts` (none for a session
+/// of one), and ends `partial` when some repositories pushed and others did not. Pull requests
+/// carry their repository's name and are unique per (session, repository, head, base).
+pub const M0037_SEVERAL_LANDINGS: str = r#"
+-- `partial`: some repositories of a session of several pushed and others did not; an ended state.
+ALTER TABLE landings DROP CONSTRAINT landings_state_check;
+ALTER TABLE landings ADD CONSTRAINT landings_state_check CHECK (state IN ('marking', 'deriving', 'committing', 'asking', 'pushing', 'pushed', 'partial', 'nothing', 'refused', 'declined', 'failed'));
+-- 0 for all repositories of a session (or the one of a session of one), or the 1-based position
+-- in `session_repositories` when `--repository` or `pull_request` named one alone.
+ALTER TABLE landings ADD COLUMN only_repository integer NOT NULL DEFAULT 0 CHECK (only_repository >= 0);
+
+-- One repository's part of a landing of a session of several. Sessions of one write no rows here.
+CREATE TABLE landing_parts (
+    landing_id uuid NOT NULL REFERENCES landings (id) ON DELETE CASCADE,
+    repository integer NOT NULL CHECK (repository >= 1),
+    name text NOT NULL CHECK (length(name) BETWEEN 1 AND 64),
+    repo_url text NOT NULL DEFAULT '' CHECK (length(repo_url) <= 2048),
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'ready', 'pushing', 'pushed', 'nothing', 'gone', 'refused', 'declined', 'failed')),
+    why text NOT NULL DEFAULT '' CHECK (length(why) <= 4000),
+    commit_id text NOT NULL DEFAULT '' CHECK (length(commit_id) <= 64),
+    tree_id text NOT NULL DEFAULT '' CHECK (length(tree_id) <= 64),
+    mend_commit boolean NOT NULL DEFAULT false,
+    -- The Git login account shown to the person in an agent's publish ask, checked before push.
+    asked_login text NOT NULL DEFAULT '' CHECK (length(asked_login) <= 255),
+    done_at timestamptz,
+    PRIMARY KEY (landing_id, repository)
+);
+CREATE INDEX landing_parts_landing ON landing_parts (landing_id, repository);
+CREATE INDEX landing_parts_pushed ON landing_parts (landing_id, repository) INCLUDE (tree_id) WHERE state = 'pushed';
+
+CREATE FUNCTION summary_touch_landing() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        UPDATE sessions SET touched_xid = pg_current_xact_id() WHERE id = (SELECT session_id FROM landings WHERE id = OLD.landing_id);
+    ELSE
+        UPDATE sessions SET touched_xid = pg_current_xact_id() WHERE id = (SELECT session_id FROM landings WHERE id = NEW.landing_id);
+    END IF;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER landing_parts_summary_rows AFTER INSERT OR DELETE ON landing_parts FOR EACH ROW EXECUTE FUNCTION summary_touch_landing();
+CREATE TRIGGER landing_parts_summary AFTER UPDATE OF state, tree_id ON landing_parts FOR EACH ROW
+    WHEN (OLD.state IS DISTINCT FROM NEW.state OR OLD.tree_id IS DISTINCT FROM NEW.tree_id)
+    EXECUTE FUNCTION summary_touch_landing();
+
+-- Pull requests of a session of several carry their repository's name, and live ones are unique
+-- per repository as well as branch and base.
+ALTER TABLE pull_requests ADD COLUMN repository_name text NOT NULL DEFAULT '' CHECK (length(repository_name) <= 64);
+DROP INDEX pull_requests_live;
+CREATE UNIQUE INDEX pull_requests_live ON pull_requests (session_id, repository, head, base) WHERE state IN ('asked', 'open', 'merging');
+"#

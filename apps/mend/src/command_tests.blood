@@ -38,6 +38,7 @@ priv fn printed_commands() -> Vec<str> {
         api.forge_connect_command("github", "ghe.acme.test:8443"),
         api.forge_connect_command("gitlab", "gitlab.acme.test"),
         api.land_as_command("0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b"),
+        api.land_repository_command("0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b", "api"),
         api.diff_repository_command("0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b", "web"),
         api.discard_command("0b1e2f3a", "s-0b1e2f3a4c5d4e6f8a9b0c1d2e3f4a5b", "", "a1b2c3"),
         api.discard_command("0b1e2f3a", "s-0b1e2f3a4c5d4e6f8a9b0c1d2e3f4a5b", "4aac1c64-b010-4c9c-847d-65a854943a42", "a1b2c3"),

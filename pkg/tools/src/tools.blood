@@ -28,8 +28,8 @@ pub const PULL_BODY_MAX: u64 = 60_000
 
 /// What `tools/list` answers.
 pub fn list_result() -> str {
-    let land = "{\"name\":\"land\",\"description\":${std.json.encode(LAND_WORDS)},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":${std.json.encode(NAME_WORDS)}}},\"required\":[\"name\"],\"additionalProperties\":false},\"annotations\":{\"title\":\"Land the work as a branch\",\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}"
-    let props = "{\"name\":{\"type\":\"string\",\"description\":${std.json.encode(NAME_WORDS)}},\"title\":{\"type\":\"string\",\"maxLength\":$PULL_TITLE_MAX,\"description\":${std.json.encode(TITLE_WORDS)}},\"description\":{\"type\":\"string\",\"description\":${std.json.encode(DESCRIPTION_WORDS)}},\"base\":{\"type\":\"string\",\"description\":${std.json.encode(BASE_WORDS)}}}"
+    let land = "{\"name\":\"land\",\"description\":${std.json.encode(LAND_WORDS)},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":${std.json.encode(NAME_WORDS)}},\"repository\":{\"type\":\"string\",\"description\":${std.json.encode(LAND_REPO_WORDS)}}},\"required\":[\"name\"],\"additionalProperties\":false},\"annotations\":{\"title\":\"Land the work as a branch\",\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}"
+    let props = "{\"name\":{\"type\":\"string\",\"description\":${std.json.encode(NAME_WORDS)}},\"title\":{\"type\":\"string\",\"maxLength\":$PULL_TITLE_MAX,\"description\":${std.json.encode(TITLE_WORDS)}},\"description\":{\"type\":\"string\",\"description\":${std.json.encode(DESCRIPTION_WORDS)}},\"base\":{\"type\":\"string\",\"description\":${std.json.encode(BASE_WORDS)}},\"repository\":{\"type\":\"string\",\"description\":${std.json.encode(PULL_REPO_WORDS)}}}"
     let pull = "{\"name\":\"pull_request\",\"description\":${std.json.encode(PULL_WORDS)},\"inputSchema\":{\"type\":\"object\",\"properties\":$props,\"required\":[\"name\",\"title\"],\"additionalProperties\":false},\"annotations\":{\"title\":\"Open a pull request\",\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}"
     "{\"tools\":[$land,$pull]}"
 }
@@ -42,18 +42,24 @@ pub const DESCRIPTION_WORDS: str = "The pull request's description, in the forge
 
 pub const BASE_WORDS: str = "The branch it goes into. Optional: the repository's default branch when left out."
 
+pub const LAND_REPO_WORDS: str = "Of a session of several repositories, land only this repository, by its name. Leave out to land every repository that has a change."
+
+pub const PULL_REPO_WORDS: str = "Required when the session has several repositories: the repository's name."
+
 pub const LAND_WORDS: str = "Saves the workspace's files as they are now and pushes them to the project's repository as the branch mend/<name>, under the session owner's Git login. The owner is asked first, and sees the change; the call waits for their answer. Nothing is pushed if they say no, or if nobody answers before the turn ends. Use it when the work is ready for others to see. The commit lands on the commit this session started from; the repository's default branch is never touched."
 
 pub const NAME_WORDS: str = "The branch's name after mend/: a short lowercase name like fix-login, of letters, digits, '.', '_' and '-'."
 
 /// A `pull_request` call's arguments, read: the branch's name after mend/, the title and the
-/// description as the agent wrote them, byte for byte, and the base ("" for the default branch).
+/// description as the agent wrote them, byte for byte, the base ("" for the default branch), and
+/// for a session of several the repository's name ("" when not given).
 @derive(Eq, Show)
 pub struct PullArgs {
     pub name: str
     pub title: str
     pub body: str = ""
     pub base: str = ""
+    pub repository: str = ""
 }
 
 /// Whether `title` is one line a person can read as it is: no control character (a tab or a line
@@ -86,17 +92,25 @@ pub fn pull_args(args: std.json.Value) -> Result<PullArgs, str> {
         .Ok(.Null) | .Err(_) => "",
         _ => return .Err("base is a branch's name: $shape"),
     }
+    let repository = match try args.get("repository") {
+        .Ok(.Str { value }) => value.trim(),
+        .Ok(.Null) | .Err(_) => "",
+        _ => return .Err("repository is a repository's name: $shape"),
+    }
     if title.trim().is_empty() { return .Err("a pull request needs a title: nothing was done") }
     if title.len() > PULL_TITLE_MAX { return .Err("the title is ${title.len()} bytes, over the $PULL_TITLE_MAX a pull request takes: nothing was done; shorten it") }
     if !title_ok(title) { return .Err("the title holds a line break or a control character: nothing was done; give it as one line") }
     if body.len() > PULL_BODY_MAX { return .Err("the description is ${body.len()} bytes, over the $PULL_BODY_MAX a pull request takes: nothing was done; shorten it") }
     if body.contains("\u{0}") { return .Err("the description holds a NUL byte, which no forge keeps: nothing was done") }
-    .Ok(PullArgs { name, title, body, base })
+    .Ok(PullArgs { name, title, body, base, repository })
 }
 
-/// A call's arguments, read: for `land`, the name.
+/// A call's arguments, read: for `land`, the name and optional repository.
 @derive(Eq, Show)
-pub struct LandArgs { pub name: str }
+pub struct LandArgs {
+    pub name: str
+    pub repository: str = ""
+}
 
 /// The arguments of a `land` call, or why they are not, in words for the agent.
 pub fn land_args(args: std.json.Value) -> Result<LandArgs, str> {
@@ -105,5 +119,10 @@ pub fn land_args(args: std.json.Value) -> Result<LandArgs, str> {
         .Ok(.Str { value }) => value,
         _ => return .Err("land takes a name: {\"name\": \"fix-login\"}"),
     }
-    .Ok(LandArgs { name })
+    let repository = match try args.get("repository") {
+        .Ok(.Str { value }) => value.trim(),
+        .Ok(.Null) | .Err(_) => "",
+        _ => return .Err("repository is a repository's name: {\"name\": \"fix-login\", \"repository\": \"api\"}"),
+    }
+    .Ok(LandArgs { name, repository })
 }

@@ -205,6 +205,37 @@ pub struct PublishAsk {
     /// 200 notified and 100 links, each entry at most 200 bytes): "and N more".
     pub notifies_count: u64 = 0
     pub links_count: u64 = 0
+    /// Of a session of several repositories: one entry per repository that has a change to push,
+    /// in the session's order. Empty for a session of one.
+    @std.Json(omit_empty) pub parts: Vec<PublishPart> = []
+    /// Of a session of several: repositories left out of the push (unchanged or removed), in words.
+    @std.Json(omit_empty) pub skipped: Vec<str> = []
+    /// Of a session of several: files at the top of the workspace in no repository, which no
+    /// landing takes; the first of them, how many more, and whether there may be more than that.
+    @std.Json(omit_empty) pub beside: Vec<str> = []
+    @std.Json(omit_empty) pub beside_more: Option<u64> = .None
+    @std.Json(omit_empty) pub beside_cut: Option<bool> = .None
+}
+
+/// One repository's part of a `PublishAsk` for a session of several repositories.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct PublishPart {
+    pub name: str
+    pub repository: str
+    pub login: str = ""
+    pub commit: str = ""
+    pub files: Vec<ChangedFile> = []
+    pub cut: bool = false
+    pub files_count: u64 = 0
+    pub forge_runs: Vec<ChangedFile> = []
+    pub forge_runs_cut: bool = false
+    pub forge_runs_count: u64 = 0
+    pub forge_runs_unknown: bool = false
+    pub commits: u64 = 0
+    pub earlier: Vec<str> = []
+    pub earlier_cut: bool = false
+    pub notifies: Vec<str> = []
+    pub notifies_count: u64 = 0
 }
 
 /// A link in text an agent wrote: its words and where it really goes. An image's words are its
@@ -485,6 +516,24 @@ pub struct CheckpointList {
 pub struct LandDraft {
     @std.Json(omit_empty)
     pub name: str = ""
+    /// Of a session of several, land only this repository, by its name.
+    @std.Json(omit_empty)
+    pub repository: str = ""
+}
+
+/// One repository's part of a landing of a session of several.
+@derive(std.Json, std.JsonSchema, Eq, Show)
+pub struct LandingPart {
+    pub repository: str
+    /// The repository's URL or path.
+    @std.Json(omit_empty) pub url: str = ""
+    /// `pending`, `ready`, `pushing`, `pushed`, `nothing`, `gone`, `refused`, `declined` or `failed`.
+    pub state: str
+    /// What happened to this repository, in a person's words.
+    pub words: str
+    @std.Json(omit_empty) pub why: str = ""
+    @std.Json(omit_empty) pub commit: str = ""
+    pub mend_commit: bool = false
 }
 
 /// A landing as a person reads it.
@@ -493,7 +542,8 @@ pub struct Landing {
     pub id: str
     pub branch: str
     /// `marking`, `deriving`, `committing`, `asking` (an agent's call waits for the person's
-    /// answer), `pushing` while it goes on; then `pushed`, `nothing`, `refused`, `declined` (the
+    /// answer), `pushing` while it goes on; then `pushed`, `partial` (some repositories of a
+    /// session of several pushed and others did not), `nothing`, `refused`, `declined` (the
     /// person said no, or nobody answered in time, or the turn ended first) or `failed`.
     pub state: str
     /// What it is doing, or what it came to, in a person's words.
@@ -509,6 +559,13 @@ pub struct Landing {
     pub done_at: str = ""
     /// `person` (`POST /sessions/{id}/land`) or `tool` (the agent's call of `land`, asked).
     pub by: str = "person"
+    /// Of a session of several: each repository's part, in the session's order.
+    @std.Json(omit_empty) pub parts: Vec<LandingPart> = []
+    /// Of a session of several: files at the top of the workspace in no repository, which no
+    /// landing takes; the first of them, how many more, and whether there may be more than that.
+    @std.Json(omit_empty) pub beside: Vec<str> = []
+    @std.Json(omit_empty) pub beside_more: Option<u64> = .None
+    @std.Json(omit_empty) pub beside_cut: Option<bool> = .None
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
@@ -858,6 +915,8 @@ pub struct MarkDraft {
 @derive(std.Json, std.JsonSchema, Eq, Show)
 pub struct PullRequestDraft {
     @std.Json(omit_empty) pub landing: str = ""
+    /// Of a session of several, which repository to open the pull request in, by its name.
+    @std.Json(omit_empty) pub repository: str = ""
     @std.Json(omit_empty) pub base: str = ""
     @std.Json(omit_empty) pub title: str = ""
     /// Absent: the preview's words. "": no description. Anything else: sent as it stands.
@@ -884,6 +943,8 @@ pub struct PullRequest {
     pub forge: str = "github"
     pub landing: str
     pub repository: str
+    /// Of a session of several, the repository's name (`api`, `web`).
+    @std.Json(omit_empty) pub repository_name: str = ""
     pub head: str
     pub base: str
     pub title: str
@@ -926,6 +987,9 @@ pub struct PullRequestPreview {
     /// The forge an ask would go to, as the Git login that would make it decides: `github` (a
     /// pull request) or `gitlab` (a merge request).
     pub forge: str = "github"
+    /// Of a session of several, the repository's name and address.
+    @std.Json(omit_empty) pub repository_name: str = ""
+    @std.Json(omit_empty) pub repository: str = ""
 }
 
 /// A merge asked of pull request `pull`: with `method` (one of its `ways`; "" when the repository

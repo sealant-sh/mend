@@ -232,6 +232,7 @@ pub struct LandingStarted {
 }
 
 /// `landing.ended`: landing `landing` is over, once, whichever way it ended. `state` is `pushed`,
+/// `partial` (some repositories of a session of several pushed and others did not),
 /// `nothing`, `refused`, `declined` (an agent's call of `land` the person said no to, that nobody
 /// answered in time, or whose turn ended first) or `failed`; `commit` what was pushed; `reason` is written for the person,
 /// never what git said.
@@ -267,6 +268,8 @@ pub struct PullRequestChanged {
     pub pull_request: str
     /// `github` (a pull request, `#12`) or `gitlab` (a merge request, `!12`).
     pub forge: str = "github"
+    /// Of a session of several, the repository's name (`api`, `web`).
+    @std.Json(omit_empty) pub repository_name: str = ""
     /// `open` or `merging` while live; then `merged`, `closed`, `refused` or `failed`.
     pub state: str
     pub head: str

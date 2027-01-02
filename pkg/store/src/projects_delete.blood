@@ -59,7 +59,12 @@ pub fn session_unlanded(sid: str) -> bool needs { sql.Db } fails { sql.Error } {
         WHEN NOT EXISTS (SELECT 1 FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $sid::uuid AND k.state = 'made') THEN EXISTS (SELECT 1 FROM turns t WHERE t.session_id = $sid::uuid)
         ELSE EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (k.repository) k.repository, k.state, k.tree_id, k.files, k.made_at FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $sid::uuid AND k.state IN ('made', 'gone') ORDER BY k.repository, k.made_at DESC NULLS LAST, k.n DESC) c
           WHERE c.state = 'made' AND c.files > 0
-            AND c.tree_id <> coalesce((SELECT k.tree_id FROM landings l JOIN worktrees w ON w.session_id = l.session_id JOIN checkpoints k ON k.worktree_id = w.id AND k.n = l.checkpoint_n AND k.repository = l.repository AND k.state = 'made' WHERE l.session_id = $sid::uuid AND l.repository = c.repository AND l.state IN ('pushed', 'nothing') ORDER BY l.seq DESC LIMIT 1), '')
+            AND c.tree_id <> CASE
+              WHEN EXISTS (SELECT 1 FROM session_repositories sr WHERE sr.session_id = $sid::uuid) THEN
+                coalesce((SELECT lp.tree_id FROM landing_parts lp JOIN landings l ON l.id = lp.landing_id WHERE l.session_id = $sid::uuid AND lp.repository = c.repository AND lp.state IN ('pushed', 'nothing') AND lp.tree_id <> '' ORDER BY l.seq DESC LIMIT 1), '')
+              ELSE
+                coalesce((SELECT k.tree_id FROM landings l JOIN worktrees w ON w.session_id = l.session_id JOIN checkpoints k ON k.worktree_id = w.id AND k.n = l.checkpoint_n AND k.repository = l.repository AND k.state = 'made' WHERE l.session_id = $sid::uuid AND l.repository = c.repository AND l.state IN ('pushed', 'nothing') ORDER BY l.seq DESC LIMIT 1), '')
+            END
             AND NOT EXISTS (SELECT 1 FROM stale_workspaces s WHERE s.session_id = $sid::uuid AND s.export_state = 'exported' AND s.export_asked_at >= c.made_at))
         END".scalar<bool>()?
 }
