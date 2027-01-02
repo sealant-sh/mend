@@ -15,6 +15,7 @@ priv fn every_request() -> Vec<Request> {
     [
         .Health,
         .Start { start: sample_start() },
+        .Start { start: Start { name: "ssh-1", argv: ["/usr/sbin/sshd", "-i"], env: ["PATH=/usr/bin:/bin"], cwd: "/workspace", user: .Name { name: "agent" }, io: .Stream } },
         .Write { name: "a", data: [0, 255, 10] },
         .CloseInput { name: "a" },
         .Resize { name: "a", size: Size { rows: 50, cols: 200 } },

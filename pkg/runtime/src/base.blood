@@ -6,11 +6,12 @@ namespace runtime
 // two equal, since a Blood program cannot read a file of its source tree.
 
 /// The base image's Dockerfile.
-pub const BASE_DOCKERFILE: str = r#"# The workspace image Mend runs agents in: Debian with git, curl, CA certificates, and what a
-# person at its terminal reaches for (less, vi, nano, ps and top); a pinned Codex CLI with the
-# code-mode host it runs its tools through, and a pinned Claude Code, each checked against its
-# release's SHA-256; and an unprivileged user, `agent`, that the agent runs as. The agents page
-# with `cat` (mend-node's `agent_env`), so no command of theirs waits in less.
+pub const BASE_DOCKERFILE: str = r#"# The workspace image Mend runs agents in: Debian with git, curl, CA certificates, OpenSSH server
+# (`sshd -i` for workspace SSH, with no baked host keys), and what a person at its terminal reaches
+# for (less, vi, nano, ps and top); a pinned Codex CLI with the code-mode host it runs its tools
+# through, and a pinned Claude Code, each checked against its release's SHA-256; and an
+# unprivileged user, `agent`, that the agent runs as. The agents page with `cat` (mend-node's
+# `agent_env`), so no command of theirs waits in less.
 # mend-guest is not in it: mend-node copies a static one into each container at launch and runs
 # it as the main process. No login is in it: each session's comes from the server
 # (docs/blood-agents.md).
@@ -30,7 +31,8 @@ ARG TARGETARCH
 
 RUN set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates git curl less vim-tiny nano procps; \
+    apt-get install -y --no-install-recommends ca-certificates git curl less vim-tiny nano procps openssh-server; \
+    rm -f /etc/ssh/ssh_host_*; \
     case "${TARGETARCH:-amd64}" in \
       amd64) triple=x86_64-unknown-linux-musl sum=$CODEX_SHA256_AMD64 host=$HOST_SHA256_AMD64 claude=linux-x64 csum=$CLAUDE_SHA256_AMD64 ;; \
       arm64) triple=aarch64-unknown-linux-musl sum=$CODEX_SHA256_ARM64 host=$HOST_SHA256_ARM64 claude=linux-arm64 csum=$CLAUDE_SHA256_ARM64 ;; \

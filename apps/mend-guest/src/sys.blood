@@ -31,6 +31,7 @@ pub extern service Sys {
     fn rss_kib(pid: i32) -> i64 = "mg_rss_kib"
     fn sleep_ms(ms: i32) -> i32 = "mg_sleep_ms"
     fn chmod(path: [u8], mode: u32) -> i32 = "mg_chmod"
+    fn chown(path: [u8], uid: u32, gid: u32) -> i32 = "mg_chown"
     fn mode(path: [u8]) -> i32 = "mg_mode"
     fn readable(fd: i32, ms: i32) -> i32 = "mg_readable"
     fn self_exe(mut buf: [u8]) -> i32 = "mg_self_exe"

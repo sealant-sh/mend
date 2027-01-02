@@ -34,7 +34,12 @@ pub struct Options {
     pub forward_to: str = ""
     /// The directory of the tools socket: `TOOLS_DIR` but in a test.
     pub tools_dir: str = TOOLS_DIR
+    /// The ephemeral tmpfs directory for `sshd -i` runtime files: `SSH_DIR` but in a test.
+    pub ssh_dir: str = SSH_DIR
 }
+
+/// Grace before SIGKILL when an `Io.Stream` process's starting client disconnects.
+pub const STREAM_STOP_GRACE_MS: u64 = 2_000
 
 /// How long the guest waits before it starts a forwarder that ended again.
 pub const FORWARD_RESTART_MS: u64 = 250
@@ -57,6 +62,11 @@ const T_TOOL: u64 = 10
 /// its place. One line in, one line out, for each call.
 pub const TOOLS_DIR: str = "/run/mend-guest"
 
+/// Where per-connection `sshd -i` ephemeral files live (`host_ed25519`, `auth-<id>`, `config-<id>`):
+/// owned by `agent` (0700) on tmpfs, completely outside `/workspace` and `/home/agent` so captures
+/// never read them.
+pub const SSH_DIR: str = "/run/mend-ssh"
+
 /// The tools socket in directory `dir`, and the link to the guest's own program there that an agent
 /// runs Mend's MCP server by (`guestproto.TOOLS_COMMAND`).
 pub fn tools_socket(dir: str) -> str { "$dir/tools.sock" }
@@ -64,12 +74,23 @@ pub fn tools_link(dir: str) -> str { "$dir/mend-tools" }
 
 priv fn token(kind: u64, key: u64) -> u64 { (key << 8) | kind }
 
+/// One unread chunk buffered in memory for an `Io.Stream` process (bounded by `CLIENT_SOFT`).
+priv struct StreamChunk {
+    stream: guestproto.Stream
+    data: Vec<u8>
+}
+
 /// One process and its journal. `in_fd` is the same descriptor as `out_fd` for a terminal.
 priv struct Proc {
     key: u64
     name: str
     pid: i32
     pty: bool
+    /// Lossless, unjournaled backpressured stream (`Io.Stream`): no disk journal, reads paused
+    /// while the attached client has `>= CLIENT_SOFT` pending, and stopped if `owner` disconnects.
+    stream: bool = false
+    /// Key of the client that started this `Io.Stream` process, or 0 for non-stream processes.
+    owner: u64 = 0
     in_fd: i32
     out_fd: i32
     err_fd: i32
@@ -87,6 +108,9 @@ priv struct Proc {
     journal: Journal
     cur_fd: i32 = -1
     prev_fd: i32 = -1
+    stream_buf: Vec<StreamChunk> = []
+    stream_buf_bytes: u64 = 0
+    stream_seq: u64 = 0
     /// `Write`s that came while the input was full, answered in order once each fits (`take_held`).
     held: Vec<Held> = []
 }
@@ -271,13 +295,16 @@ priv fn forget(mut g: Guest, i: u64) needs { Sys } {
     let key = g.procs[i].key
     for c in mut g.clients { c.atts.retain { a => a.key != key } }
     let p = g.procs.remove(i) ?? return
-    // A shell on a terminal that a stop hung up ends at once, and is forgotten before its grace is
-    // out: the KILL still due goes to its session now, or a job it started with nohup runs on.
-    if p.pty && p.kill_at is .Some(_) { let _ = Sys.kill_session(p.pid, SIGKILL) }
+    // A shell on a terminal or an `Io.Stream` session (e.g. `sshd -i` + its PTY/port-forward
+    // children) that a stop ended before its grace is out: the KILL still due goes to its whole
+    // session now, or children in their own groups run on.
+    if (p.pty || p.stream) && p.kill_at is .Some(_) { let _ = Sys.kill_session(p.pid, SIGKILL) }
     if p.cur_fd >= 0 { let _ = Sys.close(p.cur_fd) }
     if p.prev_fd >= 0 { let _ = Sys.close(p.prev_fd) }
-    let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, p.journal.cur.gen)).view_of())
-    if p.journal.prev is .Some(s) { let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, s.gen)).view_of()) }
+    if !p.stream {
+        let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, p.journal.cur.gen)).view_of())
+        if p.journal.prev is .Some(s) { let _ = Sys.unlink(cpath(journal_path(g.dir, p.name, s.gen)).view_of()) }
+    }
 }
 
 /// The process to forget to make room for a new one: the one that exited first, of those whose
@@ -296,7 +323,7 @@ priv fn oldest_forgettable(g: Guest) -> Option<u64> {
     best
 }
 
-priv fn start(mut g: Guest, s: guestproto.Start) -> guestproto.Reply needs { Sys, std.sys.Fs } {
+priv fn start(mut g: Guest, ci: u64, s: guestproto.Start) -> guestproto.Reply needs { Sys, std.sys.Fs } {
     if g.shutdown is .Some(_) { return failed(.ShuttingDown) }
     // Nothing runs before a restore ends, nor while a final save holds every process still.
     if g.sv.restoring() { return failed(.Restoring) }
@@ -313,7 +340,7 @@ priv fn start(mut g: Guest, s: guestproto.Start) -> guestproto.Reply needs { Sys
     }
     let .Some(ids) = identity(s.user) else { return failed(.UnknownUser) }
     let tty: [u16; 3] = match s.io {
-        .Pipes => [0, 0, 0],
+        .Pipes | .Stream => [0, 0, 0],
         .Pty { size } => [1, size.rows, size.cols],
     }
     let argv = blob(s.argv)
@@ -324,13 +351,16 @@ priv fn start(mut g: Guest, s: guestproto.Start) -> guestproto.Reply needs { Sys
     if r < 0 { return failed(.Spawn { stage: stage_of(out[4]), errno: out[5] }) }
     let key = g.next_key
     g.next_key += 1
-    let file = Sys.open_file(cpath(journal_path(g.dir, s.name, 0)).view_of())
+    let stream = s.io is .Stream
+    let file = if stream { -1 } else { Sys.open_file(cpath(journal_path(g.dir, s.name, 0)).view_of()) }
     let pty = tty[0] == 1
     let p = Proc {
         key
         name: s.name.clone()
         pid: out[0]
         pty
+        stream
+        owner: if stream { g.clients[ci].key } else { 0 }
         in_fd: out[1]
         out_fd: out[2]
         err_fd: out[3]
@@ -419,12 +449,41 @@ priv fn flush_input(ep: i32, mut p: Proc) needs { Sys } {
     if p.close_input { close_input(ep, mut p) }
 }
 
-/// What the descriptors of `p` should be watched for, given its pending input.
-priv fn rewatch_proc(ep: i32, mut p: Proc) needs { Sys } {
+/// Index of a live client attached to process `key`, if any.
+priv fn attached_client(g: Guest, key: u64) -> Option<u64> {
+    for ci in 0..g.clients.len() {
+        if g.clients[ci].dead { continue }
+        if g.clients[ci].atts.any({ a => a.key == key && !a.done }) { return .Some(ci) }
+    }
+    .None
+}
+
+/// Whether live client `owner` is still connected.
+priv fn has_live_client(g: Guest, owner: u64) -> bool {
+    owner != 0 && g.clients.any({ c => !c.dead && c.key == owner })
+}
+
+/// Whether an `Io.Stream` process may read more from its pipes now: paused once its attached
+/// client (or pre-attach buffer) reaches `CLIENT_SOFT` so bytes are never dropped.
+priv fn stream_can_read(g: Guest, pi: u64) -> bool {
+    let p = g.procs[pi]
+    match attached_client(g, p.key) {
+        .Some(ci) => p.stream_buf_bytes == 0 && pending(g.clients[ci]) < CLIENT_SOFT,
+        .None => !p.stopping && has_live_client(g, p.owner) && p.stream_buf_bytes < CLIENT_SOFT,
+    }
+}
+
+/// What the descriptors of `p` should be watched for, given its pending input and stream backpressure.
+priv fn rewatch_proc(ep: i32, mut p: Proc, read_stream: bool) needs { Sys } {
     let want_in = input_pending(p) > 0
     if p.pty {
         let ev = if want_in { EPOLLIN | EPOLLOUT } else { EPOLLIN }
         p.out_watch = rewatch(ep, p.out_fd, p.out_watch, ev, token(T_OUT, p.key))
+    } else if p.stream {
+        p.in_watch = rewatch(ep, p.in_fd, p.in_watch, if want_in { EPOLLOUT } else { 0 }, token(T_IN, p.key))
+        let out_ev = if read_stream { EPOLLIN } else { 0 }
+        p.out_watch = rewatch(ep, p.out_fd, p.out_watch, out_ev, token(T_OUT, p.key))
+        p.err_watch = rewatch(ep, p.err_fd, p.err_watch, out_ev, token(T_ERR, p.key))
     } else {
         p.in_watch = rewatch(ep, p.in_fd, p.in_watch, if want_in { EPOLLOUT } else { 0 }, token(T_IN, p.key))
     }
@@ -438,6 +497,13 @@ priv fn on_output(mut g: Guest, pi: u64, err: bool) needs { Sys } {
     let buf = std.bytes.Bytes.zeroed(READ_CHUNK)
     let n = Sys.read(fd, mut buf.slice_mut(0, READ_CHUNK))
     if n > 0 {
+        if g.procs[pi].stream {
+            let st: guestproto.Stream = if err { .Stderr } else { .Stdout }
+            let chunk = buf.view_range(0, n.to_u64()).to_vec()
+            g.procs[pi].stream_buf_bytes += chunk.len()
+            g.procs[pi].stream_buf.push(StreamChunk { stream: st, data: chunk })
+            return
+        }
         let kind = if err { Kind.Stderr } else { Kind.Stdout }
         append(mut g.procs[pi], g.dir, kind, buf.view_range(0, n.to_u64()))
         return
@@ -490,17 +556,25 @@ priv fn reap(mut g: Guest, now: u64) needs { std.Log, Sys, capture.disk.Sys } {
 priv fn tick(mut g: Guest, now: u64) needs { Sys } {
     keep_forwarder(mut g, now)
     let ep = g.ep
+    let live_attached: Vec<u64> = []
+    for c in g.clients {
+        if c.dead { continue }
+        for a in c.atts { if !a.done { live_attached.push(a.key) } }
+    }
     for p in mut g.procs {
         if p.kill_at is .Some(at) && now >= at {
-            // A shell on a terminal: its jobs run in groups of their own, and a program started
-            // with nohup outlives the HUP, so the KILL goes to its whole session.
-            let _ = if p.pty { Sys.kill_session(p.pid, SIGKILL) } else { Sys.kill_group(p.pid, SIGKILL) }
+            // A shell on a terminal or an `Io.Stream` session (e.g. `sshd -i`): its children may
+            // live in groups of their own, so the KILL goes to its whole session.
+            let _ = if p.pty || p.stream { Sys.kill_session(p.pid, SIGKILL) } else { Sys.kill_group(p.pid, SIGKILL) }
             p.kill_at = .None
         }
         let .Some(exit) = p.exit else { continue }
         if p.journal.exit is .Some(_) { continue }
         let drained = p.out_fd < 0 && p.err_fd < 0
-        if !drained && now < p.reaped_at + DRAIN_MS { continue }
+        // Keep a stream's pipes open until EOF while a live client is draining them slowly, so
+        // tail bytes written right before exit are never truncated by `DRAIN_MS`.
+        let keep_draining = p.stream && !p.stopping && live_attached.contains(p.key)
+        if !drained && (keep_draining || now < p.reaped_at + DRAIN_MS) { continue }
         close_fd(ep, p.out_fd, p.out_watch)
         close_fd(ep, p.err_fd, p.err_watch)
         if !p.pty { close_fd(ep, p.in_fd, p.in_watch) }
@@ -551,7 +625,9 @@ priv fn timeout(g: Guest, now: u64) -> i32 {
     let due: u64 = now + 1_000
     for p in g.procs {
         if p.kill_at is .Some(at) { due = std.num.min(due, at) }
-        if p.exit is .Some(_) && p.journal.exit is .None { due = std.num.min(due, p.reaped_at + DRAIN_MS) }
+        if p.exit is .Some(_) && p.journal.exit is .None && !(p.stream && !p.stopping && attached_client(g, p.key) is .Some(_)) {
+            due = std.num.min(due, p.reaped_at + DRAIN_MS)
+        }
     }
     if g.ended_at is .Some(at) { due = std.num.min(due, at + LINGER_MS) }
     if !g.opts.forward_to.is_empty() && g.fwd_pid == 0 && g.shutdown is .None { due = std.num.min(due, g.fwd_at) }
@@ -661,7 +737,7 @@ priv fn running(g: Guest) -> u64 {
 priv fn handle_process(mut g: Guest, ci: u64, req: guestproto.Request, now: u64) -> guestproto.Reply needs { Sys, std.sys.Fs } {
     match req {
         .Health => .Health { version: guestproto.VERSION, pid: Sys.getpid().to_u32(), processes: g.procs.len().to_u32(), orphans_reaped: g.orphans },
-        .Start { start: s } => start(mut g, s),
+        .Start { start: s } => start(mut g, ci, s),
         .List => {
             let list: Vec<guestproto.Info> = []
             for p in g.procs { list.push(info(p)) }
@@ -717,6 +793,11 @@ priv fn handle_process(mut g: Guest, ci: u64, req: guestproto.Request, now: u64)
         .Attach { name, from } => {
             let .Some(i) = find_proc(g, name) else { return failed(.UnknownProcess) }
             let key = g.procs[i].key
+            if g.procs[i].stream {
+                g.clients[ci].atts.retain { a => a.key != key }
+                g.clients[ci].atts.push(Att { key, cursor: g.procs[i].stream_seq })
+                return .Attached { first: g.procs[i].stream_seq, next: g.procs[i].stream_seq + g.procs[i].stream_buf.len(), dropped: 0 }
+            }
             let (cursor, dropped) = g.procs[i].journal.attach(from)
             let first = g.procs[i].journal.first()
             let next = g.procs[i].journal.next()
@@ -825,6 +906,25 @@ priv fn pump(mut g: Guest, ci: u64) needs { Sys } {
             continue
         }
         let name = g.procs[pi].name.clone()
+        if g.procs[pi].stream {
+            while !g.clients[ci].atts[ai].done && pending(g.clients[ci]) < CLIENT_SOFT {
+                if !g.procs[pi].stream_buf.is_empty() {
+                    let .Ok(chunk) = try g.procs[pi].stream_buf.remove(0) else { break }
+                    g.procs[pi].stream_buf_bytes -= chunk.data.len()
+                    let seq = g.procs[pi].stream_seq
+                    g.procs[pi].stream_seq += 1
+                    send(mut g.clients[ci], .Output { name: name.clone(), seq, stream: chunk.stream, data: chunk.data })
+                } else if g.procs[pi].journal.exit is .Some(exit) {
+                    let seq = g.procs[pi].stream_seq
+                    g.procs[pi].stream_seq += 1
+                    send(mut g.clients[ci], .Exited { name: name.clone(), seq, exit })
+                    g.clients[ci].atts[ai].done = true
+                } else {
+                    break
+                }
+            }
+            continue
+        }
         while !g.clients[ci].atts[ai].done && pending(g.clients[ci]) < CLIENT_SOFT {
             let cursor = g.clients[ci].atts[ai].cursor
             match g.procs[pi].journal.step(cursor) {
@@ -957,9 +1057,9 @@ priv fn dispatch(mut g: Guest, tok: u64, flags: u32, now: u64) needs { std.Log, 
     }
 }
 
-/// After the events: pump and flush every client, drop the dead ones, and watch each
-/// descriptor for what it now needs.
-priv fn settle(mut g: Guest) needs { Sys } {
+/// After the events: pump and flush every client, drop the dead ones, stop any `Io.Stream`
+/// process whose owner disconnected, and watch each descriptor for what it now needs.
+priv fn settle(mut g: Guest, now: u64) needs { Sys } {
     for ci in 0..g.clients.len() {
         // Until the socket takes no more, or the journal has nothing more for this client: a
         // client that drained its buffer must not wait for the next event to get the rest.
@@ -971,10 +1071,23 @@ priv fn settle(mut g: Guest) needs { Sys } {
             if !added || pending(g.clients[ci]) > 0 { break }
         }
     }
+    let dead_keys: Vec<u64> = []
     for c in g.clients {
-        if c.dead { let _ = Sys.close(c.fd) }
+        if c.dead {
+            dead_keys.push(c.key)
+            let _ = Sys.close(c.fd)
+        }
     }
     g.clients.retain { c => !c.dead }
+    if !dead_keys.is_empty() {
+        for p in mut g.procs {
+            if p.stream && dead_keys.contains(p.owner) {
+                p.stream_buf.clear()
+                p.stream_buf_bytes = 0
+                if p.exit is .None && !p.stopping { stop(mut p, now, STREAM_STOP_GRACE_MS) }
+            }
+        }
+    }
     let ep = g.ep
     for c in mut g.clients {
         let p = pending(c)
@@ -982,7 +1095,10 @@ priv fn settle(mut g: Guest) needs { Sys } {
         let ev = (if p < CLIENT_HARD { EPOLLIN } else { 0 }) | (if p > 0 { EPOLLOUT } else { 0 })
         c.watch = rewatch(ep, c.fd, c.watch, ev, token(T_CLIENT, c.key))
     }
-    for p in mut g.procs { rewatch_proc(ep, mut p) }
+    for pi in 0..g.procs.len() {
+        let can_read = if g.procs[pi].stream { stream_can_read(g, pi) } else { true }
+        rewatch_proc(ep, mut g.procs[pi], can_read)
+    }
     settle_tools(mut g)
     sync_watches(mut g)
 }
@@ -1089,6 +1205,7 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
     g.tools_listen = listen_tools(g.opts.tools_dir)
     if g.tools_listen >= 0 { link_tools(g.opts.tools_dir) }
     if g.tools_listen >= 0 { let _ = Sys.watch(ep, WATCH_ADD, g.tools_listen, EPOLLIN, token(T_TOOLS, 0)) }
+    prepare_ssh_dir(g.opts.ssh_dir, g.euid)
     keep_forwarder(mut g, now())
     g.sv.begin(now())
     sync_watches(mut g)
@@ -1112,7 +1229,7 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
             let sp = spare(g)
             g.sv.tick(mut g.clients, t, sp)
         }
-        settle(mut g)
+        settle(mut g, t)
         // How long this turn of the loop held it: a loop that something blocks shows here.
         let held = now().saturating_sub(woke)
         if held >= LATE_MS && woke >= late_said + 1_000 {
@@ -1145,6 +1262,25 @@ priv fn run_loop(sig: i32, listen: i32, state: str, dir: str, opts: Options, vso
 /// The most tool connections held at once, and the longest line one may send.
 const MAX_TOOL_CLIENTS: u64 = 32
 const TOOL_LINE_MAX: u64 = 1_048_576 + 512
+
+/// Creates the ephemeral tmpfs directory (`dir`, default `/run/mend-ssh`, mode `0700`) for
+/// `sshd -i` runtime files, owned by `agent` when running as root and `agent` exists. Said when
+/// it cannot: SSH then refuses cleanly and everything else goes on.
+priv fn prepare_ssh_dir(dir: str, euid: i64) needs { std.Log, Sys, std.sys.Fs } {
+    if dir.is_empty() { return }
+    let r = Sys.make_dir_mode(cpath(dir).view_of(), 0o700)
+    if r < 0 {
+        std.Log.log(.Warn, "guest.ssh", "cannot make $dir: errno ${-r}", [.Str(telemetry.ERROR_PLACE, "guest.ssh.dir")])
+        return
+    }
+    let _ = Sys.chmod(cpath(dir).view_of(), 0o700)
+    if euid == 0 {
+        if identity(.Name { name: "agent" }) is .Some(ids) && ids.len() >= 3 {
+            let cr = Sys.chown(cpath(dir).view_of(), ids[1], ids[2])
+            if cr < 0 { std.Log.log(.Warn, "guest.ssh", "cannot chown $dir to agent: errno ${-cr}", [.Str(telemetry.ERROR_PLACE, "guest.ssh.dir")]) }
+        }
+    }
+}
 
 /// Listens on the tools socket, made anyone's to connect to, in `dir`, made the guest's alone to
 /// write. -1, said, when it cannot: the workspace then has no tools, and everything else goes on.

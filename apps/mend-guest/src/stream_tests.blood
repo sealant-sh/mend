@@ -1,0 +1,196 @@
+namespace guest
+
+// `Io.Stream` and `--ssh-dir` against the built `mend-guest` binary ($MEND_GUEST_BIN): proves
+// lossless backpressured streaming well past the 8 MiB default journal size with exact SHA-256
+// match, `CloseInput` half-close, automatic session stop on client disconnect, and `0700`
+// creation of the ephemeral SSH runtime directory. Tagged `guest-bin`.
+
+priv struct SRig {
+    bin: str
+    dir: str
+    socket: str
+    ssh_dir: str
+    pid: str = ""
+}
+
+priv fn ssh_bin() -> Option<str> needs { std.sys.Env } {
+    if !testkill.may_not(std.sys.Env.var(testkill.MAY_KILL) ?? "").is_empty() { return .None }
+    let b = std.sys.Env.var("MEND_GUEST_BIN") ?? ""
+    if b.is_empty() { .None } else { .Some(b) }
+}
+
+priv fn srig(bin: str) -> SRig needs { std.sys.Process, Sys } fails { std.sys.IoError, std.sys.Nonzero } {
+    let dir = tsh("mktemp -d \"$${TMPDIR:-/tmp}/mend-guest-stream.XXXXXX\"")?.trim()
+    let _ = tsh("mkdir -p '$dir/state'")?
+    let r = SRig { bin: bin.clone(), dir: dir.clone(), socket: "$dir/g.sock", ssh_dir: "$dir/ssh" }
+    let inner = "exec '$bin' serve --socket '${r.socket}' --state '$dir/state' --tools-dir '$dir/tools' --ssh-dir '${r.ssh_dir}'"
+    let _ = tsh("cat > '$dir/up.sh' <<'EOF'\n$inner\nEOF")?
+    r.pid = tsh("setsid unshare --user --map-root-user --mount --pid --fork --mount-proc bash '$dir/up.sh' >>'$dir/guest.log' 2>&1 </dev/null & echo $$!")?.trim()
+    for _ in 0..1000 {
+        if tsh_ok("test -S '${r.socket}' && test -d '${r.ssh_dir}'") { return r }
+        let _ = Sys.sleep_ms(10)
+    }
+    let _ = dbg(tsh("cat '$dir/guest.log'") ?? "")
+    assert false
+    r
+}
+
+priv fn SRig.close(mut r: SRig) needs { linux.Sys, std.sys.Fs, std.sys.Process, Sys } {
+    if !r.pid.is_empty() {
+        let opened = try Conn.open(r.socket)
+        if opened is .Ok(c) {
+            let _ = try c.call(.Shutdown { grace_ms: 1_000 })
+            c.close()
+        }
+        for _ in 0..300 {
+            if !tsh_ok("kill -0 ${r.pid} 2>/dev/null") { break }
+            let _ = Sys.sleep_ms(10)
+        }
+        if tsh_ok("kill -0 ${r.pid} 2>/dev/null") {
+            let pid = std.num.parse_u64(r.pid) ?? 0
+            let _ = testkill.kill_tree(pid, testkill.Its { programs: ["unshare", "setsid"], dir: r.dir.clone() }, 9)
+        }
+        r.pid = ""
+    }
+    let _ = try std.sys.Fs.remove_tree(r.dir)
+}
+
+@tag("guest-bin")
+@timeout(ms: 120_000)
+test "Io.Stream transfers >16 MiB losslessly past the 8 MiB journal under backpressure, half-closes cleanly, and stops on disconnect" {
+    provide { linux.Sys, std.sys.Host, Sys } {
+        let .Some(bin) = ssh_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let r = srig(bin)?
+        defer r.close()
+
+        // 1. `--ssh-dir` is created mode 0700 at guest startup.
+        assert Sys.mode(cpath(r.ssh_dir).view_of()) == 0o700
+
+        // 2. Generate a 16 MiB + 137 KiB deterministic payload and verify exact SHA-256 through a
+        //    slow reader (>2x the 8 MiB default journal size), zero `.Gap`, and zero journal files.
+        let payload_path = "${r.dir}/payload.bin"
+        let want_hex = tsh("head -c 16917504 /dev/urandom > '$payload_path' && sha256sum '$payload_path' | awk '{print $$1}'")?.trim()
+        assert want_hex.len() == 64
+
+        let c = Conn.open(r.socket) catch { b => { let _ = dbg(b.why); assert false; return } }
+        let start_rep = c.call(.Start {
+            start: guestproto.Start {
+                name: "ssh-16m"
+                argv: ["cat", payload_path.clone()]
+                env: ["PATH=/usr/local/bin:/usr/bin:/bin"]
+                cwd: "/"
+                user: .Current
+                io: .Stream
+            }
+        }) catch { b => { let _ = dbg(b.why); assert false; return } }
+        assert start_rep is .Started { .. }
+        let att_rep = c.call(.Attach { name: "ssh-16m", from: 0 }) catch { b => { let _ = dbg(b.why); assert false; return } }
+        assert att_rep is .Attached { dropped: 0, .. }
+
+        let h = std.crypto.Sha256.new()
+        let got_bytes: u64 = 0
+        let gaps: u64 = 0
+        let exit: Option<guestproto.Exit> = .None
+        let next_pause: u64 = 524_288
+        let deadline = now() + 90_000
+        while exit is .None {
+            assert now() < deadline
+            let ev_opt = c.next(2_000) catch { b => { let _ = dbg(b.why); assert false; return } }
+            let .Some(ev) = ev_opt else { continue }
+            match ev {
+                .Output { name, stream: .Stdout, data, .. } if name == "ssh-16m" => {
+                    h.update(data.view_of())
+                    got_bytes += data.len()
+                    if got_bytes >= next_pause {
+                        let _ = Sys.sleep_ms(5)
+                        next_pause += 524_288
+                    }
+                },
+                .Gap { name, .. } if name == "ssh-16m" => { gaps += 1 },
+                .Exited { name, exit: x, .. } if name == "ssh-16m" => { exit = .Some(x) },
+                _ => {},
+            }
+        }
+        assert gaps == 0
+        assert got_bytes == 16_917_504
+        assert exit == .Some(.Code { code: 0 })
+        let got_hex = std.text.to_hex(h.finish().to_vec())
+        assert got_hex == want_hex
+        // Zero journal files created on disk for an Io.Stream process.
+        let jfiles = tsh("ls '${r.dir}/state/journal' | grep -c '^ssh-16m\\.' || true")?.trim()
+        assert jfiles == "0"
+        let _ = try c.call(.Remove { name: "ssh-16m" })
+
+        // 3. `CloseInput` half-closes stdin without closing stdout, preserving all 256 byte values.
+        let cat_rep = c.call(.Start {
+            start: guestproto.Start {
+                name: "ssh-half"
+                argv: ["cat"]
+                env: ["PATH=/usr/local/bin:/usr/bin:/bin"]
+                cwd: "/"
+                user: .Current
+                io: .Stream
+            }
+        }) catch { b => { let _ = dbg(b.why); assert false; return } }
+        assert cat_rep is .Started { .. }
+        let _ = try c.call(.Attach { name: "ssh-half", from: 0 })
+        let binary: Vec<u8> = []
+        for i in 0u64..256 { binary.push(i.to_u8()) }
+        let w1 = c.call(.Write { name: "ssh-half", data: binary.clone() }) catch { b => { let _ = dbg(b.why); assert false; return } }
+        assert w1 == .Done
+        let ci = c.call(.CloseInput { name: "ssh-half" }) catch { b => { let _ = dbg(b.why); assert false; return } }
+        assert ci == .Done
+        let echoed = std.bytes.Bytes.new()
+        let cat_exit: Option<guestproto.Exit> = .None
+        let dl2 = now() + 10_000
+        while cat_exit is .None {
+            assert now() < dl2
+            let ev_opt = c.next(1_000) catch { b => { let _ = dbg(b.why); assert false; return } }
+            let .Some(ev) = ev_opt else { continue }
+            match ev {
+                .Output { name, stream: .Stdout, data, .. } if name == "ssh-half" => echoed.push_bytes(data.view_of()),
+                .Exited { name, exit: x, .. } if name == "ssh-half" => { cat_exit = .Some(x) },
+                _ => {},
+            }
+        }
+        assert cat_exit == .Some(.Code { code: 0 })
+        assert echoed.view_of() == binary.view_of()
+        let _ = try c.call(.Remove { name: "ssh-half" })
+        c.close()
+
+        // 4. Abrupt client disconnect stops an Io.Stream session (including a child trapping SIGTERM).
+        let dc = Conn.open(r.socket) catch { b => { let _ = dbg(b.why); assert false; return } }
+        let drop_rep = dc.call(.Start {
+            start: guestproto.Start {
+                name: "ssh-disc"
+                argv: ["sh", "-c", "trap '' TERM; sleep 100 & wait"]
+                env: ["PATH=/usr/local/bin:/usr/bin:/bin"]
+                cwd: "/"
+                user: .Current
+                io: .Stream
+            }
+        }) catch { b => { let _ = dbg(b.why); assert false; return } }
+        assert drop_rep is .Started { .. }
+        let _ = try dc.call(.Attach { name: "ssh-disc", from: 0 })
+        dc.close()
+
+        // Poll `List` from a fresh connection until `ssh-disc` has exited (SIGKILL after STREAM_STOP_GRACE_MS).
+        let chk = Conn.open(r.socket) catch { b => { let _ = dbg(b.why); assert false; return } }
+        let exited = false
+        let dl3 = now() + 10_000
+        while !exited && now() < dl3 {
+            let list_rep = chk.call(.List) catch { b => { let _ = dbg(b.why); assert false; return } }
+            if list_rep is .Processes { list } {
+                if list.find({ p => p.name == "ssh-disc" }) is .Some(p) && p.state is .Exited { .. } {
+                    exited = true
+                }
+            }
+            if !exited { let _ = Sys.sleep_ms(50) }
+        }
+        chk.close()
+        assert exited
+    }
+}

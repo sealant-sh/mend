@@ -1,6 +1,7 @@
 # The tests suite `guest-bin` runs: the built guest saving a workspace and bringing it back
 # Written by `gates.py lists --update guest-bin`; read by `gates.py run guest-bin`.
 guest.300 processes that exit and are never removed all start, the oldest go first, and one still running is kept
+guest.Io.Stream transfers >16 MiB losslessly past the 8 MiB journal under backpressure, half-closes cleanly, and stops on disconnect
 guest.a call the agent cancels, or whose agent ends, is held no more, and its late answer changes nothing
 guest.a chain whose watches run out is walked, and its changes are saved within its longest wait
 guest.a checkpoint made while a build directory's save is half written leaves that save whole

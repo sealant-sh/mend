@@ -1,0 +1,189 @@
+namespace api
+
+// Workspace SSH wire contract and pure helpers (OpenSSH, VS Code Remote-SSH, Zed, JetBrains).
+// An SSH tunnel is requested with `POST /sessions/{id}/ssh` carrying a single OpenSSH public key;
+// the server checks access (`access.Action.OpenSsh`), mints a one-time ticket, and relays raw SSH
+// bytes over binary WebSocket frames at `SSH_PATH` to an unprivileged `sshd -i` inside the
+// workspace.
+
+/// The WebSocket path for an SSH tunnel: answered on the server's reactor from memory alone.
+pub const SSH_PATH: str = "/sessions/{id}/ssh"
+
+/// The subprotocol both sides speak for an SSH WebSocket, answered alone on 101.
+pub const SSH_PROTOCOL: str = "mend.ssh.v1"
+
+/// Maximum concurrent SSH tunnels per session (kept separate from browser/CLI terminals).
+pub const SSH_PER_SESSION: u64 = 8
+
+/// Maximum accepted length of an OpenSSH public key line.
+pub const SSH_PUBKEY_MAX: u64 = 4_096
+
+/// Body of `POST /sessions/{id}/ssh`: one OpenSSH public key authorizing this connection's `sshd -i`.
+@derive(std.Json, Eq, Show)
+pub struct SshDraft {
+    pub pubkey: str
+}
+
+/// Answer of `POST /sessions/{id}/ssh`: one-time ticket for the WebSocket upgrade at `SSH_PATH`.
+@derive(std.Json, Eq, Show)
+pub struct SshTicket {
+    pub ssh: str
+    pub ticket: str
+    pub expires_in: u64
+}
+
+/// The ticket a `Sec-WebSocket-Protocol` header offers for SSH, when it offers `SSH_PROTOCOL` too
+/// and exactly one ticket of the right shape.
+pub fn ssh_ticket_offered(header: str) -> Option<str> {
+    let speaks = false
+    let found: Vec<str> = []
+    for part in header.split(",") {
+        let p = part.trim()
+        if p == SSH_PROTOCOL { speaks = true }
+        else if p.starts_with(TICKET_OFFER) { found.push(p[TICKET_OFFER.len()..].clone()) }
+    }
+    if !speaks || found.len() != 1 || !is_ticket(found[0]) { return .None }
+    .Some(found[0].clone())
+}
+
+/// Allowed OpenSSH public-key algorithms. Anything else (including leading `authorized_keys`
+/// options like `command="..."` or `permitopen=...`) is refused.
+priv fn allowed_ssh_key_type(t: str) -> bool {
+    match t {
+        "ssh-ed25519"
+        | "ecdsa-sha2-nistp256"
+        | "ecdsa-sha2-nistp384"
+        | "ecdsa-sha2-nistp521"
+        | "ssh-rsa"
+        | "sk-ssh-ed25519@openssh.com"
+        | "sk-ecdsa-sha2-nistp256@openssh.com" => true,
+        _ => false,
+    }
+}
+
+priv fn is_base64_char(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '/' || b == '='
+}
+
+priv fn read_u32_be(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64()
+}
+
+/// Validates an OpenSSH public key line and returns its normalized `<type> <base64>` form with
+/// any trailing comment stripped. Rejects empty input, control characters (including CR/LF/NUL/TAB),
+/// leading `authorized_keys` options, unknown key types, invalid base64, and blobs whose wire
+/// algorithm header does not match `<type>`.
+pub fn validate_ssh_pubkey(raw: str) -> Result<str, str> {
+    if raw.is_empty() { return .Err("ssh public key is empty") }
+    if raw.len() > SSH_PUBKEY_MAX { return .Err("ssh public key is longer than $SSH_PUBKEY_MAX bytes") }
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b < 0x20 || b == 0x7f { return .Err("ssh public key contains a control character") }
+    }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .Err("ssh public key is empty") }
+    let parts: Vec<str> = []
+    for p in trimmed.split(" ") {
+        if !p.is_empty() { parts.push(p.clone()) }
+    }
+    if parts.len() < 2 { return .Err("ssh public key must have a key type and base64 key blob") }
+    let key_type = parts[0].clone()
+    let blob = parts[1].clone()
+    if !allowed_ssh_key_type(key_type) { return .Err("unsupported ssh public key type: $key_type") }
+    if blob.len() < 16 { return .Err("ssh public key blob is too short") }
+    for i in 0u64..blob.len() {
+        if !is_base64_char(blob.byte(i)) { return .Err("ssh public key blob is not valid base64") }
+    }
+    let decoded = std.enc.base64_decode_vec_with(std.bytes.of_str(blob).view_of(), .Standard, .Strict) catch { _ => return .Err("ssh public key blob is not valid base64") }
+    // OpenSSH wire format begins with a 4-byte big-endian length followed by the ASCII key type.
+    if decoded.len() < 4 + key_type.len() + 8 { return .Err("ssh public key blob is truncated") }
+    let wire_len = read_u32_be(decoded.view_of(), 0)
+    if wire_len != key_type.len() { return .Err("ssh public key blob does not match its declared key type") }
+    for i in 0u64..key_type.len() {
+        if decoded[4 + i] != key_type.byte(i) { return .Err("ssh public key blob does not match its declared key type") }
+    }
+    .Ok("$key_type $blob")
+}
+
+/// Validates an absolute path for an `sshd_config` directive (`HostKey`, `AuthorizedKeysFile`):
+/// no control chars, whitespace, quotes, or backslashes.
+priv fn valid_sshd_path(path: str) -> bool {
+    if path.is_empty() || !path.starts_with("/") { return false }
+    for i in 0u64..path.len() {
+        let b = path.byte(i)
+        if b <= 0x20 || b == 0x7f || b == '"' || b == '\'' || b == '\\' || b == '#' { return false }
+    }
+    true
+}
+
+/// Validates a POSIX environment variable name (`[A-Za-z_][A-Za-z0-9_]*`).
+priv fn valid_env_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        let alpha = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+        let digit = b >= '0' && b <= '9'
+        if i == 0 && !alpha { return false }
+        if !alpha && !digit { return false }
+    }
+    true
+}
+
+/// Quotes one `NAME=VALUE` entry for OpenSSH `SetEnv`, rejecting NUL, CR, and LF.
+/// Always double-quoted with `\` -> `\\` and `"` -> `\"` so spaces, tabs, `#`, `'`, `"`, `\`,
+/// and empty values are preserved identically by OpenSSH's `argv_split`.
+priv fn quote_setenv_entry(entry: str) -> Result<str, str> {
+    let .Ok(eq) = try entry.find("=") else { return .Err("environment entry has no '='") }
+    let name = entry[0..eq].clone()
+    if !valid_env_name(name) { return .Err("invalid environment variable name: $name") }
+    let val = entry[eq + 1..entry.len()].clone()
+    for i in 0u64..val.len() {
+        let b = val.byte(i)
+        if b == 0 || b == 10 || b == 13 { return .Err("environment variable $name contains a NUL or newline") }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    out.push_str(name)
+    out.push_byte('=')
+    for i in 0u64..val.len() {
+        let b = val.byte(i)
+        if b == '\\' || b == '"' { out.push_byte('\\') }
+        out.push_byte(b)
+    }
+    out.push_byte('"')
+    .Ok(out.to_str() ?? "")
+}
+
+/// Renders a hardened per-connection `sshd_config` for unprivileged `sshd -i`.
+/// - Disables password, keyboard-interactive, PAM, user environment, agent/X11 forwarding, and
+///   gateway ports; omits `AcceptEnv` so the client cannot inject `LD_PRELOAD` or override proxy/CA.
+/// - Enables `internal-sftp`, local/remote TCP forwarding, and Unix socket forwarding for editors.
+/// - Emits all `env` entries (`NAME=VALUE`) on a single `SetEnv` line (OpenSSH `SetEnv` is
+///   first-directive-wins), properly escaped and rejecting NUL/CR/LF.
+pub fn format_sshd_config(host_key: str, authorized_keys: str, env: Vec<str>) -> Result<str, str> {
+    if !valid_sshd_path(host_key) { return .Err("invalid host key path") }
+    if !valid_sshd_path(authorized_keys) { return .Err("invalid authorized_keys path") }
+    let lines: Vec<str> = [
+        "HostKey $host_key",
+        "AuthorizedKeysFile $authorized_keys",
+        "PasswordAuthentication no",
+        "KbdInteractiveAuthentication no",
+        "PubkeyAuthentication yes",
+        "PermitUserEnvironment no",
+        "AllowAgentForwarding no",
+        "X11Forwarding no",
+        "GatewayPorts no",
+        "UsePAM no",
+        "PidFile none",
+        "StrictModes no",
+        "AllowTcpForwarding yes",
+        "AllowStreamLocalForwarding yes",
+        "Subsystem sftp internal-sftp",
+    ]
+    if !env.is_empty() {
+        let quoted: Vec<str> = []
+        for e in env { quoted.push(quote_setenv_entry(e)?) }
+        lines.push("SetEnv ${std.text.join(quoted, " ")}")
+    }
+    .Ok("${std.text.join(lines, "\n")}\n")
+}

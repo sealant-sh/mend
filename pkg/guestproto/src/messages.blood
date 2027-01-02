@@ -55,11 +55,16 @@ pub struct Size {
     pub cols: u16
 }
 
-/// How a process's standard streams are connected: three pipes, or one terminal.
+/// How a process's standard streams are connected: three pipes, one terminal, or lossless
+/// unjournaled pipes with backpressure (for binary streams like `sshd -i`).
 @derive(bind.Pack, Copy, Eq, Hash, Show)
 pub enum Io {
     Pipes
     Pty { size: Size }
+    /// Lossless, unjournaled pipes with backpressure: stdout/stderr are read only while the
+    /// attached client has room, so a slow reader never drops bytes. Stopping or disconnecting
+    /// its starting client terminates its session cleanly.
+    Stream
 }
 
 /// Who a process runs as. `Name` is looked up in the workspace's own `/etc/passwd`, and the

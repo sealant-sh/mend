@@ -319,6 +319,58 @@ priv fn check_slow(socket: str, mut c: Conn, guest_pid: u32) needs { Sys, std.sy
     std.sys.Stdio.eprintln("  flood: fast reader ${fast.out.len()} bytes in ${fast.outputs} records, ${fast.gaps} gaps; stalled reader ${late.out.len()} bytes, ${late.gaps} gaps; guest rss $rss KiB")
 }
 
+/// `Io.Stream`: lossless backpressured pipes (no journal, no `.Gap` even well past the journal
+/// size with a slow reader), `CloseInput` half-close, and automatic session stop on disconnect.
+priv fn check_stream(socket: str) needs { Sys } fails { Broke } {
+    let sc = Conn.open(socket)?
+    // 1. Half-close via CloseInput: `cat` echoes input and exits 0 cleanly without closing out_fd early.
+    let _ = begin(mut sc, spec("stream-cat", ["cat"], .Stream, .Current))?
+    let gcat = attach(mut sc, "stream-cat", 0)?
+    expect_done(sc.call(.Write { name: "stream-cat", data: std.bytes.of_str("hello\nstream\n") })?, "stream write")?
+    expect_done(sc.call(.CloseInput { name: "stream-cat" })?, "stream close_input")?
+    read_until(mut sc, mut gcat, "stream-cat", .None, 5_000)?
+    if gcat.gaps != 0 { fail broke("stream-cat: unexpected gaps ${gcat.gaps}") }
+    if text(gcat.out) != "hello\nstream\n" { fail broke("stream-cat: got ${std.text.show(text(gcat.out))}") }
+    expect_exit(gcat, "stream-cat", .Code { code: 0 })?
+    expect_done(sc.call(.Remove { name: "stream-cat" })?, "stream-cat remove")?
+
+    // 2. Lossless backpressured output > 4x the 1 MiB journal with a slow reader: zero gaps.
+    let want_bytes: u64 = 4_194_304
+    let _ = begin(mut sc, spec("stream-big", sh("dd if=/dev/zero bs=65536 count=64 2>/dev/null"), .Stream, .Current))?
+    let gbig = attach(mut sc, "stream-big", 0)?
+    let next_pause: u64 = 262_144
+    let deadline = now() + 30_000
+    while gbig.exit is .None {
+        if now() >= deadline { fail broke("stream-big: timed out at ${gbig.out.len()} bytes") }
+        let .Some(ev) = sc.next(1_000)? else { continue }
+        match ev {
+            .Output { name, stream: .Stdout, data, .. } if name == "stream-big" => {
+                gbig.out.push_bytes(data.view_of())
+                gbig.outputs += 1
+                if gbig.out.len() >= next_pause {
+                    let _ = Sys.sleep_ms(2)
+                    next_pause += 262_144
+                }
+            },
+            .Gap { name, .. } if name == "stream-big" => { gbig.gaps += 1 },
+            .Exited { name, exit, .. } if name == "stream-big" => { gbig.exit = .Some(exit) },
+            _ => {},
+        }
+    }
+    if gbig.gaps != 0 { fail broke("stream-big: dropped ${gbig.gaps} gaps") }
+    if gbig.out.len() != want_bytes { fail broke("stream-big: got ${gbig.out.len()} bytes, want $want_bytes") }
+    expect_exit(gbig, "stream-big", .Code { code: 0 })?
+    expect_done(sc.call(.Remove { name: "stream-big" })?, "stream-big remove")?
+    sc.close()
+
+    // 3. Disconnecting the client that started an `Io.Stream` process stops its session cleanly.
+    let dc = Conn.open(socket)?
+    let pid = begin(mut dc, spec("stream-drop", sh("trap '' TERM; sleep 100 & wait"), .Stream, .Current))?
+    let _ = attach(mut dc, "stream-drop", 0)?
+    dc.close()
+    if !group_gone(pid, 6_000) { fail broke("stream-drop: pid $pid outlived client disconnect") }
+}
+
 priv fn check_errors(mut c: Conn) needs { Sys } fails { Broke } {
     let again = c.call(.Start { start: spec("pipes", ["true"], .Pipes, .Current) })?
     if again != (guestproto.Reply.Failed { error: .Exists }) { fail broke("start twice: ${std.text.show(again)}") }
@@ -456,6 +508,7 @@ priv fn scenarios(socket: str) -> bool needs { Sys, std.sys.Stdio, std.sys.Fs } 
     ok = check(mut mark, "group stop", try check_stop(mut c)) && ok
     ok = check(mut mark, "terminal stop", try check_stop_pty(mut c)) && ok
     ok = check(mut mark, "stalled reader", try check_slow(socket, mut c, guest_pid)) && ok
+    ok = check(mut mark, "lossless stream", try check_stream(socket)) && ok
     ok = check(mut mark, "errors", try check_errors(mut c)) && ok
     ok = check(mut mark, "files", try check_files(mut c)) && ok
     if Sys.euid() == 0 {
