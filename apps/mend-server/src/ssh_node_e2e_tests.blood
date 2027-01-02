@@ -73,14 +73,14 @@ def ssh_via_config(strict=None):
 
 # 2. First exec via ~/.ssh/config (`mend ssh --stdio %n`): records host_ed25519, verifies env/user/perms.
 r1 = subprocess.run(
-    ssh_via_config() + ['id -un; echo "port=$APP_PORT proxy=${HTTPS_PROXY:+set} pem=${PEM_SECRET:-omitted}"; stat -c "%a" /run/mend-ssh'],
+    ssh_via_config() + ['id -un; echo "port=$APP_PORT proxy=${HTTPS_PROXY:+set} pem=${PEM_SECRET:-omitted}"; stat -c "%a %U" /run/mend-ssh'],
     env=env, capture_output=True, text=True, timeout=60,
 )
 assert r1.returncode == 0, f"exec 1 failed ({r1.returncode}): stdout={r1.stdout!r} stderr={r1.stderr!r}"
 lines = [l.strip() for l in r1.stdout.splitlines() if l.strip()]
 assert "agent" in lines, f"expected agent user: {r1.stdout!r}"
 assert any("port=8080" in l and "proxy=set" in l and "pem=omitted" in l for l in lines), f"env mismatch: {r1.stdout!r}"
-assert "700" in lines, f"/run/mend-ssh mode not 700: {r1.stdout!r}"
+assert "750 root" in lines, f"/run/mend-ssh mode/owner not 750 root: {r1.stdout!r}"
 
 # 3. Direct `mend ssh <short> <cmd>` (no ~/.ssh/config needed, resolves short prefix).
 r_cli = subprocess.run(
@@ -181,12 +181,14 @@ while True:
         raise AssertionError(f"leaked ssh files in /run/mend-ssh: {entries}")
     time.sleep(0.1)
 
-# 6. Hardening check: `agent` cannot create, modify, or replace files inside `/run/mend-ssh`.
+# 8. Hardening check: `agent` cannot create, modify, or replace files inside `/run/mend-ssh`,
+#    and `host_ed25519` is root-owned 0640.
 r6 = subprocess.run(
-    ssh_base("yes") + ["sh -c 'touch /run/mend-ssh/tamper 2>/dev/null && echo WRITABLE || echo DENIED'"],
-    capture_output=True, text=True, timeout=60,
+    ssh_via_config("yes") + ['stat -c "%a %U" /run/mend-ssh/host_ed25519; touch /run/mend-ssh/tamper 2>/dev/null && echo WRITABLE || echo DENIED'],
+    env=env, capture_output=True, text=True, timeout=60,
 )
-assert r6.returncode == 0 and r6.stdout.strip() == "DENIED", f"/run/mend-ssh was writable by agent: {r6.stdout!r} {r6.stderr!r}"
+r6_lines = [l.strip() for l in r6.stdout.splitlines() if l.strip()]
+assert r6.returncode == 0 and r6_lines == ["640 root", "DENIED"], f"/run/mend-ssh hardening check failed: {r6.stdout!r} {r6.stderr!r}"
 print("ALL_SSH_CHECKS_OK")
 "#
 
