@@ -28,7 +28,7 @@ written before the code that covers them.
   first save may take minutes. Its answer is the `repo` chain's head, which is all a checkpoint
   reads (`pkg/store` makes a checkpoint of a `repo` capture alone, and a restore takes each chain's
   own newest). If it has not come 10 s after the turn ended (`CHECKPOINT_SAY_MS`), the node writes
-  `Saving` in the turn's log (node protocol 30), and the session waits with the code
+  `Saving` in the turn's log (node protocol 28), and the session waits with the code
   `checkpointing` ("the agent has finished; its checkpoint is being saved"): its summary reads
   `waiting`, not `running`, the CLI says so, and the console's inbox says "Finished, saving its
   checkpoint". The turn's end takes the wait back. A worker that waits on the disk for 5 min, or

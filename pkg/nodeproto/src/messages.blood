@@ -21,7 +21,7 @@ namespace nodeproto
 /// a second shell of the terminal's id, and refuse it. 27: every repository of the session's
 /// project (`Run.repos`), which a node before it would bring in only the first of
 /// (docs/blood-repositories.md).
-pub const VERSION: u8 = 30
+pub const VERSION: u8 = 28
 
 /// The most earlier addresses a `Run` carries.
 pub const MAX_REPO_WAS: u64 = 32
