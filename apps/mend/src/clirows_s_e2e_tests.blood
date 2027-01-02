@@ -668,7 +668,8 @@ test "cli rows S: each command that needs only a server, run as built" {
             check(mut failures, ok(jb) && ok(lva), "19: mend leave, with another organization to be in: $jb / $lva")
             // 19b: Dan deletes his own account (preview --json, then confirm with --discard-unsaved).
             // 19a: Budgets (`mend budget`, `mend members budget`, `mend operator org budget`).
-            let org_id = top_str(as(cli, ada, ["org", "--json"], "")?.out, "id")
+            let org_out = as(cli, ada, ["org", "--json"], "")?.out
+            let org_id = top_str(org_out, "id")
             let ob_set: Vec<str> = ["operator", "org", "budget", org_id.clone(), "--sessions", "50", "--turns", "500", "--tokens", "1000000", "--store", "100000000"]
             for x in p { ob_set.push(x.clone()) }
             let obs = as(cli, ada, ob_set, "")?
@@ -677,7 +678,7 @@ test "cli rows S: each command that needs only a server, run as built" {
             for x in p { ob_get.push(x.clone()) }
             let obg = as(cli, ada, ob_get, "")?
             check(mut failures, ok(obg) && obg.out.contains("\"max_turns_per_day\": 500"), "19a: mend operator org budget --json shows ceilings: $obg")
-            let dan_id = top_str(as(cli, dan, ["whoami", "--json"], "")?.out, "person")
+            let dan_id = found(json_of(org_out), "name", "Dan", "person")
             let mb_set: Vec<str> = ["members", "budget", dan_id.clone(), "--sessions", "10", "--turns", "25", "--tokens", "50000", "--store", "10000000"]
             for x in p { mb_set.push(x.clone()) }
             let mbs = as(cli, ada, mb_set, "")?
