@@ -73,11 +73,15 @@ export const RequestCard = memo(function RequestCard({ sessionId, request, owner
     <section aria-label={request.ask === "question" ? "The agent's question" : "The agent asks to go on"} className="grid gap-3 rounded-xl border bg-card px-4 py-3 shadow-card">
       <div>
         <p className="text-row font-semibold text-foreground">{request.ask === "question" ? "The agent has a question" : "The agent asks first"}</p>
-        {request.title === "" ? null : <p className="mt-1 font-mono text-sm break-words whitespace-pre-wrap text-foreground">{request.title}</p>}
+        {/* A question's own words are its questions, below: an agent's title for one is a field's name ("questions"). */}
+        {request.title === "" || request.ask === "question" ? null : <p className="mt-1 font-mono text-sm break-words whitespace-pre-wrap text-foreground">{request.title}</p>}
         {request.reason === "" ? null : <p className="mt-1 text-row text-foreground-2">{sentence(request.reason)}</p>}
       </div>
       {outcome !== null ? (
-        <p className="text-row text-foreground-2">{outcome}</p>
+        <>
+          {request.ask === "question" ? <Asked request={request} /> : null}
+          <p className="text-row text-foreground-2">{outcome}</p>
+        </>
       ) : !owner ? (
         <p className="text-row text-foreground-2">Waiting for {ownerName} to answer.</p>
       ) : request.ask === "question" ? (
@@ -88,6 +92,28 @@ export const RequestCard = memo(function RequestCard({ sessionId, request, owner
     </section>
   );
 });
+
+/** What was asked and what was chosen, kept on a question's card once it is answered. */
+function Asked({ request }: { readonly request: Request }) {
+  const answers = request.answer?.answers ?? [];
+  if (request.questions.length === 0) return null;
+  return (
+    <dl className="grid gap-2">
+      {request.questions.map((q) => {
+        const chosen = answers.find((a) => a.question === q.id || a.question === q.text)?.answer ?? "";
+        return (
+          <div key={q.id}>
+            <dt className="text-row text-foreground">
+              {(q.header ?? "") === "" ? null : <span className="font-medium">{q.header}: </span>}
+              {q.text}
+            </dt>
+            <dd className="text-row text-foreground-2">{chosen === "" ? "No answer given." : chosen}</dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
 
 /** Sends an answer, under one operation id while it is the same answer. */
 const useAnswer = (sessionId: string, approval: boolean, publish = false) => {

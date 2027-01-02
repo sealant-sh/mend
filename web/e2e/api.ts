@@ -141,7 +141,7 @@ export const askedToPublish = (pg: Postgres, server: Server, sid: string, turn: 
 export const todayAt = (hhmm: string): string => `${new Date().toISOString().slice(0, 10)}T${hhmm}:09Z`;
 
 /** A request of the agent's, open on turn `turn`, as the server keeps it and writes it. */
-export const askedFor = (pg: Postgres, server: Server, sid: string, turn: string, r: { id: string; ask: "approval" | "question"; kind: string; title: string; reason?: string; questions?: ReadonlyArray<{ id: string; text: string; options?: ReadonlyArray<string> }> }) => {
+export const askedFor = (pg: Postgres, server: Server, sid: string, turn: string, r: { id: string; ask: "approval" | "question"; kind: string; title: string; reason?: string; questions?: ReadonlyArray<{ id: string; header?: string; text: string; options?: ReadonlyArray<string> }> }) => {
   const questions = JSON.stringify(r.questions ?? []).replace(/'/g, "''");
   pg.sql(server.db, `INSERT INTO agent_requests (session_id, id, turn_id, node_id, ask, kind, title, reason, questions, state, deadline) VALUES ('${sid}', '${r.id}', '${turn}', 'rig-node', '${r.ask}', '${r.kind}', '${r.title.replace(/'/g, "''")}', '${(r.reason ?? "").replace(/'/g, "''")}', '${questions}'::jsonb, 'open', now() + interval '1 hour')`);
   appendEvent(pg, server, sid, turn, "turn.request", { turn_id: turn, request: { id: r.id, ask: r.ask, kind: r.kind, title: r.title, reason: r.reason ?? "", questions: r.questions ?? [] } });

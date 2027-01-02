@@ -367,6 +367,10 @@ pub struct Workspace {
     @std.Json(omit_empty) pub discarded_by: str = ""
     pub discarded_secs: i64 = -1
     pub removed_secs: i64 = -1
+    /// Kept only because it is the one saving as it goes, with nothing said against its work:
+    /// not stale, not kept for a reason, not discarded, its session's save not failed. Whether its
+    /// saves are holding now is the session's own `state` and `why`.
+    pub saving: bool = false
 }
 
 /// `POST /sessions/{id}/discard`. `workspace` and `node` name the workspace (empty for the only
@@ -508,7 +512,12 @@ pub struct Landing {
 }
 
 @derive(std.Json, std.JsonSchema, Eq, Show)
-pub struct LandingList { pub landings: Vec<Landing> }
+pub struct LandingList {
+    pub landings: Vec<Landing>
+    /// The branch a landing with no name goes to now: the last one's that was not named, or the
+    /// session's own `mend/s-<id>` before any.
+    @std.Json(omit_empty) pub unnamed_to: str = ""
+}
 
 /// One question an agent asks, and the answers it offers. `id` is what an answer names.
 @derive(std.Json, std.JsonSchema, Eq, Show)

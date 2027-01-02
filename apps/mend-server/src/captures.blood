@@ -624,6 +624,7 @@ pub fn workspace_view(w: store.WsRow, save: store.SaveRow, stale: [store.StaleRo
     let l = if kept_by_node { removal.Label.Kept } else { removal.label(w.row()) }
     let is_stale = false
     for s in stale { if s.node_id == w.node_id && s.workspace == w.name { is_stale = true } }
+    let saving = false
     let words = match l {
         .Gone => if w.forgotten { "gone · its machine was forgotten; work after its last registered save is lost" } else { "gone · it was lost on its own; work after its last registered save is lost" },
         .Stopped => "stopped · its work is saved, and the next prompt brings it back",
@@ -638,6 +639,7 @@ pub fn workspace_view(w: store.WsRow, save: store.SaveRow, stale: [store.StaleRo
         .Kept => {
             if kept_by_node { return api.Workspace { node: w.node_id.clone(), workspace: w.name.clone(), inc: w.inc.to_u64(), machine: w.machine.clone(), label: store.label_name(l), words: "never held the session's work, and its machine keeps it: ${w.kept_why} · discarding it removes it, with whatever is in it", can: ["discard"], discarded_by: w.discarded_by.clone(), discarded_secs: w.discarded_secs, removed_secs: w.removed_secs } }
             let why = if is_stale { "another workspace took over" } else if !w.kept_why.is_empty() { w.kept_why.clone() } else if save.state == "not_saved" { save.why.clone() } else { "" }
+            saving = why.is_empty() && !w.discarded
             if w.discarded { "discarded · waits for its machine's word before it goes" } else if why.is_empty() { "saving as it goes · workspace kept" } else { "not saved · $why · workspace kept" }
         },
     }
@@ -648,7 +650,7 @@ pub fn workspace_view(w: store.WsRow, save: store.SaveRow, stale: [store.StaleRo
     }
     api.Workspace {
         node: w.node_id.clone(), machine: w.machine.clone(), workspace: w.name.clone(), inc: w.inc.to_u64(), label: store.label_name(l), words, can,
-        discarded_by: w.discarded_by.clone(), discarded_secs: w.discarded_secs, removed_secs: w.removed_secs,
+        discarded_by: w.discarded_by.clone(), discarded_secs: w.discarded_secs, removed_secs: w.removed_secs, saving,
     }
 }
 

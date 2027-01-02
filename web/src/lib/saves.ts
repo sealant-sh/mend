@@ -59,11 +59,15 @@ const machines = (on: ReadonlyArray<string | null>): string => {
 
 /**
  * The machines of workspaces kept because their work isn't confirmed saved (`label` `kept`, which
- * the owner may discard), apart from the work left behind, which says so itself.
+ * the owner may discard), apart from the work left behind, which says so itself. The one saving as it
+ * goes is kept too (`saving`), and holds nothing unsaved while its saves hold (`live`, no trouble
+ * said): only a save that failed, or is behind, makes it one.
  */
 export const keptBehind = (s: Saves): ReadonlyArray<string | null> => {
   const left = new Set((s.stale ?? []).map(placeOf));
-  return (s.workspaces ?? []).filter((w) => w.label === "kept" && (w.can ?? []).includes("discard") && !left.has(placeOf(w))).map(nameOf);
+  // Its saves holding now: live, with no trouble said. A failed or late save keeps the warning.
+  const holding = s.state === "live" && (s.why ?? "") === "";
+  return (s.workspaces ?? []).filter((w) => w.label === "kept" && (w.can ?? []).includes("discard") && !left.has(placeOf(w)) && !(holding && w.saving === true)).map(nameOf);
 };
 
 /**

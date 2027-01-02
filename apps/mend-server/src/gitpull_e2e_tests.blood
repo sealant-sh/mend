@@ -200,7 +200,8 @@ test "a pull request on GitHub from a landing: made once with the commit's words
             let open = pull_becomes(port, r.key, sid, a.id, "", 180_000)
             check(mut failures, open is .Some(p) && p.state == "open" && p.number == 1 && p.url.contains("/private/app/pull/1") && p.base == "main", "it is open on GitHub as #1 into main: ${std.text.show(open)}")
             let made = gh_pulls(f)
-            check(mut failures, made.contains("\"head\": \"mend/first\"") && made.contains("Work of Mend session"), "GitHub has it, titled from the landing commit's subject: $made")
+            // Titled with the session's name, which its first prompt gave it, as the landing's commit is.
+            check(mut failures, made.contains("\"head\": \"mend/first\"") && made.contains("\"title\": \"hello\""), "GitHub has it, titled from the landing commit's subject, the session's name: $made")
             // Nothing of the session's own words, or of the server, goes to GitHub.
             check(mut failures, !made.contains("her own project") && !made.contains("hello") && !made.contains("127.0.0.1"), "no session words or server address in what GitHub got: $made")
             // Asked again, with no id: the open one is the one there.

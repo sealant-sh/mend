@@ -1,0 +1,18 @@
+namespace mend.server
+
+test "a landing's commit is titled with the session's name, on one line, cut at a word to 72 characters, and Mend's own words only for a session with none" {
+    let sid = "1a2b3c4d-0000-4000-8000-000000000000"
+    assert landing_subject("Fix the cart total", sid) == "Fix the cart total"
+    assert landing_subject("", sid) == "Work of Mend session 1a2b3c4d"
+    assert landing_subject("   \n\t ", sid) == "Work of Mend session 1a2b3c4d"
+    // One line, whatever the name holds.
+    assert landing_subject("Fix the cart\ntotal,\r\n  and test it", sid) == "Fix the cart total, and test it"
+    // Long: cut at the last word that fits, never in a word.
+    let long = "The cart total ignores quantities. Before you fix it, ask me which colour the total should be."
+    let t = landing_subject(long, sid)
+    assert t == "The cart total ignores quantities. Before you fix it, ask me which"
+    assert t.len() <= 72
+    // A word longer than the line is cut at a character, whole characters only.
+    let wide = landing_subject("é".repeat(80), sid)
+    assert wide == "é".repeat(72)
+}
