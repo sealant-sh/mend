@@ -13,6 +13,7 @@ egress.a binding taken away closes what it opened, by revocation or by the next 
 egress.a binding with no login is taken, has nothing to redact, and its fetches are its own
 egress.a binding with no login refuses a push to its own repositories alone, and leaves the rest of the host to the rules
 egress.a chunked body split at every byte relays the same
+egress.a clean proxy jail passes every check
 egress.a fetch of a bound repository gets the login, and nothing else does
 egress.a head is found by a scan that resumes where it stopped
 egress.a move keeps its new address, the latest one, and no other code keeps any
@@ -37,6 +38,8 @@ egress.an address no policy opens, refused as not on the list, is counted as nev
 egress.chunked bodies relay verbatim and stop at their end
 egress.cidrs parse, mask and normalize
 egress.compression pointers go backwards only and a loop is refused
+egress.ct_eq matches identical tokens and refuses any difference
+egress.each jail violation is caught and named
 egress.each refusal is a kind a person acts on, and nothing else is counted
 egress.every address in a forwarded reply is found, and address hints refuse it
 egress.every refused range is refused, with its reason
@@ -60,6 +63,7 @@ egress.node.a proxy this node stopped is said at Info when the next starts, and 
 egress.node.a proxy's end is read as a trap, out of memory, a signal or a failure
 egress.node.a reply from the admin socket is read whole by its Content-Length
 egress.node.how a guest ended is said in a person's words
+egress.node.the pure jail verifier accepts a real jailed child and catches every planted jail fault
 egress.only origin-form targets without fragments are origin form
 egress.only strict literals are addresses
 egress.paths with dot segments, escapes or parameters are not canonical

@@ -39,6 +39,12 @@ pub shareable extern service Sys {
     fn machine(mut out: [u8]) -> i32 = "lx_machine"
     fn write_private(path: [u8], data: [u8]) -> i32 = "lx_write_private"
     fn file_mode(path: [u8]) -> i32 = "lx_file_mode"
+    fn random(mut out: [u8]) -> i32 = "lx_random"
+    fn host_ipv6(mut out: [u8]) -> i32 = "lx_host_ipv6"
+    fn set_undumpable() -> i32 = "lx_set_undumpable"
+    fn mem_unreadable(pid: i64) -> i32 = "lx_mem_unreadable"
+    fn jail_egress(flags: u32, mut status_out: [u8], mut mountinfo_out: [u8], mut why_out: [u8], mut meta_out: [i32]) -> i32 = "lx_jail_egress"
+    fn jail_probe(flags: u32, op: u32, host_path: [u8], mut status_out: [u8], mut mountinfo_out: [u8], mut result_out: [i32]) -> i32 = "lx_jail_probe"
 }
 
 /// One message and the descriptors that came with it.
@@ -121,3 +127,81 @@ pub fn write_private(path: str, data: [u8]) -> i32 needs { Sys } { Sys.write_pri
 
 /// The mode bits of the file at `path`, or -errno.
 pub fn file_mode(path: str) -> i32 needs { Sys } { Sys.file_mode(cpath(path).view_of()) }
+
+/// Planted-fault flags for `Sys.jail_egress` / `Sys.jail_probe` (tests only; production passes 0).
+pub const JAIL_PLANT_KEEP_CAPBND: u32 = 1
+pub const JAIL_PLANT_KEEP_DUMPABLE: u32 = 2
+pub const JAIL_PLANT_NO_SECCOMP: u32 = 4
+pub const JAIL_PLANT_KEEP_MOUNT: u32 = 8
+pub const JAIL_PLANT_NO_LANDLOCK: u32 = 16
+
+/// Cryptographically random bytes from the kernel (`getrandom(2)`).
+pub fn random_bytes(n: u64) -> Option<Vec<u8>> needs { Sys } {
+    let out = Vec.filled<u8>(n, 0)
+    if Sys.random(mut out.items.slice_mut(0, n)) < 0 { return .None }
+    .Some(out)
+}
+
+/// One IPv6 interface address of this host, with its prefix length (0..128), from `getifaddrs()`.
+@derive(Copy, Eq, Show)
+pub struct HostIpv6 {
+    pub hi: u64
+    pub lo: u64
+    pub prefix: u64
+}
+
+/// Big-endian u64 from `bytes[at..at+8]`.
+priv fn be_u64(bytes: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0u64..8 { v = (v << 8) | bytes[at + i].to_u64() }
+    v
+}
+
+/// The host's IPv6 interface addresses and prefix lengths from `getifaddrs()` (AF_NETLINK
+/// RTM_GETADDR; needs no `/proc`). `None` when the kernel call failed.
+pub fn host_ipv6() -> Option<Vec<HostIpv6>> needs { Sys } {
+    let max: u64 = 256
+    let buf = Vec.filled<u8>(max * 17, 0)
+    let n = Sys.host_ipv6(mut buf.items.slice_mut(0, max * 17))
+    if n < 0 { return .None }
+    let out: Vec<HostIpv6> = []
+    for i in 0u64..n.to_u64() {
+        let off = i * 17
+        out.push(HostIpv6 { hi: be_u64(buf.view_of(), off), lo: be_u64(buf.view_of(), off + 8), prefix: buf[off + 16].to_u64() })
+    }
+    .Some(out)
+}
+
+/// Result of `jail_egress`: live read-back from inside the jail before the last `/proc` fds closed.
+pub struct JailCheck {
+    pub status: str
+    pub mountinfo: str
+    pub dumpable: i32
+    pub no_new_privs: i32
+    pub landlock_ok: bool
+}
+
+/// Moves the calling single-threaded process into the `mend-egress` jail. Returns the live
+/// read-back data (which the caller MUST still verify with `egress.jail_violations`), or an
+/// actionable error message.
+pub fn jail_egress(flags: u32 = 0) -> Result<JailCheck, str> needs { Sys } {
+    let st = Vec.filled<u8>(8_192, 0)
+    let mi = Vec.filled<u8>(8_192, 0)
+    let why = Vec.filled<u8>(512, 0)
+    let meta: Vec<i32> = Vec.filled(5, 0)
+    let rc = Sys.jail_egress(flags, mut st.items.slice_mut(0, 8_192), mut mi.items.slice_mut(0, 8_192), mut why.items.slice_mut(0, 512), mut meta.items.slice_mut(0, 5))
+    if rc < 0 {
+        let end = why.find_index { b => b == 0 } ?? why.len()
+        let msg = std.text.from_utf8_slice(why.view_of()[0..end]) ?? "errno ${-rc}"
+        return .Err(if msg.is_empty() { "errno ${-rc}" } else { "$msg (errno ${-rc})" })
+    }
+    let st_len = std.num.min(meta[0].to_u64(), 8_192)
+    let mi_len = std.num.min(meta[1].to_u64(), 8_192)
+    .Ok(JailCheck {
+        status: std.text.from_utf8_slice(st.view_of()[0..st_len]) ?? "",
+        mountinfo: std.text.from_utf8_slice(mi.view_of()[0..mi_len]) ?? "",
+        dumpable: meta[2],
+        no_new_privs: meta[3],
+        landlock_ok: meta[4] == 1,
+    })
+}

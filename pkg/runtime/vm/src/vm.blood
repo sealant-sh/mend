@@ -614,7 +614,7 @@ priv fn runner_answers(cfg: Config, id: str) -> bool needs { linux.Sys } {
 }
 
 /// Whether the runner of `id` and its proxy both answer, with the proxy's policy loaded.
-priv fn network_up(cfg: Config, id: str) -> bool needs { linux.Sys, std.sys.Clock } {
+priv fn network_up(cfg: Config, id: str) -> bool needs { linux.Sys, std.sys.Fs, std.sys.Clock } {
     if !runner_answers(cfg, id) { return false }
     match egress.node.health(egress_place(cfg, id)) { .Some(h) => h.loaded, .None => false }
 }

@@ -194,3 +194,35 @@ test "a project's Brokered secret goes with its methods and paths, and never ope
     assert q.restricted_allows("api.stripe.com", 443) && q.intercepts("api.stripe.com", 443)
     assert q.secret_ids("api.stripe.com", 443) == ["env-1"]
 }
+
+priv fn jail_probe_violations(flags: u32) -> Vec<str> needs { linux.Sys } {
+    let st = Vec.filled<u8>(8_192, 0)
+    let mi = Vec.filled<u8>(8_192, 0)
+    let res: Vec<i32> = Vec.filled(11, 0)
+    let rc = linux.Sys.jail_probe(flags, 0, linux.cpath("/etc/passwd").view_of(), mut st.items.slice_mut(0, 8_192), mut mi.items.slice_mut(0, 8_192), mut res.items.slice_mut(0, 11))
+    assert rc == 0 && res[0] == 0 && res[1] == 0 && res[2] == 0
+    let st_len = std.num.min(res[9].to_u64(), 8_192)
+    let mi_len = std.num.min(res[10].to_u64(), 8_192)
+    let status = std.text.from_utf8_slice(st.view_of()[0..st_len]) ?? ""
+    let mountinfo = std.text.from_utf8_slice(mi.view_of()[0..mi_len]) ?? ""
+    let uid = (std.os.current_euid() ?? 0).to_u64()
+    let gid = (std.os.current_egid() ?? 0).to_u64()
+    egress.jail_violations(status, mountinfo, uid, gid, true, res[6], res[8] == 1)
+}
+
+@timeout(ms: 60_000)
+test "the pure jail verifier accepts a real jailed child and catches every planted jail fault" {
+    provide { std.sys.Host, linux.Sys } {
+        assert jail_probe_violations(0).is_empty()
+        let v_cap = jail_probe_violations(linux.JAIL_PLANT_KEEP_CAPBND)
+        assert v_cap.any { s => s.contains("CapBnd") }
+        let v_dump = jail_probe_violations(linux.JAIL_PLANT_KEEP_DUMPABLE)
+        assert v_dump.any { s => s.contains("DUMPABLE") }
+        let v_sc = jail_probe_violations(linux.JAIL_PLANT_NO_SECCOMP)
+        assert v_sc.any { s => s.contains("Seccomp") }
+        let v_mnt = jail_probe_violations(linux.JAIL_PLANT_KEEP_MOUNT)
+        assert v_mnt.any { s => s.contains("/leaked") }
+        let v_ll = jail_probe_violations(linux.JAIL_PLANT_NO_LANDLOCK)
+        assert v_ll.any { s => s.contains("Landlock") }
+    }
+}

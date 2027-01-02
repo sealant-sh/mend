@@ -72,6 +72,10 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which the
+      # proxy jail and linux jail tests use.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Postgres takes 300 connections, as a suite's servers side by side need
         run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood
@@ -242,6 +246,10 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which the
+      # proxy jail and linux jail tests use.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Postgres takes 300 connections, as a suite's servers side by side need
         run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
@@ -314,6 +322,10 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which the
+      # proxy jail and linux jail tests use.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Postgres takes 300 connections, as a suite's servers side by side need
         run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
@@ -411,6 +423,10 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which the
+      # proxy jail and linux jail tests use.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Postgres takes 300 connections, as a suite's servers side by side need
         run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
@@ -490,6 +506,10 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which the
+      # proxy jail and linux jail tests use.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Postgres takes 300 connections, as a suite's servers side by side need
         run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
@@ -618,6 +638,10 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which the
+      # proxy jail and linux jail tests use.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Postgres takes 300 connections, as a suite's servers side by side need
         run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
@@ -673,6 +697,10 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which the
+      # proxy jail and linux jail tests use.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Postgres takes 300 connections, as a suite's servers side by side need
         run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
@@ -729,6 +757,10 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which the
+      # proxy jail and linux jail tests use.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Postgres takes 300 connections, as a suite's servers side by side need
         run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers
@@ -980,6 +1012,10 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which the
+      # proxy jail and linux jail tests use.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install Blood and OpenSSL 3 headers
         run: |
           sudo apt-get update -qq
@@ -1514,6 +1550,10 @@ jobs:
       BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Ubuntu 24.04's AppArmor keeps unprivileged users from user namespaces, which the
+      # proxy jail and linux jail tests use.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Postgres takes 300 connections, as a suite's servers side by side need
         run: tooling/pg-connections.sh "${{ job.services.postgres.id }}" 300
       - name: Install Blood, musl and OpenSSL 3 headers

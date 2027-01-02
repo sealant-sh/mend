@@ -714,3 +714,27 @@ test "a proxy held up says its loop's tick was late, and how late" {
         assert out == ""
     }
 }
+
+@tag("egress")
+test "the admin socket refuses requests without the per-workspace admin token and accepts valid ones" {
+    provide { linux.Sys, std.sys.Host, ossl.Sys } {
+        let Some(bin) = needs_bin("admin token auth") else {
+            assert (std.sys.Env.var(BIN_ENV) ?? "").is_empty()
+            return
+        }
+        let Some(r) = open_rig(bin) else { assert false; return }
+        let f: Vec<str> = []
+        let (no_code, no_body) = admin_with(r, "", "GET", "/v1/health", "")
+        check(mut f, no_code == "401" && no_body.contains("unauthorized"), "missing token refused with 401: $no_code $no_body")
+        let (bad_code, bad_body) = admin_with(r, "0000000000000000000000000000000000000000000000000000000000000000", "PUT", "/v1/policy", r#"{"mode": "standard", "revision": 1}"#)
+        check(mut f, bad_code == "401" && bad_body.contains("unauthorized"), "wrong token refused with 401: $bad_code $bad_body")
+        let (ok_code, ok_body) = admin(r, "GET", "/v1/health", "")
+        check(mut f, ok_code == "200" && ok_body.contains("\"loaded\":false"), "valid token succeeds and policy stayed unloaded: $ok_code $ok_body")
+        // Starting without an admin_token in config fails closed.
+        write("${r.dir}/no-token.json", "{\"upstream_dns\": \"127.0.0.2:${r.inet.dns}\", \"roots\": \"${r.dir}/internet-ca.pem\"}")
+        let missing = sh("${quote_sh(r.bin)} serve --config ${r.dir}/no-token.json --admin ${r.dir}/no-token.sock 2>&1; echo \"exit $$?\"").stdout
+        check(mut f, missing.contains("admin_token is required") && missing.contains("exit 1"), "config without admin_token refused: $missing")
+        let out = finish_test(r, f)
+        assert out == ""
+    }
+}

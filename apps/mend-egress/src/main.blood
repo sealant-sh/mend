@@ -162,7 +162,7 @@ priv fn serve(config_path: str, admin_path: str, trace: str = "") -> u8 needs { 
         let poller = std.sys.Poll.open() catch { _ => fail Trouble { message: "cannot open a poller" } }
         let resolver = Resolver.open(cfg.upstream_dns)?
         let p = Proxy {
-            config: cfg.doc.clone(), addresses: cfg.addresses, configured_host: cfg.configured_host, client_ctx, roots_pem: cfg.roots_pem.clone(), poller, resolver,
+            config: cfg.doc.clone(), addresses: cfg.addresses, configured_host: cfg.configured_host, client_ctx, roots_pem: cfg.roots_pem.clone(), poller, resolver, admin_token: cfg.admin_token,
         }
         std.sys.Poll.register(mut p.poller, p.resolver.fd, std.sys.Token { raw: 8 }, std.sys.Interest.of(.Readable)) catch { _ => fail Trouble { message: "poller" } }
         listen_tcp(mut p, p.config.explicit.clone(), 1, "explicit")?

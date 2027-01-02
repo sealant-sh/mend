@@ -3,55 +3,29 @@ namespace proxy
 // What the host's own network says a workspace must not reach. The runner puts the proxy on the
 // host side, so the proxy's interfaces are the host's.
 
-priv const IF_INET6: str = "/proc/net/if_inet6"
 /// The descriptors the proxy holds besides connections: listeners, poller, signals, resolver, logs.
 priv const OWN_FDS: u64 = 64
 
-/// The networks of `/proc/net/if_inet6` that no fixed range refuses: each public IPv6 address the
-/// host has, widened to its on-link prefix. Machines beside the host on that prefix are often
-/// behind the same firewall, which a workspace on the host would be inside. None when a line does
-/// not parse.
-pub fn parse_if_inet6(text: str) -> Option<Vec<egress.Cidr>> {
+/// The IPv6 networks of `addrs` (from `linux.host_ipv6()` / `getifaddrs`) that no fixed range
+/// refuses: each public IPv6 address the host has, widened to its on-link prefix. Machines beside
+/// the host on that prefix are often behind the same firewall, which a workspace on the host
+/// would be inside. None when an entry has an invalid prefix (> 128).
+pub fn ipv6_networks(addrs: [linux.HostIpv6]) -> Option<Vec<egress.Cidr>> {
     let out: Vec<egress.Cidr> = []
-    for line in text.split("\n") {
-        if line.trim().is_empty() { continue }
-        let words: Vec<str> = []
-        for w in line.split(" ") {
-            if !w.is_empty() { words.push(w.clone()) }
-        }
-        if words.len() < 6 { return .None }
-        let hex = words[0].clone()
-        if hex.len() != 32 { return .None }
-        let groups: Vec<str> = []
-        for k in 0u64..8 {
-            let g: view str = hex[k * 4..k * 4 + 4]
-            groups.push(g.to_owned())
-        }
-        let ip = egress.parse_v6(std.text.join(groups, ":"))?
-        let prefix = hex_byte(words[2])?
-        if prefix > 128 { return .None }
+    for a in addrs {
+        if a.prefix > 128 { return .None }
+        let ip = egress.Ip.V6(a.hi, a.lo)
         if egress.classify(ip).is_some() { continue }
         // An address with no network of its own is refused alone.
-        out.push(egress.Cidr.new(ip, if prefix == 0 { 128 } else { prefix })?)
+        out.push(egress.Cidr.new(ip, if a.prefix == 0 { 128 } else { a.prefix })?)
     }
     .Some(out)
 }
 
-priv fn hex_byte(s: str) -> Option<u64> {
-    if s.len() != 2 { return .None }
-    let v: u64 = 0
-    for i in 0u64..2 {
-        let b = s.byte(i).to_u64()
-        let d: u64 = if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else { return .None }
-        v = v * 16 + d
-    }
-    .Some(v)
-}
-
-/// The host's own public addresses, and the IPv6 networks it is on. When the system does not say
-/// which IPv6 addresses it has, or has none, all of IPv6 is refused. None when the IPv4 addresses
-/// cannot be read.
-pub fn host_networks() -> Option<Vec<egress.Cidr>> needs { std.sys.Fs, std.sys.Net } {
+/// The host's own public addresses, and the IPv6 networks it is on, read via `getifaddrs()`
+/// (AF_NETLINK RTM_GETADDR; needs no `/proc`). When the system does not say which IPv6 addresses
+/// it has, or has none, all of IPv6 is refused. None when the IPv4 addresses cannot be read.
+pub fn host_networks() -> Option<Vec<egress.Cidr>> needs { std.sys.Net, linux.Sys } {
     let Ok(local) = try std.sys.Net.local_addrs() else { return .None }
     let out: Vec<egress.Cidr> = []
     for a in local {
@@ -61,8 +35,10 @@ pub fn host_networks() -> Option<Vec<egress.Cidr>> needs { std.sys.Fs, std.sys.N
             if egress.Cidr.new(ip, 32) is .Some(c) { out.push(c) }
         }
     }
-    let text = std.sys.Fs.read_text(IF_INET6) ?? ""
-    let six: Option<Vec<egress.Cidr>> = if text.is_empty() { .None } else { parse_if_inet6(text) }
+    let six: Option<Vec<egress.Cidr>> = match linux.host_ipv6() {
+        .Some(addrs) if !addrs.is_empty() => ipv6_networks(addrs.view_of()),
+        _ => .None,
+    }
     match six {
         .Some(nets) => { for c in nets { out.push(c) } },
         .None => { if egress.Cidr.new(.V6(0, 0), 0) is .Some(all) { out.push(all) } },
@@ -89,15 +65,20 @@ pub fn connection_room(limits: str) -> u64 {
     if soft <= own + 2 { 1 } else { (soft - own) / 2 }
 }
 
+priv fn host_v6(text: str, prefix: u64) -> linux.HostIpv6 {
+    let .Some(egress.Ip.V6(hi, lo)) = egress.parse_v6(text) else { return linux.HostIpv6 { hi: 0, lo: 0, prefix: 200 } }
+    linux.HostIpv6 { hi, lo, prefix }
+}
+
 test "the host's public IPv6 networks are refused, neighbours included" {
-    let text = std.text.join([
-        "00000000000000000000000000000001 01 80 10 80       lo",
-        "26001f18aaaa00000000000000000005 02 40 00 00   enp1s0",
-        "2a010000000000000000000000000009 03 80 00 80      wg0",
-        "fe800000000000000000000000000005 02 40 20 80   enp1s0",
-        "fd000000000000000000000000000005 02 40 00 80   enp1s0",
-    ], "\n")
-    let Some(nets) = parse_if_inet6(text) else { assert false; return }
+    let addrs: Vec<linux.HostIpv6> = [
+        host_v6("::1", 128),
+        host_v6("2600:1f18:aaaa::5", 64),
+        host_v6("2a01::9", 128),
+        host_v6("fe80::5", 64),
+        host_v6("fd00::5", 64),
+    ]
+    let Some(nets) = ipv6_networks(addrs.view_of()) else { assert false; return }
     assert nets.len() == 2
     let a = egress.Addresses { host: nets }
     for refused in ["2600:1f18:aaaa::5", "2600:1f18:aaaa::77", "2600:1f18:aaaa:0:ffff::1", "2a01::9", "fd00::5", "fe80::5", "::1"] {
@@ -111,9 +92,7 @@ test "the host's public IPv6 networks are refused, neighbours included" {
 }
 
 test "an interface list that does not parse is not read as no addresses" {
-    assert parse_if_inet6("garbage").is_none()
-    assert parse_if_inet6("26001f18aaaa0000000000000000000 02 40 00 00 eth0").is_none()
-    assert parse_if_inet6("26001f18aaaa00000000000000000005 02 zz 00 00 eth0").is_none()
+    assert ipv6_networks([host_v6("2600:1f18:aaaa::5", 129)]).is_none()
 }
 
 test "connections are capped by the open-file limit" {
