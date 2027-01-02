@@ -1,3 +1,4 @@
 # The tests suite `console-node` runs: the console's terminal in a browser, on a real node and a Docker workspace
 # Written by `gates.py lists --update console-node`; read by `gates.py run console-node`.
+mend.server.the console walked as a person: invited, a private project and its logins, a session answered and looked at, landed on a branch and as a pull request, and back on a phone
 mend.server.the console's terminal on a real node: typed in a real shell and read back, coloured, resized, and top and vi run and left, in a browser
