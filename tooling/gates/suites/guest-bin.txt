@@ -19,6 +19,7 @@ guest.a restore that failed is asked again with other heads and restores those, 
 guest.a save worker that does nothing is ended and the save asked again, one that does nothing twice fails in words, and saving goes on
 guest.a tool call waits in the guest until the node answers it, and the answer reaches the agent as one line
 guest.a tree deeper than a save may hold is said, earlier saves stay whole, and saving goes on once it is gone
+guest.a turn's checkpoint asks the agent's home at once beside it: the turn's conversation is saved within seconds though the agent still writes, and the checkpoint waits for no other chain
 guest.a write through a name outside the chain, which no watch sees, is saved by the walk
 guest.directories swapped for links while a save reads as root bring nothing from outside into it, and a restore writes nothing outside
 guest.files, a commit, a stash and a session come back in a new workspace, with and without a final save

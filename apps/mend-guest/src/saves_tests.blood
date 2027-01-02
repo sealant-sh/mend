@@ -965,6 +965,78 @@ test "a checkpoint made while a build directory's save is half written leaves th
 }
 
 @tag("guest-bin")
+@timeout(ms: 900_000)
+test "a turn's checkpoint asks the agent's home at once beside it: the turn's conversation is saved within seconds though the agent still writes, and the checkpoint waits for no other chain" {
+    provide { linux.Sys, std.sys.Host, Sys } {
+        let .Some(bin) = guest_bin() else {
+            std.test.skip(SKIP_BIN)
+            return
+        }
+        let a = rig(bin, "markhome")?
+        let hold = "${a.dir}/hold"
+        let writer_done = "${a.dir}/writer-done"
+        // The build directories' save held half written while `hold` is there, as in the test
+        // before: the checkpoint is made beside it, and never waits for it.
+        a.env = "MEND_GUEST_TEST_SLOW_CHAIN=bulk MEND_GUEST_TEST_HOLD_FILE='$hold' MEND_GUEST_TEST_STALL_MS=3600000"
+        make_workspace(a)?
+        let _ = bash("cd '${a.repo}/node_modules/pkg' && for i in $$(seq 1 80); do head -c 20000 /dev/urandom > f$$i.bin; done; mkdir -p '${a.home}/.codex/sessions'")?
+        a.up(0)?
+        assert call(a, .Keep { keep: a.keep() }, 10_000)? == guestproto.Reply.Done
+        assert settled(a, 1, 600_000)?
+        let bulk_at = saved_at_of(a, "bulk-${platform_key()}")?
+        std.sys.Fs.write(hold, std.bytes.of_str("held\n"))?
+        let _ = bash("cd '${a.repo}/node_modules/pkg' && for i in $$(seq 1 80); do head -c 20000 /dev/urandom > f$$i.bin; done")?
+        let t_w = now()
+        let writing = false
+        while !writing && now() - t_w < 240_000 {
+            writing = (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
+            if !writing { let _ = Sys.sleep_ms(200) }
+        }
+        assert writing
+        // The agent writes its session every 300 ms for 24 s, through the turn's end: the home is
+        // never quiet, so by its own time it would be saved only at its longest wait, 10 s.
+        let _ = bash("(for i in $$(seq 1 80); do printf 'line %s\\n' $$i >> '${a.home}/.codex/sessions/turn.jsonl'; sleep 0.3; done; touch '$writer_done') >/dev/null 2>&1 &")?
+        let _ = Sys.sleep_ms(1_000) // wait: the agent's writing has begun before its turn ends, as a real one's has
+        let home_before = head_n(a, "home")?
+        let repo_before = head_n(a, "repo")?
+        let _ = bash("printf 'home\\n' >> '${a.repo}/a.txt'")?
+        let t_mark = now()
+        let got = try call(a, .Save { final_save: false, stop: 0, mark: true }, 120_000)
+        let mark_ms = now() - t_mark
+        let repo_n = match got {
+            .Ok(.Saved { heads }) => (heads.find { h => h.chain == "repo" } ?? guestproto.Head { chain: "", id: [], n: 0 }).n,
+            _ => 0,
+        }
+        let still = (bash("ps -eo args | grep -c -- '[-]-chain bulk' || true")?).trim() != "0"
+        // The home, saved within seconds of the checkpoint's answer, though it is not quiet.
+        let home_n = home_before
+        while home_n <= home_before && now() - t_mark < 6_000 {
+            home_n = head_n(a, "home")?
+            if home_n <= home_before { let _ = Sys.sleep_ms(100) }
+        }
+        let home_ms = now() - t_mark
+        if repo_n <= repo_before || !still || home_n <= home_before {
+            let (chains, _, _) = saves(a)?
+            let places: Vec<str> = []
+            for c in chains { places.push("${c.chain} n=${c.n} pending=${c.pending} queued=${c.queued} error=${c.error}") }
+            let _ = dbg("the checkpoint took $mark_ms ms and answered ${std.text.show(got)}; the home moved from $home_before to $home_n by $home_ms ms; the build directory's save still writing: $still; the chains: ${std.text.join(places, "; ")}")
+        }
+        assert repo_n > repo_before
+        assert still
+        assert home_n > home_before
+        // Let everything finish, then a final save restores exactly.
+        std.sys.Fs.remove(hold)?
+        assert saved_past(a, "bulk-${platform_key()}", bulk_at, 600_000)?
+        let t_done = now()
+        while !(std.sys.Fs.exists(writer_done) ?? false) && now() - t_done < 60_000 { let _ = Sys.sleep_ms(200) }
+        assert std.sys.Fs.exists(writer_done) ?? false
+        let fin = save(a, true)?
+        assert restores_to(a, saved_heads(fin), "markhome-b")?
+        a.done()
+    }
+}
+
+@tag("guest-bin")
 @timeout(ms: 300_000)
 test "a chain whose watches run out is walked, and its changes are saved within its longest wait" {
     provide { linux.Sys, std.sys.Host, Sys } {

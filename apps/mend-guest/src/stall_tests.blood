@@ -90,3 +90,17 @@ test "a worker waiting on a disk that moves is never hung; one waiting with noth
     // What cannot be read, not ended: never hung.
     assert hung_step(285_000, 7, .None, true, false, 15_000) == 0
 }
+
+test "a chain asked to save at once is due at once, whatever writes come after, and otherwise by its quiet time, its longest wait or its walk" {
+    let (quiet, max, every): (u64, u64, u64) = (2_000, 10_000, 300_000)
+    // Asked: due now, though a write came a moment ago and its quiet time is not up.
+    assert due_at(true, true, 45_000, 49_900, quiet, max, 0, 40_000, every) == 0
+    // After a failed start, not before its retry.
+    assert due_at(true, true, 45_000, 49_900, quiet, max, 51_000, 40_000, every) == 51_000
+    // Not asked, the same writes: its quiet time after the last.
+    assert due_at(false, true, 45_000, 49_900, quiet, max, 0, 40_000, every) == 51_900
+    // Writes that never stop: its longest wait after the first.
+    assert due_at(false, true, 45_000, 54_900, quiet, max, 0, 40_000, every) == 55_000
+    // Nothing pending: its next walk.
+    assert due_at(false, false, 0, 0, quiet, max, 0, 40_000, every) == 340_000
+}
