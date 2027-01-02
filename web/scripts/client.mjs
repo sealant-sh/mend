@@ -2,13 +2,12 @@
 // Writes the console's client from the API's document, so a route and its client cannot drift:
 // docs/api/openapi.json (written by `mend-server api-doc` from pkg/api) becomes
 // src/api/generated.ts: a type for each body, the schemas the client checks answers against, each
-// operation's method, path and answers, the events by kind, and the API's revision (the SHA-256 of
-// the document, as pkg/api/src/revision.blood says it).
+// operation's method, path and answers, and the events by kind. Not the API's revision: the build
+// works that out from the same document (scripts/revision.mjs), so no file holds it.
 //
 //   node scripts/client.mjs           writes src/api/generated.ts
 //   node scripts/client.mjs --check   fails if src/api/generated.ts is not what the document makes
 
-import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -73,15 +72,11 @@ const answerOf = (response) => {
 /** The generated file's text for document `text`. */
 export const generate = (text) => {
   const d = JSON.parse(text);
-  const revision = createHash("sha256").update(text).digest("hex");
   const schemas = d.components?.schemas ?? {};
   const out = [];
   out.push("// Written by `node scripts/client.mjs` from docs/api/openapi.json; do not edit. `pnpm check` fails");
   out.push("// when it is not what the document makes.");
   out.push("/* oxlint-disable */");
-  out.push("");
-  out.push("/** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */");
-  out.push(`export const API_REVISION = ${JSON.stringify(revision)};`);
   out.push("");
   for (const [name, s] of Object.entries(schemas)) {
     out.push(`${jsdoc(s.description, "")}export type ${name} = ${tsType(s)};`);

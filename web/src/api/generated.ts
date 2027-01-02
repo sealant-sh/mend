@@ -2,9 +2,6 @@
 // when it is not what the document makes.
 /* oxlint-disable */
 
-/** The API's revision: the SHA-256 of the document, as pkg/api/src/revision.blood says it. */
-export const API_REVISION = "17c3692bcd245bed1fcf94c60093d128ba07d5cf6034e9020137773d1f4c4f34";
-
 /** `GET /health`, which needs no key. `version` is the server's, and `node` the id of the node
  * whose channel is open, or empty when none is. `console` is what the server does with its web
  * console: `served`, `unavailable` (it was given one it cannot serve; its log says why) or `off`. */

@@ -1096,22 +1096,13 @@ def judge(name, label, data, want):
     return f"suite {label}: all {len(ran)} tests on its list ran here and passed; none skipped, refused, cached, missing or unexpected."
 
 
-def revision_text(doc):
-    """`pkg/api/src/revision.blood` for document `doc`: its SHA-256, which a console's build names."""
-    import hashlib
-    return (
-        "namespace api\n\n"
-        "// Written by `gates.py api --update` from `mend-server api-doc`; do not edit. The SHA-256 of\n"
-        "// docs/api/openapi.json, the document a console's build was made from names it.\n"
-        f'pub const API_REVISION: str = "{hashlib.sha256(doc).hexdigest()}"\n'
-    ).encode("utf-8")
-
-
 def api_doc(server, update=False):
-    """The API document `server api-doc` writes is the one committed, byte for byte, and
-    `api.API_REVISION` is its SHA-256."""
+    """The API document `server api-doc` writes is the one committed, byte for byte, and the
+    revision the server works out (`server api-revision`, the value it answers with and checks a
+    console's build against) is that file's SHA-256. Nothing else holds the hash: a console's build
+    works it out from the same file (web/scripts/revision.mjs)."""
+    import hashlib
     path = ROOT / "docs" / "api" / "openapi.json"
-    rev = ROOT / "pkg" / "api" / "src" / "revision.blood"
     r = subprocess.run([str(server), "api-doc"], capture_output=True)
     if r.returncode != 0:
         raise Gate(f"api: `{server} api-doc` failed:\n" + indent(r.stderr.decode("utf-8", "replace")))
@@ -1119,15 +1110,21 @@ def api_doc(server, update=False):
     if update:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(want)
-        rev.parent.mkdir(parents=True, exist_ok=True)
-        rev.write_bytes(revision_text(want))
-        say(f"api: wrote {path.relative_to(ROOT)} and {rev.relative_to(ROOT)}.")
+        say(f"api: wrote {path.relative_to(ROOT)}.")
         return
     have = path.read_bytes() if path.exists() else b""
     if have == want:
-        if not rev.exists() or rev.read_bytes() != revision_text(want):
-            raise Gate(f"api: {rev.relative_to(ROOT)} does not hold the document's SHA-256: run with --update, and commit it.")
-        say(f"api: {path.relative_to(ROOT)} is the document the server writes, and {rev.name} its SHA-256.")
+        rv = subprocess.run([str(server), "api-revision"], capture_output=True)
+        theirs = rv.stdout.decode("utf-8", "replace").strip()
+        mine = hashlib.sha256(have).hexdigest()
+        if rv.returncode != 0 or theirs != mine:
+            raise Gate(
+                f"api: the server's revision is not the SHA-256 of {path.relative_to(ROOT)}:\n"
+                f"    the file's:   {mine}\n"
+                f"    the server's: {theirs or '(nothing)'}\n"
+                "`api.api_revision` hashes the document `api.openapi` writes: they must be the same bytes."
+            )
+        say(f"api: {path.relative_to(ROOT)} is the document the server writes, and the server's revision its SHA-256.")
         return
     old = have.decode("utf-8", "replace").splitlines()
     new = want.decode("utf-8", "replace").splitlines()

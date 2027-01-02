@@ -16,6 +16,7 @@ pub const USAGE: str = """
       mend-server store [--database-url URL | --database-url-file FILE]
       mend-server set-password (--person ID | --key-file FILE) [--login NAME] [--database-url URL | --database-url-file FILE] < PASSWORD
       mend-server api-doc
+      mend-server api-revision
       mend-server --version
 
     The database URL comes from --database-url, the first line of --database-url-file, or
@@ -49,7 +50,8 @@ pub const USAGE: str = """
     set-password sets a person's password, and with --login what they sign in as, from the
     first line of standard input, and ends their browser sign-ins. Whoever can reach the
     server's database can do this, so it asks for no other proof. api-doc writes the API's
-    document, OpenAPI 3.1, as docs/api/openapi.json holds it.
+    document, OpenAPI 3.1, as docs/api/openapi.json holds it, and api-revision its SHA-256, the
+    revision a console's build names.
 
     """
 
@@ -75,6 +77,7 @@ pub enum Command {
     FirstLink { look: bool }
     /// Writes the API document to standard output.
     ApiDoc
+    ApiRevision
     Version
 }
 
@@ -201,6 +204,9 @@ pub fn parse_args(args: Vec<str>) -> Options fails { BadArgs } {
             return o
         } else if first == "api-doc" {
             o.command = .ApiDoc
+            return o
+        } else if first == "api-revision" {
+            o.command = .ApiRevision
             return o
         }
     }
@@ -397,6 +403,10 @@ priv fn command(o: Options, q: telemetry.export.Queue, move watching: Option<std
             },
             .ApiDoc => {
                 let wrote = try std.sys.Stdio.write_out(std.bytes.of_str(api.openapi()).view_of())
+                if wrote is .Ok(_) { 0 } else { 1 }
+            },
+            .ApiRevision => {
+                let wrote = try std.sys.Stdio.write_out(std.bytes.of_str("${api.api_revision()}\n").view_of())
                 if wrote is .Ok(_) { 0 } else { 1 }
             },
             .CreatePerson { name } => create_person_command(o.database_url.expose().to_owned(), name, o.secret_file),

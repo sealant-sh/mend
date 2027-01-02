@@ -12,8 +12,9 @@ pnpm -C web build                    # web/dist, with manifest.json and .br/.gz 
 mend-server --web web/dist ...       # or MEND_WEB_DIR=web/dist
 ```
 
-The build's `manifest.json` names each file's SHA-256 and the API revision it was built for
-(`api.API_REVISION`). The server reads the build whole as it starts and serves it from memory. A
+The build's `manifest.json` names each file's SHA-256 and the API revision it was built for: the
+SHA-256 of `docs/api/openapi.json` (`scripts/revision.mjs`), which the server works out as it
+starts from the document it writes (`api.api_revision`). No file holds the hash. The server reads the build whole as it starts and serves it from memory. A
 build it cannot serve (missing, half copied, or for another API) stops nothing: the server says why
 in its log at Error, and the console's pages say how to fix it.
 
@@ -28,8 +29,7 @@ makes the same archive, byte for byte.
 ## Checks
 
 - `pnpm -C web check`: types, lint (no source writes HTML or runs a string: `scripts/sinks.mjs`),
-  the kit's copy against `main` (`scripts/kit.mjs check`), the API revision against pkg/api, and
-  the unit tests.
+  the kit's copy against `main` (`scripts/kit.mjs check`), and the unit tests.
 - `pnpm -C web build` fails over the first load's budget: 250 KiB of JavaScript gzipped
   (`scripts/budget.mjs`).
 - `MEND_SERVER_BIN=… pnpm -C web e2e`: the browser suite, a real Chromium against a real

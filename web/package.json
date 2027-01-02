@@ -18,7 +18,7 @@
     "kit": "node scripts/kit.mjs check",
     "revision": "node scripts/revision.mjs",
     "client": "node scripts/client.mjs",
-    "check": "node scripts/client.mjs --check && pnpm typecheck && pnpm lint && pnpm kit && pnpm revision && pnpm test",
+    "check": "node scripts/client.mjs --check && pnpm typecheck && pnpm lint && pnpm kit && pnpm test",
     "e2e": "playwright test",
     "archive": "node scripts/archive.mjs dist out"
   },
