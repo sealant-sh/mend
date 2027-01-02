@@ -3,24 +3,19 @@ namespace store
 // Checkpoints, what of a capture they need, the derive cache, and landings. Every writer takes the
 // session's row, then the worktree's, as every other writer does (`removal.blood`).
 
-/// Why a checkpoint of a session of several repositories is refused, until each has its own. It
-/// reaches people and the agent.
-pub const SEVERAL_CHECKPOINT: str = "a session of several repositories has no checkpoints yet"
 /// What a landing of a session of several ends in, refused.
 pub const SEVERAL_LANDING: str = "this session has several repositories, and landing them isn't offered yet"
 
-/// A checkpoint is due for capture `n` of the worktree's `repo` chain: its row, and the need that
-/// keeps the capture from retention until it is derived. Inside a transaction that holds the
-/// worktree's row. A capture registered and gone since is refused at once: nothing can derive it.
+/// A checkpoint is due for capture `n` of the worktree's `repo` chain: its rows, and the need that
+/// keeps the capture from retention until the last of them is derived. Inside a transaction that
+/// holds the worktree's row. A capture registered and gone since is refused at once: nothing can
+/// derive it.
+///
+/// A session of one has the one row it always had, repository 1. A session of several has one
+/// for each of its repositories, by its position in `session_repositories`: its save holds them
+/// all under one top directory, and each is derived from its own directory there.
 pub fn add_checkpoint(tx: sql.Tx, worktree: str, n: i64) needs { sql.Db } fails { sql.Error } {
-    // A session of several: its checkpoint is refused as it is written, in words, and nothing is
-    // kept for it. Its save holds every repository under one top directory, which no one commit
-    // is (PR 4 makes one for each). A landing of it then ends in those words, never waiting.
-    if tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM worktrees w JOIN session_repositories sr ON sr.session_id = w.session_id WHERE w.id = $worktree::uuid)")? {
-        let _ = tx.exec(sql"INSERT INTO checkpoints (worktree_id, n, state, why) VALUES ($worktree::uuid, $n, 'refused', $SEVERAL_CHECKPOINT) ON CONFLICT DO NOTHING")?
-        return
-    }
-    let made = tx.exec(sql"INSERT INTO checkpoints (worktree_id, n) VALUES ($worktree::uuid, $n) ON CONFLICT DO NOTHING")?
+    let made = tx.exec(sql"INSERT INTO checkpoints (worktree_id, n, repository) SELECT $worktree::uuid, $n, x.p FROM (SELECT sr.position AS p FROM worktrees w JOIN session_repositories sr ON sr.session_id = w.session_id WHERE w.id = $worktree::uuid UNION ALL SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM worktrees w JOIN session_repositories sr ON sr.session_id = w.session_id WHERE w.id = $worktree::uuid)) x ON CONFLICT DO NOTHING")?
     if made == 0 { return }
     let have = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM captures WHERE worktree_id = $worktree::uuid AND chain = 'repo' AND n = $n)")?
     let past = tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM captures WHERE worktree_id = $worktree::uuid AND chain = 'repo' AND n > $n)")?
@@ -54,18 +49,40 @@ pub struct DueRow {
     pub tries: i32
     /// When its capture was registered, in Unix seconds: the commit's time.
     pub at_secs: i64
+    /// Which repository of the session it is of: its position (1 for a session of one), its name
+    /// ("" for a session of one, whose capture is the repository itself), and its id.
+    pub repository: i64 = 1
+    pub name: str = ""
+    pub repository_id: str = ""
+    /// Whether that repository is its project's first, which keeps `<project>.git`.
+    pub first: bool = true
 }
 
 /// Checkpoints to derive now, oldest first: due, or again and past their wait, with their capture
 /// registered.
 pub fn due_checkpoints(limit: i64) -> Vec<DueRow> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT k.worktree_id::text AS worktree_id, w.project_id::text AS project_id, w.session_id::text AS session_id, k.n, c.id, k.tries, extract(epoch FROM c.registered_at)::bigint AS at_secs FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id JOIN sessions s ON s.id = w.session_id AND s.deleted_at IS NULL JOIN captures c ON c.worktree_id = k.worktree_id AND c.chain = 'repo' AND c.n = k.n WHERE k.state IN ('due', 'again') AND k.next_at <= now() ORDER BY k.next_at, k.created_at LIMIT $limit".query_as<DueRow>()?
+    sql"SELECT k.worktree_id::text AS worktree_id, w.project_id::text AS project_id, w.session_id::text AS session_id, k.n, c.id, k.tries, extract(epoch FROM c.registered_at)::bigint AS at_secs, k.repository::bigint AS repository, coalesce(r.name, '') AS name, coalesce(r.id::text, fr.id::text, '') AS repository_id, (sr.repository_id IS NULL OR sr.repository_id = fr.id) AS first FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id JOIN sessions s ON s.id = w.session_id AND s.deleted_at IS NULL JOIN captures c ON c.worktree_id = k.worktree_id AND c.chain = 'repo' AND c.n = k.n LEFT JOIN session_repositories sr ON sr.session_id = w.session_id AND sr.position = k.repository LEFT JOIN repositories r ON r.id = sr.repository_id LEFT JOIN first_repositories fr ON fr.project_id = w.project_id WHERE k.state IN ('due', 'again') AND k.next_at <= now() ORDER BY k.next_at, k.created_at, k.repository LIMIT $limit".query_as<DueRow>()?
 }
 
-/// The repository of the session's own that a checkpoint of session `id` was made in, or "": a
-/// session that once was shallow stays in it.
-pub fn session_repo(id: str) -> str needs { sql.Db } fails { sql.Error } {
-    sql"SELECT coalesce((SELECT k.repo FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $id::uuid AND k.state = 'made' AND k.repo LIKE '%-s-%' ORDER BY k.n DESC LIMIT 1), '')".scalar<str>()?
+/// The repository of the session's own that a checkpoint of repository `repository` of session
+/// `id` was made in, or "": a session that once was shallow stays in it.
+pub fn session_repo(id: str, repository: i64 = 1) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce((SELECT k.repo FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $id::uuid AND k.repository = $repository AND k.state = 'made' AND k.repo LIKE '%-s-%' ORDER BY k.n DESC LIMIT 1), '')".scalar<str>()?
+}
+
+/// The server's repository the first checkpoint of repository `repository` of session `id` was
+/// made in, or "" before there is one: every later one goes to the same, so a turn's diff is
+/// always between two commits of one repository, whatever the project's repositories became.
+pub fn repo_of_repository(id: str, repository: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce((SELECT k.repo FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $id::uuid AND k.repository = $repository AND k.state = 'made' AND k.repo <> '' ORDER BY k.n LIMIT 1), '')".scalar<str>()?
+}
+
+/// The names of session `id`'s repositories, in its order; none for a session of one.
+pub fn session_repo_names(id: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT r.name AS id FROM session_repositories sr JOIN repositories r ON r.id = sr.repository_id WHERE sr.session_id = $id::uuid ORDER BY sr.position".query_as<IdRow>()?
+    let out: Vec<str> = []
+    for r in move rows { out.push(r.id) }
+    out
 }
 
 /// Whether a workspace of session `id` still holds its work: one not removed and not discarded.
@@ -73,9 +90,16 @@ pub fn holds_workspace(id: str) -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT EXISTS (SELECT 1 FROM workspaces x WHERE x.session_id = $id::uuid AND x.removal <> 'removed' AND NOT x.discarded)".scalar<bool>()?
 }
 
-/// Whether checkpoint `n` of worktree `w` is still to derive.
-pub fn checkpoint_due(w: str, n: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"SELECT EXISTS (SELECT 1 FROM checkpoints WHERE worktree_id = $w::uuid AND n = $n AND state IN ('due', 'again'))".scalar<bool>()?
+/// Whether checkpoint `n` of worktree `w` is still to derive: any row of it, or with
+/// `repository` that one's.
+pub fn checkpoint_due(w: str, n: i64, repository: i64 = 0) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM checkpoints WHERE worktree_id = $w::uuid AND n = $n AND ($repository = 0 OR repository = $repository) AND state IN ('due', 'again'))".scalar<bool>()?
+}
+
+/// The commit repository `repository` of session `id` started from, "" before its node said:
+/// the session's own for a session of one.
+pub fn base_of(id: str, repository: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT coalesce((SELECT sr.base_commit FROM session_repositories sr WHERE sr.session_id = $id::uuid AND sr.position = $repository), (SELECT s.base_commit FROM sessions s WHERE s.id = $id::uuid), '')".scalar<str>()?
 }
 
 /// What a derive made.
@@ -95,35 +119,79 @@ pub struct Made {
     pub added: i64 = 0
     pub removed: i64 = 0
     pub files: i64 = 0
+    /// Of a session of several: what its capture held beside the repositories.
+    pub beside: Beside = Beside {}
 }
 
-/// Checkpoint `n` of worktree `w` is made: its commit, and its capture is needed no more.
-pub fn checkpoint_made(w: str, n: i64, m: Made) needs { sql.Db } fails { sql.Error } {
+/// What a capture of a session of several held at the top beside its repositories, in none of
+/// them and not Mend's own: the first paths, one a line, how many more, and whether the walk of
+/// them stopped before the end.
+@derive(Eq, Show)
+pub struct Beside {
+    pub named: str = ""
+    pub more: i64 = 0
+    pub cut: bool = false
+}
+
+/// What is left of a capture's need once a row of checkpoint `n` is done: nothing, once no row of
+/// it is still to derive.
+priv fn release_need(tx: sql.Tx, w: str, n: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"DELETE FROM capture_needs WHERE worktree_id = $w::uuid AND chain = 'repo' AND n = $n AND why = 'checkpoint' AND NOT EXISTS (SELECT 1 FROM checkpoints k WHERE k.worktree_id = $w::uuid AND k.n = $n AND k.state IN ('due', 'again'))")?
+}
+
+/// The name of repository `repository` of worktree `w`'s session, "" for a session of one.
+priv fn repository_name(tx: sql.Tx, w: str, repository: i64) -> str needs { sql.Db } fails { sql.Error } {
+    tx.scalar<str>(sql"SELECT coalesce((SELECT r.name FROM worktrees w JOIN session_repositories sr ON sr.session_id = w.session_id AND sr.position = $repository JOIN repositories r ON r.id = sr.repository_id WHERE w.id = $w::uuid), '')")?
+}
+
+/// Checkpoint `n` of worktree `w` is made, of its repository `repository`: its commit, and its
+/// capture is needed no more once no row of it is still to derive.
+pub fn checkpoint_made(w: str, n: i64, m: Made, repository: i64 = 1) needs { sql.Db } fails { sql.Error } {
     sql.tx({ mut tx =>
         let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM worktrees WHERE id = $w::uuid")? else { return }
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE id = $w::uuid FOR UPDATE")?
         let (algo, commit, tree, head, branch, fc, fp, notes, repo) = (m.algo.clone(), m.commit.clone(), m.tree.clone(), m.head.clone(), m.branch.clone(), m.foreign_count, m.foreign_paths.clone(), m.notes.clone(), m.repo.clone())
         let (added, removed, files) = (m.added, m.removed, m.files)
-        let made = tx.exec(sql"UPDATE checkpoints SET state = 'made', why = '', algo = $algo, commit_id = $commit, tree_id = $tree, head_id = $head, branch = $branch, foreign_count = $fc, foreign_paths = $fp, notes = $notes, repo = $repo, added = $added, removed = $removed, files = $files, made_at = now() WHERE worktree_id = $w::uuid AND n = $n AND state <> 'made'")?
-        if made == 1 { let _ = append_event(tx, sid, "", "checkpoint.made", sql"jsonb_build_object('n', $n::bigint, 'commit', $commit::text)")? }
-        let _ = tx.exec(sql"DELETE FROM capture_needs WHERE worktree_id = $w::uuid AND chain = 'repo' AND n = $n AND why = 'checkpoint'")?
+        let (bn, bm, bc) = (m.beside.named.clone(), m.beside.more, m.beside.cut)
+        let made = tx.exec(sql"UPDATE checkpoints SET state = 'made', why = '', algo = $algo, commit_id = $commit, tree_id = $tree, head_id = $head, branch = $branch, foreign_count = $fc, foreign_paths = $fp, notes = $notes, repo = $repo, added = $added, removed = $removed, files = $files, beside = $bn, beside_more = $bm, beside_cut = $bc, made_at = now() WHERE worktree_id = $w::uuid AND n = $n AND repository = $repository AND state <> 'made'")?
+        if made == 1 {
+            let name = repository_name(tx, w, repository)?
+            if name.is_empty() { let _ = append_event(tx, sid, "", "checkpoint.made", sql"jsonb_build_object('n', $n::bigint, 'commit', $commit::text)")? }
+            else { let _ = append_event(tx, sid, "", "checkpoint.made", sql"jsonb_build_object('n', $n::bigint, 'commit', $commit::text, 'repository', $name::text)")? }
+        }
+        release_need(tx, w, n)?
+    })?
+}
+
+/// Repository `repository` of checkpoint `n` of worktree `w` was not in its capture, or was not a
+/// directory there (`why` says which): `gone`, with what was beside the repositories. Not a
+/// failure: a diff goes on without it, and says so.
+pub fn checkpoint_gone(w: str, n: i64, repository: i64, why: str, b: Beside) needs { sql.Db } fails { sql.Error } {
+    let words = keep_ends(why, 2_000)
+    let (bn, bm, bc) = (b.named.clone(), b.more, b.cut)
+    sql.tx({ mut tx =>
+        let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM worktrees WHERE id = $w::uuid")? else { return }
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
+        let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE id = $w::uuid FOR UPDATE")?
+        let _ = tx.exec(sql"UPDATE checkpoints SET state = 'gone', why = $words, beside = $bn, beside_more = $bm, beside_cut = $bc, made_at = now() WHERE worktree_id = $w::uuid AND n = $n AND repository = $repository AND state IN ('due', 'again')")?
+        release_need(tx, w, n)?
     })?
 }
 
 /// Checkpoint `n` could not be made: for good (`refused`), or to be tried again after a wait that
 /// doubles from 2 s to 5 min.
-pub fn checkpoint_failed(w: str, n: i64, refused: bool, why: str) needs { sql.Db } fails { sql.Error } {
+pub fn checkpoint_failed(w: str, n: i64, refused: bool, why: str, repository: i64 = 1) needs { sql.Db } fails { sql.Error } {
     let words = keep_ends(why, 2_000)
     sql.tx({ mut tx =>
         let .Some(sid) = tx.scalar_opt<str>(sql"SELECT session_id::text FROM worktrees WHERE id = $w::uuid")? else { return }
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $sid::uuid FOR UPDATE")?
         let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE id = $w::uuid FOR UPDATE")?
         if refused {
-            let _ = tx.exec(sql"UPDATE checkpoints SET state = 'refused', why = $words WHERE worktree_id = $w::uuid AND n = $n AND state <> 'made'")?
-            let _ = tx.exec(sql"DELETE FROM capture_needs WHERE worktree_id = $w::uuid AND chain = 'repo' AND n = $n AND why = 'checkpoint'")?
+            let _ = tx.exec(sql"UPDATE checkpoints SET state = 'refused', why = $words WHERE worktree_id = $w::uuid AND n = $n AND repository = $repository AND state IN ('due', 'again')")?
+            release_need(tx, w, n)?
         } else {
-            let _ = tx.exec(sql"UPDATE checkpoints SET state = 'again', why = $words, tries = tries + 1, next_at = now() + make_interval(secs => least(300, power(2, least(tries + 1, 9)))::double precision) WHERE worktree_id = $w::uuid AND n = $n AND state <> 'made'")?
+            let _ = tx.exec(sql"UPDATE checkpoints SET state = 'again', why = $words, tries = tries + 1, next_at = now() + make_interval(secs => least(300, power(2, least(tries + 1, 9)))::double precision) WHERE worktree_id = $w::uuid AND n = $n AND repository = $repository AND state IN ('due', 'again')")?
         }
     })?
 }
@@ -152,12 +220,20 @@ pub struct CheckpointRow {
     pub algo: str
     /// An agent's call of one of Mend's tools asked for it, mid-turn.
     pub by_tool: bool = false
+    /// Which repository of the session it is of: its position, 1 for a session of one, and its
+    /// name, "" for a session of one.
+    pub repository: i64 = 1
+    pub repository_name: str = ""
+    /// Of a session of several: what its capture held beside the repositories (`Beside`).
+    pub beside: str = ""
+    pub beside_more: i64 = 0
+    pub beside_cut: bool = false
 }
 
 priv fn checkpoint_select() -> str {
     let made = iso("k.made_at")
     let reg = iso("c.registered_at")
-    "SELECT k.n, k.state, k.why, k.commit_id, k.tree_id, k.head_id, k.branch, k.foreign_count, k.foreign_paths, k.notes, coalesce(c.kind, '') AS kind, coalesce((SELECT t.id::text FROM turns t WHERE t.session_id = w.session_id AND t.checkpoint_n = k.n ORDER BY t.ordinal DESC LIMIT 1), '') AS turn_id, coalesce((SELECT t.ordinal::bigint FROM turns t WHERE t.session_id = w.session_id AND t.checkpoint_n = k.n ORDER BY t.ordinal DESC LIMIT 1), 0) AS turn_ordinal, coalesce($made, '') AS made_at, coalesce($reg, '') AS registered_at, k.repo, k.algo, k.by_tool FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id LEFT JOIN captures c ON c.worktree_id = k.worktree_id AND c.chain = 'repo' AND c.n = k.n"
+    "SELECT k.n, k.state, k.why, k.commit_id, k.tree_id, k.head_id, k.branch, k.foreign_count, k.foreign_paths, k.notes, coalesce(c.kind, '') AS kind, coalesce((SELECT t.id::text FROM turns t WHERE t.session_id = w.session_id AND t.checkpoint_n = k.n ORDER BY t.ordinal DESC LIMIT 1), '') AS turn_id, coalesce((SELECT t.ordinal::bigint FROM turns t WHERE t.session_id = w.session_id AND t.checkpoint_n = k.n ORDER BY t.ordinal DESC LIMIT 1), 0) AS turn_ordinal, coalesce($made, '') AS made_at, coalesce($reg, '') AS registered_at, k.repo, k.algo, k.by_tool, k.repository::bigint AS repository, coalesce(r.name, '') AS repository_name, k.beside, k.beside_more, k.beside_cut FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id LEFT JOIN captures c ON c.worktree_id = k.worktree_id AND c.chain = 'repo' AND c.n = k.n LEFT JOIN session_repositories sr ON sr.session_id = w.session_id AND sr.position = k.repository LEFT JOIN repositories r ON r.id = sr.repository_id"
 }
 
 /// The checkpoints of session `id`, which `g` is for, oldest first.
@@ -165,13 +241,37 @@ pub fn checkpoints_of(g: access.Grant, id: str) -> Option<Vec<CheckpointRow>> ne
     if g.subject() != id || g.action().kind() != access.Kind.Session { return .None }
     let .Some(_) = sql"SELECT id::text FROM sessions WHERE id = $id::uuid".query_opt<IdRow>()? else { return .None }
     let select = checkpoint_select()
-    .Some(sql"${sql.frag(select)} WHERE w.session_id = $id::uuid ORDER BY k.n".query_as<CheckpointRow>()?)
+    .Some(sql"${sql.frag(select)} WHERE w.session_id = $id::uuid ORDER BY k.n, k.repository".query_as<CheckpointRow>()?)
 }
 
-/// Checkpoint `n` of session `id`.
-pub fn checkpoint_of(id: str, n: i64) -> Option<CheckpointRow> needs { sql.Db } fails { sql.Error } {
+/// Checkpoint `n` of session `id`, of its repository `repository` (1: a session of one's).
+pub fn checkpoint_of(id: str, n: i64, repository: i64 = 1) -> Option<CheckpointRow> needs { sql.Db } fails { sql.Error } {
     let select = checkpoint_select()
-    sql"${sql.frag(select)} WHERE w.session_id = $id::uuid AND k.n = $n".query_opt<CheckpointRow>()?
+    sql"${sql.frag(select)} WHERE w.session_id = $id::uuid AND k.n = $n AND k.repository = $repository".query_opt<CheckpointRow>()?
+}
+
+/// Every row of checkpoint `n` of session `id`: one for each of its repositories, in its order.
+pub fn checkpoint_rows(id: str, n: i64) -> Vec<CheckpointRow> needs { sql.Db } fails { sql.Error } {
+    let select = checkpoint_select()
+    sql"${sql.frag(select)} WHERE w.session_id = $id::uuid AND k.n = $n ORDER BY k.repository".query_as<CheckpointRow>()?
+}
+
+/// The newest checkpoint of session `id` of any state, and the newest whose every row is made or
+/// gone (none still to derive, none refused), 0 for none: what a diff of a session of several
+/// reads with no checkpoint named. Only the rows of repositories `only` count, when it names any.
+pub fn newest_whole(id: str, only: Vec<i64>) -> (i64, i64) needs { sql.Db } fails { sql.Error } {
+    let list = if only.is_empty() { "" } else { std.text.join(only.map { p => "$p" }, ",") }
+    let newest = sql"SELECT coalesce(max(k.n), 0)::bigint FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $id::uuid AND ($list = '' OR k.repository::text = ANY (string_to_array($list, ',')))".scalar<i64>()?
+    let whole = sql"SELECT coalesce(max(x.n), 0)::bigint FROM (SELECT k.n FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $id::uuid AND ($list = '' OR k.repository::text = ANY (string_to_array($list, ','))) GROUP BY k.n HAVING bool_and(k.state IN ('made', 'gone'))) x".scalar<i64>()?
+    (newest, whole)
+}
+
+/// The newest checkpoint of session `id` with no row still to derive, whatever each came to (made,
+/// gone or refused), 0 for none: what a list of a session of several's files reads with none
+/// named. Only the rows of repositories `only` count, when it names any.
+pub fn newest_settled(id: str, only: Vec<i64>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let list = if only.is_empty() { "" } else { std.text.join(only.map { p => "$p" }, ",") }
+    sql"SELECT coalesce(max(x.n), 0)::bigint FROM (SELECT k.n FROM checkpoints k JOIN worktrees w ON w.id = k.worktree_id WHERE w.session_id = $id::uuid AND ($list = '' OR k.repository::text = ANY (string_to_array($list, ','))) GROUP BY k.n HAVING bool_and(k.state IN ('made', 'gone', 'refused'))) x".scalar<i64>()?
 }
 
 /// A session as a diff or a landing needs it.
@@ -186,6 +286,8 @@ pub struct ChangeOf {
     pub repo: str
     /// A turn of it that is not settled.
     pub busy: bool
+    /// It is a session of several repositories.
+    pub several: bool = false
     /// Its save, as `sessions_saves` has it: `saved` once a final save of the last stop landed.
     pub save_state: str
 }
@@ -197,7 +299,7 @@ pub fn change_of(g: access.Grant, id: str) -> Option<ChangeOf> needs { sql.Db } 
 }
 
 priv fn change_row(id: str) -> Option<ChangeOf> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT s.id::text AS id, s.owner_id::text AS owner_id, p.name AS owner_name, s.project_id::text AS project_id, coalesce(w.id::text, '') AS worktree_id, s.base_commit, coalesce((SELECT r.url FROM first_repositories r WHERE r.project_id = s.project_id), '') AS repo, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled') AS busy, s.save_state AS save_state FROM sessions s JOIN people p ON p.id = s.owner_id LEFT JOIN worktrees w ON w.session_id = s.id WHERE s.id = $id::uuid".query_opt<ChangeOf>()?
+    sql"SELECT s.id::text AS id, s.owner_id::text AS owner_id, p.name AS owner_name, s.project_id::text AS project_id, coalesce(w.id::text, '') AS worktree_id, s.base_commit, coalesce((SELECT r.url FROM first_repositories r WHERE r.project_id = s.project_id), '') AS repo, EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.phase <> 'settled') AS busy, s.save_state AS save_state, EXISTS (SELECT 1 FROM session_repositories sr WHERE sr.session_id = s.id) AS several FROM sessions s JOIN people p ON p.id = s.owner_id LEFT JOIN worktrees w ON w.session_id = s.id WHERE s.id = $id::uuid".query_opt<ChangeOf>()?
 }
 
 /// The same, by id alone: for the server's own threads.
@@ -230,8 +332,8 @@ pub fn turn_span(id: str, ordinal: i64) -> (i64, i64) needs { sql.Db } fails { s
 /// The newest checkpoint of session `id` made, or of any state when `made_only` is false.
 pub fn newest_checkpoint(id: str, made_only: bool) -> Option<CheckpointRow> needs { sql.Db } fails { sql.Error } {
     let select = checkpoint_select()
-    if made_only { sql"${sql.frag(select)} WHERE w.session_id = $id::uuid AND k.state = 'made' ORDER BY k.n DESC LIMIT 1".query_opt<CheckpointRow>()? }
-    else { sql"${sql.frag(select)} WHERE w.session_id = $id::uuid ORDER BY k.n DESC LIMIT 1".query_opt<CheckpointRow>()? }
+    if made_only { sql"${sql.frag(select)} WHERE w.session_id = $id::uuid AND k.repository = 1 AND k.state = 'made' ORDER BY k.n DESC LIMIT 1".query_opt<CheckpointRow>()? }
+    else { sql"${sql.frag(select)} WHERE w.session_id = $id::uuid AND k.repository = 1 ORDER BY k.n DESC LIMIT 1".query_opt<CheckpointRow>()? }
 }
 
 /// Worktrees with a checkpoint, for the sweep that removes refs of the gone.
@@ -239,6 +341,14 @@ pub fn newest_checkpoint(id: str, made_only: bool) -> Option<CheckpointRow> need
 /// still name.
 pub fn worktrees_of_project(project: str) -> Set<str> needs { sql.Db } fails { sql.Error } {
     let rows = sql"SELECT w.id::text AS id FROM worktrees w JOIN sessions s ON s.id = w.session_id WHERE w.project_id = $project::uuid AND s.deleted_at IS NULL".query_as<IdRow>()?
+    let out: Set<str> = Set.new()
+    for r in move rows { let _ = out.insert(r.id) }
+    out
+}
+
+/// The ids of project `project`'s repositories.
+pub fn project_repository_ids(project: str) -> Set<str> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id::text AS id FROM repositories WHERE project_id = $project::uuid".query_as<IdRow>()?
     let out: Set<str> = Set.new()
     for r in move rows { let _ = out.insert(r.id) }
     out
@@ -264,8 +374,9 @@ pub fn projects_with_checkpoints() -> Vec<str> needs { sql.Db } fails { sql.Erro
 @derive(sql.Row, Eq, Show)
 priv struct CacheRow { key: Vec<u8>, value: Vec<u8> }
 
-/// For each key, what the cache holds of `kind`, or `None`.
-pub fn cache_get(project: str, kind: str, keys: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> needs { sql.Db } fails { sql.Error } {
+/// For each key, what the cache holds of `kind` for the server's repository `repo` of the project
+/// ("" its own, `<project>.git`), or `None`.
+pub fn cache_get(project: str, kind: str, keys: Vec<Vec<u8>>, repo: str = "") -> Vec<Option<Vec<u8>>> needs { sql.Db } fails { sql.Error } {
     let out: Vec<Option<Vec<u8>>> = Vec.filled(keys.len(), .None)
     if keys.is_empty() { return out }
     let at: u64 = 0
@@ -274,7 +385,7 @@ pub fn cache_get(project: str, kind: str, keys: Vec<Vec<u8>>) -> Vec<Option<Vec<
         let part: Vec<Vec<u8>> = []
         for k in at..end { part.push(keys[k].clone()) }
         let list = hex_list(part.view_of())
-        let rows = sql"SELECT key, value FROM checkpoint_cache WHERE project_id = $project::uuid AND kind = $kind AND key IN (SELECT decode(x, 'hex') FROM unnest(string_to_array($list, ',')) AS x)".query_as<CacheRow>()?
+        let rows = sql"SELECT key, value FROM checkpoint_cache WHERE project_id = $project::uuid AND repo = $repo AND kind = $kind AND key IN (SELECT decode(x, 'hex') FROM unnest(string_to_array($list, ',')) AS x)".query_as<CacheRow>()?
         let found: Map<Vec<u8>, Vec<u8>> = Map.new()
         for r in move rows { found.insert(r.key.clone(), r.value) }
         for k in at..end { out[k] = found.get_cloned(keys[k]) }
@@ -285,7 +396,7 @@ pub fn cache_get(project: str, kind: str, keys: Vec<Vec<u8>>) -> Vec<Option<Vec<
 
 /// Keeps what a derive found, 4,096 rows a statement: a checkpoint of 50,000 new files is two
 /// round trips to the database, not 50,000.
-pub fn cache_put(project: str, kind: str, items: Vec<(Vec<u8>, Vec<u8>)>) needs { sql.Db } fails { sql.Error } {
+pub fn cache_put(project: str, kind: str, items: Vec<(Vec<u8>, Vec<u8>)>, repo: str = "") needs { sql.Db } fails { sql.Error } {
     // One row of a key wins, the last: a statement may not update a row twice.
     let last: Map<Vec<u8>, Vec<u8>> = Map.new()
     let order: Vec<Vec<u8>> = []
@@ -307,14 +418,15 @@ pub fn cache_put(project: str, kind: str, items: Vec<(Vec<u8>, Vec<u8>)>) needs 
         let vp: Vec<str> = []
         for v in vs { vp.push("x${hex(v.view_of())}") }
         let vl = std.text.join(vp, ",")
-        let _ = sql"INSERT INTO checkpoint_cache (project_id, kind, key, value) SELECT $project::uuid, $kind, decode(k, 'hex'), decode(substr(v, 2), 'hex') FROM unnest(string_to_array($kl, ','), string_to_array($vl, ',')) AS t(k, v) ON CONFLICT (project_id, kind, key) DO UPDATE SET value = EXCLUDED.value, used_at = now()".exec()?
+        let _ = sql"INSERT INTO checkpoint_cache (project_id, repo, kind, key, value) SELECT $project::uuid, $repo, $kind, decode(k, 'hex'), decode(substr(v, 2), 'hex') FROM unnest(string_to_array($kl, ','), string_to_array($vl, ',')) AS t(k, v) ON CONFLICT (project_id, repo, kind, key) DO UPDATE SET value = EXCLUDED.value, used_at = now()".exec()?
         at = end
     }
 }
 
-/// Forgets what the cache holds of a project: after its repository on the server was lost.
-pub fn cache_forget(project: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"DELETE FROM checkpoint_cache WHERE project_id = $project::uuid".exec()?
+/// Forgets what the cache holds of a project's repository `repo` on the server ("" its own):
+/// after it was lost.
+pub fn cache_forget(project: str, repo: str = "") needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM checkpoint_cache WHERE project_id = $project::uuid AND repo = $repo".exec()?
 }
 
 // The node's word on a turn's checkpoint and the session's base.
@@ -328,12 +440,18 @@ pub fn note_turn_checkpoint(tx: sql.Tx, session_id: str, turn_id: str, n: u64, w
     add_checkpoint(tx, w, nn)?
 }
 
-/// The commit the session's code started from, kept the first time a node says it.
-pub fn note_base(tx: sql.Tx, session_id: str, commit: str) needs { sql.Db } fails { sql.Error } {
+/// The commit the session's code started from, kept the first time a node says it: of repository
+/// `repository` of a session of several, by its name, or of the session ("" for a session of
+/// one). A name the session has no repository of changes nothing.
+pub fn note_base(tx: sql.Tx, session_id: str, commit: str, repository: str = "") needs { sql.Db } fails { sql.Error } {
     if commit.len() != 40 && commit.len() != 64 { return }
     for i in 0..commit.len() {
         let c = commit.byte(i)
         if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return }
+    }
+    if !repository.is_empty() {
+        let _ = tx.exec(sql"UPDATE session_repositories sr SET base_commit = $commit FROM repositories r WHERE sr.session_id = $session_id::uuid AND r.id = sr.repository_id AND r.name = $repository AND sr.base_commit = ''")?
+        return
     }
     let _ = tx.exec(sql"UPDATE sessions SET base_commit = $commit WHERE id = $session_id::uuid AND base_commit = ''")?
 }
@@ -500,7 +618,7 @@ priv fn end_asks_of_ended_turns(tx: sql.Tx, id: str, over: str, gone: str) needs
 /// files as a commit of its own time.
 pub fn declined_in_turn(id: str, turn: str, branch: str, tree: str) -> bool needs { sql.Db } fails { sql.Error } {
     if tree.is_empty() { return false }
-    sql"SELECT EXISTS (SELECT 1 FROM landings l JOIN agent_requests r ON r.landing_id = l.id JOIN worktrees w ON w.session_id = l.session_id JOIN checkpoints k ON k.worktree_id = w.id AND k.n = l.checkpoint_n WHERE l.session_id = $id::uuid AND l.turn_id = $turn::uuid AND l.branch = $branch AND k.tree_id = $tree AND l.state = 'declined' AND r.decision = 'decline' AND r.answered_by IS NOT NULL)".scalar<bool>()?
+    sql"SELECT EXISTS (SELECT 1 FROM landings l JOIN agent_requests r ON r.landing_id = l.id JOIN worktrees w ON w.session_id = l.session_id JOIN checkpoints k ON k.worktree_id = w.id AND k.n = l.checkpoint_n AND k.repository = l.repository WHERE l.session_id = $id::uuid AND l.turn_id = $turn::uuid AND l.branch = $branch AND k.tree_id = $tree AND l.state = 'declined' AND r.decision = 'decline' AND r.answered_by IS NOT NULL)".scalar<bool>()?
 }
 
 pub fn landing(id: str) -> Option<LandingRow> needs { sql.Db } fails { sql.Error } {

@@ -97,9 +97,20 @@ pub struct WorkspaceRecord {
     /// session's record and then forgotten (`look_restored`).
     @std.Json(omit_empty)
     pub restored: Vec<str> = []
+    /// Of a session of several: the commit each repository came in at, said to the server once,
+    /// as `base` is (`nodeproto.Body.Base.repository`).
+    @std.Json(omit_empty)
+    pub bases: Vec<RepoBase> = []
     /// An agent was started in this workspace: written before its process starts, and made anew
     /// with the workspace, so what a session's earlier workspace did never keeps this one.
     pub agent_started: bool = false
+}
+
+/// The commit repository `name` of a session of several came in at.
+@derive(std.Json, Eq, Show)
+pub struct RepoBase {
+    pub name: str
+    pub commit: str
 }
 
 pub fn runtime_of(r: WorkspaceRecord) -> str { if r.runtime.is_empty() { "docker" } else { r.runtime.clone() } }

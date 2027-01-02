@@ -1,0 +1,55 @@
+namespace mend.server
+
+// A session of several repositories' checkpoints and diffs, without a server: the names of the
+// server's repositories and what owns each, the cache each derive keeps, and a patch's opening
+// lines (docs/blood-repositories.md, "4. As built").
+
+test "the project's first repository keeps the project's repository, each other one has its own, and the sweep reads whose each is" {
+    let p = "0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b"
+    let s = "11111111-2222-4333-8444-555555555555"
+    let r = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+    assert repo_name(p, "", .Sha1) == "$p.git"
+    assert repo_name(p, "", .Sha1, r) == "$p-r-$r.git"
+    assert repo_name(p, s, .Sha256, r) == "$p-s-$s-r-$r-sha256.git"
+    assert repo_owners(p) == .Some(("", ""))
+    assert repo_owners("$p-s-$s") == .Some((s.clone(), ""))
+    assert repo_owners("$p-r-$r") == .Some(("", r.clone()))
+    assert repo_owners("$p-s-$s-r-$r") == .Some((s.clone(), r.clone()))
+    for bad in ["$p-x", "$p-r-nope", "$p-s-$s-extra", "$p-r-$r-r-$r", "short"] { assert repo_owners(bad) is .None }
+    // What a derive found is kept for the repository it found it in.
+    assert cache_scope(p, "$p.git") == "" && cache_scope(p, "$p-sha256.git") == ""
+    assert cache_scope(p, "$p-r-$r.git") == "$p-r-$r.git"
+}
+
+test "a patch of several opens with each repository that has no changes and what is in no repository, in lines git apply passes over" {
+    let gone = Part { name: "docs", state: "gone", why: gone_words("docs", true) }
+    let made = Part { name: "web", state: "made" }
+    let e = SeveralEnds { n: 4, parts: [made, gone], beside: store.Beside { named: "plan.txt\nnotes/a.md", more: 2 }, behind: "", alone: false }
+    assert opening_lines(e) == "docs is not in the workspace, so it has no changes here.\nThese files are in no repository, so no diff shows them and no landing takes them: plan.txt, notes/a.md and 2 more.\n\n"
+    let plain = SeveralEnds { n: 4, parts: [Part { name: "web", state: "made" }], beside: store.Beside {}, behind: "", alone: false }
+    assert opening_lines(plain) == ""
+    assert gone_words("api", false) == "api is not a directory in the workspace, so it has no changes here"
+    // Never what git apply would take as a patch.
+    for l in opening_lines(e).lines() { assert !l.starts_with("diff ") && !l.starts_with("--- ") && !l.starts_with("+++ ") && !l.starts_with("@@") }
+}
+
+test "one file's diff is refused only for its own repository's fault, and a whole patch for any" {
+    let c = store.ChangeOf { id: "0b1e2f3a-4c5d-4e6f-8a9b-0c1d2e3f4a5b", owner_id: "", owner_name: "", project_id: "", worktree_id: "", base_commit: "", repo: "", busy: false, save_state: "", several: true }
+    let e = SeveralEnds { n: 5, parts: [Part { name: "api", state: "made" }, Part { name: "web", state: "refused", why: "its save is gone" }, Part { name: "docs", state: "gone", why: gone_words("docs", true) }], beside: store.Beside {}, behind: "", alone: false }
+    // A file of api: its path's first name, and api is made.
+    let (name, rest) = path_part(e, std.bytes.of_str("api/src/main.rs"))
+    assert name == "api" && rest == std.bytes.of_str("src/main.rs")
+    assert not_whole(c, e, name) is .None
+    assert not_whole(c, e, "docs") is .None
+    // web's own, or the whole patch: refused.
+    assert not_whole(c, e, "web") is .Some(_)
+    assert not_whole(c, e) is .Some(_)
+    // With one repository asked for, the path is its own.
+    let alone = SeveralEnds { n: 5, parts: [Part { name: "api", state: "made" }], beside: store.Beside {}, behind: "", alone: true }
+    let (n2, r2) = path_part(alone, std.bytes.of_str("src/main.rs"))
+    assert n2 == "api" && r2 == std.bytes.of_str("src/main.rs")
+    // A path with no repository's name in it names none.
+    let (n3, r3) = path_part(e, std.bytes.of_str("plan.txt"))
+    assert n3 == "plan.txt" && r3.is_empty()
+    assert not_whole(c, e, n3) is .None
+}

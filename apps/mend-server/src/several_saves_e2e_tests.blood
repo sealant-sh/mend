@@ -5,13 +5,146 @@ namespace mend.server
 // repository, the note and the links come back as they were saved; one git can't read, or one
 // the person removed, is said once by name and never brought in again; the session's own
 // repositories come back, never one its project gained since; and no later start of the
-// workspace brings its code in again, whatever its first repository is. Its checkpoints are
-// refused in words, and a landing of it ends refused at once, never waiting. Tagged `db` and
-// `resume`: it kills node A, so it runs in CI's job of that name.
+// workspace brings its code in again, whatever its first repository is. Its checkpoints are one
+// for each repository ("4. As built"): one the person removed is `gone` and said in the diff's
+// opening lines, with what is at the top in no repository; the whole diff applies at the top of
+// the workspace as it started, the session's counts are each repository's summed, and a landing
+// of it still ends refused at once, never waiting. Tagged `db` and `resume`: it kills node A, so
+// it runs in CI's job of that name.
 
 /// Each name of the top directory but what is inside a `.git`, its kind and where a link goes;
 /// every file's hash; then each repository's commit, or `none`.
 priv const SEVERAL_LISTING: str = r#"cd /workspace/repo && { LC_ALL=C find . -mindepth 1 -path '*/.git' -prune -o -printf '%p %y %l\n'; } | LC_ALL=C sort && LC_ALL=C find . -path '*/.git' -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum && for d in */; do printf -- '--- %s ' "$d"; GIT_OPTIONAL_LOCKS=0 git -c safe.directory='*' -C "$d" rev-parse -q --verify 'HEAD^{commit}' || echo none; done"#
+
+/// Session `sid`'s checkpoints once turn `turn_no`'s has a row for each of its `count`
+/// repositories, none still being made, within `ms`.
+priv fn wait_whole(port: u16, key: str, sid: str, turn_no: u64, count: u64, ms: u64) -> Option<api.CheckpointList> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = now_ns() + ms * 1_000_000
+    loop {
+        if (try call(port, "GET", "/sessions/$sid/checkpoints", key, "")).ok() is .Some(res) {
+            if res.status == 200 && (try std.json.decode<api.CheckpointList>(res.body)).ok() is .Some(l) {
+                let rows: u64 = 0
+                let settled: u64 = 0
+                for c in l.checkpoints {
+                    if c.turn == turn_no {
+                        rows += 1
+                        if c.state != "making" { settled += 1 }
+                    }
+                }
+                if rows == count && settled == count { return .Some(l) }
+            }
+        }
+        if now_ns() > deadline { return .None }
+        sleep_ms(500)
+    }
+}
+
+/// Turn `turn_no`'s checkpoint row of repository `name` in `l`.
+priv fn several_row_of(l: api.CheckpointList, turn_no: u64, name: str) -> Option<api.Checkpoint> {
+    l.checkpoints.find { c => c.turn == turn_no && c.repository == name }
+}
+
+/// Session `sid`'s summary, as a list of them shows it.
+priv fn listed_summary(port: u16, key: str, sid: str) -> Option<api.SessionSummary> needs { std.sys.Net, std.sys.Clock } {
+    let res = (try call(port, "GET", "/summaries", key, "")).ok() ?? return .None
+    let list = (try std.json.decode<api.SummaryList>(res.body)).ok() ?? return .None
+    list.sessions.find { s => s.id == sid }
+}
+
+/// The checks of a session of several's checkpoints and diffs after its fourth turn: with `first`
+/// "unborn", api on a branch with no commit, docs removed; with "deleted", api removed.
+priv fn several_checkpoints_checked(r: Rig, s: Saving, first: str, mut failures: Vec<str>) needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let port = s.port
+    let removed = if first == "unborn" { "docs" } else { "api" }
+    let gone_said = "$removed is not in the workspace, so it has no changes here"
+    let l = wait_whole(port, r.key, s.sid, 4, 3, 300_000)
+    check(mut failures, l is .Some(_), "the fourth turn's checkpoint has a row for each repository, each made or gone")
+    let .Some(list) = l else { return }
+    for name in ["api", "web", "docs"] {
+        let row = several_row_of(list, 4, name)
+        if name == removed {
+            check(mut failures, row is .Some(c) && c.state == "gone" && c.why == gone_said, "$name, removed, is gone in words: ${std.text.show(row)}")
+        } else {
+            check(mut failures, row is .Some(c) && c.state == "made" && c.commit.len() == 40, "$name's is made: ${std.text.show(row)}")
+        }
+    }
+    if first == "unborn" {
+        let a = several_row_of(list, 4, "api")
+        check(mut failures, a is .Some(c) && c.head.is_empty(), "api's is on its branch with no commit: ${std.text.show(a)}")
+    }
+    check(mut failures, list.base.is_empty() && list.bases.len() == 3 && list.bases.all({ b => b.commit.len() == 40 }), "each repository's start is kept, by its name: ${std.text.show(list.bases)}")
+    // The list of files: each repository's under its name, each repository's state, and what is
+    // in no repository.
+    let ch = call(port, "GET", "/sessions/${s.sid}/change", r.key, "")?
+    let cl: Option<api.ChangeList> = (try std.json.decode<api.ChangeList>(ch.body)).ok()
+    check(mut failures, ch.status == 200 && cl is .Some(_), "the change is listed: ${ch.status} ${ch.body}")
+    if cl is .Some(c) {
+        let paths: Vec<str> = []
+        let added: u64 = 0
+        let lines_removed: u64 = 0
+        for f in c.files {
+            paths.push(f.path.clone())
+            added += f.added
+            lines_removed += f.removed
+        }
+        check(mut failures, paths.contains("web/work.txt") && paths.contains("web/after.txt"), "web's files are under its name: ${std.text.show(paths)}")
+        if first == "unborn" { check(mut failures, paths.contains("api/new.txt"), "api's new file is under its name: ${std.text.show(paths)}") }
+        check(mut failures, c.files.all({ f => !f.repository.is_empty() && f.path.starts_with("${f.repository}/") }), "each file says its repository")
+        let states: Vec<str> = []
+        for x in c.repositories { states.push("${x.repository}:${x.state}") }
+        let want: Vec<str> = if first == "unborn" { ["api:made", "web:made", "docs:gone"] } else { ["api:gone", "web:made", "docs:made"] }
+        check(mut failures, states == want, "each repository's state: ${std.text.show(states)}")
+        check(mut failures, c.beside.contains("mine.txt") && !c.beside.contains("AGENTS.md") && !c.beside.contains("CLAUDE.md"), "what is in no repository is named, never Mend's note: ${std.text.show(c.beside)}")
+        // The session's counts are each repository's summed; the one removed counts nothing.
+        let sum = listed_summary(port, r.key, s.sid)
+        check(mut failures, sum is .Some(x) && x.added == added && x.removed == lines_removed && x.files == c.files.len(), "the session's counts are the change's: ${std.text.show(sum)}; the files say +$added -$lines_removed in ${c.files.len()}")
+    }
+    // The whole diff: what has no changes and what is in no repository first, then each
+    // repository's under its name; and it applies at the top of the workspace as it started.
+    let d = call(port, "GET", "/sessions/${s.sid}/diff", r.key, "")?
+    let opening = d.body[0..std.num.min(d.body.len(), 600)]
+    check(mut failures, d.status == 200 && d.body.starts_with("$gone_said.\n") && d.body.contains("mine.txt") && d.body.contains("diff --git a/web/work.txt b/web/work.txt"), "the whole diff opens with what has no changes and what is in no repository: ${d.status} $opening")
+    let top = rig_path(r, "start-copy")
+    let patch = rig_path(r, "whole.patch")
+    std.sys.Fs.write(patch, std.bytes.of_str(d.body))?
+    let applied = sh_run("set -e; mkdir -p '$top'; for n in api web docs; do git clone -q \"${r.dir}/$$n\" \"$top/$$n\"; done; cd '$top'; git apply --check '$patch'")?
+    check(mut failures, applied.status == (std.sys.Exit.Code { code: 0 }), "git apply --check takes the whole diff at the top of the workspace as it started: ${applied.stderr}")
+    // One repository alone: its own paths, and nothing of the others.
+    let w = call(port, "GET", "/sessions/${s.sid}/diff?repository=web", r.key, "")?
+    check(mut failures, w.status == 200 && w.body.contains("diff --git a/work.txt b/work.txt") && !w.body.contains(gone_said) && !w.body.contains("mine.txt"), "web's alone has its own paths: ${w.status} ${w.body[0..std.num.min(w.body.len(), 400)]}")
+    let none = call(port, "GET", "/sessions/${s.sid}/change?repository=nothing", r.key, "")?
+    check(mut failures, none.status == 404 && none.body.contains("no_repository") && none.body.contains("api, web, docs"), "a name the session has none of is refused, with its names: ${none.status} ${none.body}")
+    // The second turn's change alone: from the checkpoint before it.
+    let t2 = call(port, "GET", "/sessions/${s.sid}/diff?turn=2", r.key, "")?
+    check(mut failures, t2.status == 200 && t2.body.contains("b/web/work.txt") && !t2.body.contains("b/web/after.txt"), "the second turn's diff is its own: ${t2.status} ${t2.body[0..std.num.min(t2.body.len(), 400)]}")
+}
+
+/// A fifth turn whose checkpoint is refused for web, which holds a name git's fsck refuses
+/// (`git~1`), and made for api, which gained a file: the list of files reads that checkpoint,
+/// and one of api's files opens from it; the whole patch stays at the one before, whole, and says
+/// so; web's own file is refused.
+priv fn several_refused_checked(r: Rig, b: NodeB, s: Saving, mut failures: Vec<str>) needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let port = s.port
+    let did = in_workspace_b(r, b, s.sid, "agent", "set -e; cd /workspace/repo; printf 'bad\\n' > 'web/git~1'; printf 'five\\n' > api/five.txt")?
+    check(mut failures, did.status == (std.sys.Exit.Code { code: 0 }), "the fifth turn's work is made: ${did.stderr}")
+    check(mut failures, turn(s, "fifth", mut failures)? == "completed", "a fifth turn completed")
+    let l = wait_whole(port, r.key, s.sid, 5, 3, 300_000)
+    let web: Option<api.Checkpoint> = if l is .Some(list) { several_row_of(list, 5, "web") } else { .None }
+    check(mut failures, web is .Some(c) && c.state == "refused", "the fifth turn's checkpoint is refused for web: ${std.text.show(web)}")
+    // The list of files reads the fifth, with web refused and api's new file.
+    let ch = call(port, "GET", "/sessions/${s.sid}/change", r.key, "")?
+    let cl: Option<api.ChangeList> = (try std.json.decode<api.ChangeList>(ch.body)).ok()
+    let listed = cl is .Some(c) && c.files.any({ f => f.path == "api/five.txt" }) && c.repositories.any({ x => x.repository == "web" && x.state == "refused" })
+    check(mut failures, ch.status == 200 && listed, "the list reads the fifth, api's new file in it and web refused: ${ch.status} ${ch.body}")
+    // That file opens, from the same checkpoint.
+    let one = call(port, "GET", "/sessions/${s.sid}/diff?path=api/five.txt", r.key, "")?
+    check(mut failures, one.status == 200 && one.body.contains("b/api/five.txt") && one.body.contains("+five"), "api's new file opens from the checkpoint the list read: ${one.status} ${one.body}")
+    // web's own is refused, in words; the whole patch is the one before, whole.
+    let own = call(port, "GET", "/sessions/${s.sid}/diff?path=web/work.txt", r.key, "")?
+    check(mut failures, own.status == 409 && own.body.contains("web's checkpoint"), "web's own file is refused: ${own.status} ${own.body}")
+    let whole = call(port, "GET", "/sessions/${s.sid}/diff", r.key, "")?
+    check(mut failures, whole.status == 200 && !whole.body.contains("five.txt") && whole.body.contains("b/web/work.txt"), "the whole patch is the one before, whole: ${whole.status} ${whole.body[0..std.num.min(whole.body.len(), 400)]}")
+}
 
 /// Node B of a test of several repositories, its stand-in agents run from repository `first` (as
 /// `bg_node_several` runs node A's), saying to `log`.
@@ -135,11 +268,10 @@ priv fn several_moved(name: str, first: str) -> bool needs { linux.Sys, std.sys.
         check(mut failures, again.stdout == "after\nweb work\ntop\n1\n", "a further start cleared nothing: ${again.stdout} ${again.stderr}")
         let said_b2 = std.sys.Fs.read_text(log_b2) ?? ""
         check(mut failures, !said_b2.contains("the repository's code came in") && count_of(said_b2, words) == 0, "and brought nothing in, or said the restore's words again")
+        // A checkpoint of each repository, and their diffs.
+        several_checkpoints_checked(r, s, first, mut failures)?
+        if first == "unborn" { several_refused_checked(r, b, s, mut failures)? }
         if first == "unborn" {
-            // No checkpoint of it is made: each is refused in words, none waits.
-            let other = db_text(r, "SELECT count(*)::text FROM checkpoints c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = '${s.sid}'::uuid AND (c.state <> 'refused' OR c.why <> ${std.json.encode(store.SEVERAL_CHECKPOINT).replace("\"", "'")})")
-            let refused = db_text(r, "SELECT count(*)::text FROM checkpoints c JOIN worktrees w ON w.id = c.worktree_id WHERE w.session_id = '${s.sid}'::uuid")
-            check(mut failures, other == "0" && refused != "0" && refused != "", "every checkpoint of the session is refused in words: $refused, $other otherwise")
             // A landing ends refused within seconds, in words.
             let t0 = now_ns()
             let landed = land_now(s, "trio")?

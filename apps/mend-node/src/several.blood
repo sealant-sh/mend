@@ -51,7 +51,7 @@ pub fn several_failed_words(name: str, url: str, why: str) -> str {
 /// clone, spend none of it. The first that fails ends the start, by its name:
 /// none after it is brought in, and nothing half made of it stays (`bring_code`), while what the
 /// ones before it kept on this machine stays kept for the next start.
-pub fn bring_all(mut c: guesthost.Conn<runtime.Channel>, w: Want, scratch_root: str, keep: KeepAt, up: std.sync.Channel<Up>) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+pub fn bring_all(mut c: guesthost.Conn<runtime.Channel>, w: Want, scratch_root: str, keep: KeepAt, up: std.sync.Channel<Up>, mut bases: Vec<RepoBase>) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     let bad = several_names_problem(w.repos)
     if !bad.is_empty() { fail broke(bad) }
     // What a start cut short left: the top directory and every repository in it.
@@ -73,6 +73,7 @@ pub fn bring_all(mut c: guesthost.Conn<runtime.Channel>, w: Want, scratch_root: 
         match move got {
             .Ok(base) => {
                 if i == 0 { first = base.clone() }
+                bases.push(RepoBase { name: r.name.clone(), commit: base.clone() })
                 std.Log.log(.Info, "node.start", "repository ${i + 1} of ${w.repos.len()}, ${r.name}, came in, in ${now_ms() - t0} ms", [.Str(telemetry.SESSION_ID, w.session), .Str(telemetry.STATE, "start.repository"), .Uint(telemetry.DURATION_MS, now_ms() - t0), .Uint(telemetry.COUNT, i + 1)])
             },
             .Err(b) => {

@@ -192,3 +192,27 @@ test "a repository that needs a Git login, or moved, is said with what to do, an
     let c = NetworkRefused { host: "pypi.org", code: "not_listed", count: 1, words: "x", command: "mend project network web allow pypi.org" }
     assert std.json.encode(c).contains("\"command\":\"mend project network web allow pypi.org\"")
 }
+
+/// A checkpoint, a list of them and a change as a client before sessions of several read them.
+@derive(std.Json, Eq, Show)
+priv struct OldCheckpoint { n: u64, state: str, why: str = "", commit: str = "", made_by: str, turn: u64 = 0 }
+@derive(std.Json, Eq, Show)
+priv struct OldCheckpointList { base: str, checkpoints: Vec<OldCheckpoint> }
+@derive(std.Json, Eq, Show)
+priv struct OldChangedFile { path: str, status: str, added: u64, removed: u64, binary: bool }
+@derive(std.Json, Eq, Show)
+priv struct OldChangeList { checkpoint: u64, files: Vec<OldChangedFile>, cut: bool = false }
+
+test "a client from before sessions of several reads their checkpoints and changes, and a session of one\x27s say nothing new" {
+    let list = CheckpointList { base: "", checkpoints: [Checkpoint { n: 4, state: "gone", why: "docs is not in the workspace, so it has no changes here", made_by: "turn", turn: 4, repository: "docs" }], bases: [RepositoryBase { repository: "docs", commit: "0123456789abcdef0123456789abcdef01234567" }] }
+    let old: Option<OldCheckpointList> = (try std.json.decode<OldCheckpointList>(std.json.encode(list))).ok()
+    assert old == .Some(OldCheckpointList { base: "", checkpoints: [OldCheckpoint { n: 4, state: "gone", why: "docs is not in the workspace, so it has no changes here", made_by: "turn", turn: 4 }] })
+    let change = ChangeList { checkpoint: 4, files: [ChangedFile { path: "web/a.txt", status: "modified", added: 1, removed: 0, binary: false, repository: "web" }], repositories: [RepositoryChange { repository: "web", state: "made" }], beside: ["plan.txt"], beside_more: .Some(3), beside_cut: .Some(true) }
+    let read: Option<OldChangeList> = (try std.json.decode<OldChangeList>(std.json.encode(change))).ok()
+    assert read == .Some(OldChangeList { checkpoint: 4, files: [OldChangedFile { path: "web/a.txt", status: "modified", added: 1, removed: 0, binary: false }] })
+    // A session of one\x27s say none of the new fields.
+    let one = std.json.encode(ChangeList { checkpoint: 2, files: [ChangedFile { path: "a.txt", status: "added", added: 1, removed: 0, binary: false }] })
+    for field in ["repository", "repositories", "beside"] { assert !one.contains("\"$field") }
+    let cps = std.json.encode(CheckpointList { base: "x", checkpoints: [Checkpoint { n: 1, state: "made", made_by: "turn" }] })
+    assert !cps.contains("\"repository") && !cps.contains("\"bases")
+}

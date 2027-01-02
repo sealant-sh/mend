@@ -209,18 +209,21 @@ pub fn open_workspace_saying(ctx: Ctx, wanted: Want, up: std.sync.Channel<Up>) -
     if brings_code(w, rec.base) {
         // A project of several says each of its repositories as it begins it (`bring_all`).
         if w.repos.len() <= 1 { say_step(up, w, "code") }
+        // Of a session of several, where each repository came in.
+        let bases: Vec<RepoBase> = []
         let based = if !w.from.is_empty() {
             std.Log.log(.Info, "node.slot", "restoring ${w.id} from the saves of ${w.from}")
             try start_restore_local(mut c, w, ctx.runtime, parent)
         } else {
             std.Log.log(.Info, "node.slot", "bringing ${w.repo} into ${w.id}")
             end_in_start_for_test(w)
-            try start_clone(mut c, w, ctx.runtime, scratch_dir(ctx.root), parent, up)
+            try start_clone(mut c, w, ctx.runtime, scratch_dir(ctx.root), parent, up, mut bases)
         }
         let brought = w.from.is_empty()
         match based {
             .Ok(base) => {
                 rec.base = base
+                rec.bases = bases
                 if brought && is_url(w.repo) { rec.lfs = lfs_pointers(mut c, w.user) }
             },
             .Err(e) => {
@@ -325,7 +328,7 @@ priv fn start_guest(w: Want, rt: str, parent: Option<std.log.SpanContext>) -> gu
 }
 
 /// The session's repository cloned into the workspace, and the guest told what to save.
-priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, scratch_root: str, parent: Option<std.log.SpanContext>, up: std.sync.Channel<Up>) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
+priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, scratch_root: str, parent: Option<std.log.SpanContext>, up: std.sync.Channel<Up>, mut bases: Vec<RepoBase>) -> str needs { linux.Sys, std.Log, runtime.Runtime, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Fs, std.tasks.Tasks } fails { Broke } {
     let sp = std.Log.span_at(.Info, "node.start", parent, "start.clone", [.Str(telemetry.RUNTIME, rt), .Str(telemetry.SESSION_ID, w.session)])
     defer sp.end()
     errdefer sp.mark_error()
@@ -335,7 +338,7 @@ priv fn start_clone(mut c: guesthost.Conn<runtime.Channel>, w: Want, rt: str, sc
     }
     let keep = KeepAt { root: w.keep_root.clone(), project: w.project.clone(), guest: w.keep_guest.clone(), path: w.keep_path.clone(), workspace: w.id.clone(), tokens: w.keep_tokens.clone(), clone_trace: w.clone_trace.clone() }
     // A project of several: each repository into `REPO/<name>` (several.blood). Of one: `REPO`.
-    let b = if w.repos.len() > 1 { bring_all(mut c, w, scratch_root, keep, up)? } else { bring_code(mut c, w.user, w.repo, scratch_root, keep)? }
+    let b = if w.repos.len() > 1 { bring_all(mut c, w, scratch_root, keep, up, mut bases)? } else { bring_code(mut c, w.user, w.repo, scratch_root, keep)? }
     c.keep(keep_of(w.user, if w.worktree.is_empty() { w.id.clone() } else { w.worktree.clone() }, w.epoch)) catch { e => fail guest_failed("telling ${w.id} what to save", e) }
     b
 }

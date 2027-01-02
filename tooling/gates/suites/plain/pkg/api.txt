@@ -2,6 +2,7 @@
 # Written by `gates.py lists --update plain`; read by `gates.py run plain`.
 api.a Last-Event-ID is a plain decimal that fits in a bigint
 api.a bearer key is taken only in its exact shape
+api.a client from before sessions of several reads their checkpoints and changes, and a session of one's say nothing new
 api.a code block, a bare link and an empty line are passed over, and nothing leaves none
 api.a first name is the prompt's first line of words, without Markdown's marks
 api.a known kind with a field every server writes missing, or of the wrong type, is broken; an unknown kind is unknown

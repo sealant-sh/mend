@@ -1,0 +1,305 @@
+namespace mend.server
+
+// The change of a session of several repositories (docs/blood-repositories.md, "4. As built").
+// Checkpoint N holds a commit for each repository, each in a repository of the server's of its
+// own, so a diff is each repository's in the session's order, every path under the repository's
+// name as the workspace lays it out: `git apply` at the top of the workspace takes it whole. One
+// the person removed is `gone` and said in the patch's opening lines, which `git apply` passes
+// over; so is what is at the top in no repository. One really refused refuses the whole diff,
+// by name, with the command for the others: a patch someone pipes into `git apply` must be
+// whole. A list of files gives what there is, with each repository's state.
+
+/// One repository's part of a change of a session of several.
+priv struct Part {
+    name: str
+    /// `made`, `gone`, `refused` or `making`.
+    state: str
+    why: str = ""
+    /// Of one made: the server's repository, the commit it is from (or the empty tree), and its
+    /// row.
+    dir: str = ""
+    base: str = ""
+    row: Option<store.CheckpointRow> = .None
+}
+
+/// A change of a session of several: the checkpoint, its parts in the session's order, what its
+/// capture held beside the repositories (with no repository asked for), what it is behind, and
+/// whether one repository alone was asked for.
+priv struct SeveralEnds {
+    n: i64
+    parts: Vec<Part>
+    beside: store.Beside
+    behind: str
+    alone: bool
+}
+
+/// The commit repository `position` of session `id` started from: as its node said, or before it
+/// said, HEAD at the repository's first checkpoint made; "" for neither.
+priv fn start_of(id: str, position: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let said = store.base_of(id, position)?
+    if !said.is_empty() { return said }
+    first_head(id, position)?
+}
+
+/// The ends of session `c`'s change the request names (`?turn=`, `?checkpoint=`,
+/// `?repository=`), or the answer that says why there is none. With none named, a patch
+/// (`settled` false) is of the newest checkpoint whose every row is made or gone, so it is whole;
+/// a list of files (`settled`) is of the newest with no row still to derive, whatever each came
+/// to, so one repository refused at every later turn never keeps the others' files old.
+priv fn several_ends(c: store.ChangeOf, req: http.Request, r: Repos, settled: bool = false) -> Result<SeveralEnds, http.Outcome> needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let names = store.session_repo_names(c.id)?
+    let only = query_param(req, "repository")
+    let positions: Vec<i64> = []
+    for i in 0u64..names.len() {
+        if only.is_empty() || names[i] == only { positions.push((i + 1).to_i64()) }
+    }
+    if positions.is_empty() { return .Err(error_reply(404, "no_repository", "the session has no repository of that name; its repositories are ${std.text.join(names, ", ")}")) }
+    let turn = query_param(req, "turn")
+    let checkpoint = query_param(req, "checkpoint")
+    let n: i64 = 0
+    let before: i64 = 0
+    let behind = ""
+    let turn_no: i64 = 0
+    if !checkpoint.is_empty() {
+        if !turn.is_empty() { return .Err(error_reply(400, "invalid", "?turn= and ?checkpoint= are not taken together")) }
+        let .Some(x) = query_number(checkpoint) else { return .Err(error_reply(400, "invalid", "?checkpoint= takes a checkpoint's number")) }
+        if store.checkpoint_rows(c.id, x)?.is_empty() { return .Err(error_reply(404, "no_checkpoint", "the session has no checkpoint $x")) }
+        n = x
+    } else if !turn.is_empty() {
+        let .Some(t) = query_number(turn) else { return .Err(error_reply(400, "invalid", "?turn= takes a turn's number")) }
+        let points = store.turn_points(c.id)?
+        let .Some(p) = points.find { p => p.ordinal == t } else { return .Err(error_reply(404, "not_found", "the session has no turn $t")) }
+        if p.checkpoint_n == 0 {
+            if p.phase != "settled" { return .Err(error_reply(409, "running", "turn $t has not ended: its checkpoint is made when it does")) }
+            let why = if p.checkpoint_why.is_empty() { "its workspace saved nothing when it ended" } else { p.checkpoint_why.clone() }
+            return .Err(error_reply(404, "no_checkpoint", "turn $t has no checkpoint: $why"))
+        }
+        let (b, this) = store.turn_span(c.id, t)?
+        n = this
+        before = b
+        turn_no = t
+    } else {
+        let (newest, whole) = store.newest_whole(c.id, positions)?
+        if newest == 0 { return .Err(error_reply(404, "no_checkpoint", "the session has no checkpoint yet: the end of its first turn makes one")) }
+        if settled {
+            let done = store.newest_settled(c.id, positions)?
+            n = if done == 0 { newest } else { done }
+            if done > 0 && newest != done { behind = "checkpoint $newest is still being made; this is checkpoint $done" }
+        } else {
+            n = if whole == 0 { newest } else { whole }
+            if whole > 0 && newest != whole { behind = "checkpoint $newest ${not_whole_words(c.id, newest, positions)?}; this is checkpoint $whole" }
+        }
+    }
+    let parts: Vec<Part> = []
+    let beside = store.Beside {}
+    let rows = store.checkpoint_rows(c.id, n)?
+    for row in rows {
+        if (row.state == "made" || row.state == "gone") && beside.named.is_empty() && !row.beside.is_empty() {
+            beside = store.Beside { named: row.beside.clone(), more: row.beside_more, cut: row.beside_cut }
+        }
+        if !positions.contains(row.repository) { continue }
+        let name = row.repository_name.clone()
+        if row.state == "gone" {
+            parts.push(Part { name, state: "gone", why: row.why.clone() })
+            continue
+        }
+        if row.state == "refused" {
+            parts.push(Part { name, state: "refused", why: row.why.clone() })
+            continue
+        }
+        if row.state != "made" {
+            parts.push(Part { name, state: "making", why: row.why.clone() })
+            continue
+        }
+        let dir = repo_of_checkpoint(r, c.project_id, row)
+        // From the checkpoint before the turn when there is one, else the repository's start; one
+        // that was gone then and is back is against its start.
+        let from = ""
+        if before > 0 {
+            let b = store.checkpoint_of(c.id, before, row.repository)?
+            match b {
+                .Some(x) => {
+                    if x.state == "made" { from = x.commit_id.clone() }
+                    else if x.state == "refused" {
+                        parts.push(Part { name, state: "refused", why: "its checkpoint before turn $turn_no could not be made: ${x.why}" })
+                        continue
+                    } else if x.state != "gone" { return .Err(error_reply(503, "making", "$name's checkpoint before turn $turn_no is not made yet; try again in a moment")) }
+                },
+                .None => {},
+            }
+        }
+        let start = if from.is_empty() { start_of(c.id, row.repository)? } else { from }
+        let algo = algo_named(row.algo)
+        let base = if start.is_empty() { gitdata.hex(gitdata.object_id(algo, .Tree, []).view_of()) } else { start.clone() }
+        if !start.is_empty() {
+            let has = gitrepo.run(r.git, dir, ["cat-file", "-e", "--end-of-options", "$base^{commit}"], "", 4_096, [])
+            // That repository's alone: the others go on.
+            if !has.ok() {
+                parts.push(Part { name: name.clone(), state: "refused", why: "the commit $name started from (${base[0..std.num.min(base.len(), 12)]}) is not in its repository any more" })
+                continue
+            }
+        }
+        parts.push(Part { name, state: "made", dir, base, row: .Some(row.clone()) })
+    }
+    .Ok(SeveralEnds { n, parts, beside: if only.is_empty() { beside } else { store.Beside {} }, behind, alone: !only.is_empty() })
+}
+
+/// Why checkpoint `n` of session `id` is not whole, of repositories `positions`.
+priv fn not_whole_words(id: str, n: i64, positions: Vec<i64>) -> str needs { sql.Db } fails { sql.Error } {
+    for row in store.checkpoint_rows(id, n)? {
+        if !positions.contains(row.repository) { continue }
+        if row.state == "refused" { return "is refused for ${row.repository_name}: ${row.why}" }
+    }
+    "is still being made"
+}
+
+/// The lines before a patch of several, which `git apply` passes over: each repository that has
+/// no changes here, and what is in no repository.
+priv fn opening_lines(e: SeveralEnds) -> str {
+    let out = ""
+    for p in e.parts { if p.state == "gone" { out.push("${p.why}.\n") } }
+    let named: Vec<str> = []
+    for l in e.beside.named.lines() { if !l.is_empty() { named.push(l.clone()) } }
+    let words = capture.git.beside_words(named, e.beside.more.to_u64(), e.beside.cut)
+    if !words.is_empty() { out.push("$words.\n") }
+    if !out.is_empty() { out.push("\n") }
+    out
+}
+
+/// The refusal of a patch of several with a repository refused or still being made, by name, with
+/// the command for each of the others; `None` when every part is made or gone. With `only`, of
+/// that repository alone: one file's diff is never refused for another repository's fault.
+priv fn not_whole(c: store.ChangeOf, e: SeveralEnds, only: str = "") -> Option<http.Outcome> {
+    for p in e.parts {
+        if !only.is_empty() && p.name != only { continue }
+        if p.state != "refused" && p.state != "making" { continue }
+        let others: Vec<str> = []
+        for q in e.parts { if q.state == "made" { others.push("`${api.diff_repository_command(c.id, q.name)}` reads ${q.name}'s alone") } }
+        let rest = if others.is_empty() || e.alone { "" } else { "; ${std.text.join(others, ", ")}" }
+        if p.state == "refused" { return .Some(error_reply(409, "refused", "${p.name}'s checkpoint ${e.n} could not be made: ${p.why}$rest")) }
+        return .Some(error_reply(503, "making", "${p.name}'s checkpoint ${e.n} is being made; try again in a moment$rest"))
+    }
+    .None
+}
+
+/// The answer of a change of several, with the checkpoint it was read at.
+priv fn several_reply(move resp: http.Response, e: SeveralEnds) -> http.Outcome {
+    let r = resp.with_header("X-Mend-Checkpoint", "${e.n}")
+    .Reply(if e.behind.is_empty() { r } else { r.with_header("X-Mend-Behind", e.behind) })
+}
+
+/// `GET /sessions/{id}/diff` of a session of several: every repository's, or with `?path=` one
+/// file's (`<name>/<path>`, or its own path with `?repository=`).
+pub fn several_diff(git: gitrepo.Git, c: store.ChangeOf, r: Repos, req: http.Request) -> http.Outcome needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    // One file's diff reads the checkpoint the list of files does, so a file it lists opens.
+    let one_file = query_bytes(req, "path").is_some()
+    let e = match move several_ends(c, req, r, one_file)? {
+        .Ok(x) => x,
+        .Err(refusal) => return refusal,
+    }
+    let g = git
+    if query_bytes(req, "path") is .Some(path) {
+        let (name, rest) = path_part(e, path)
+        // Only the path's repository matters.
+        if not_whole(c, e, name) is .Some(refusal) { return refusal }
+        let .Some(p) = e.parts.find { p => p.name == name && p.state == "made" } else { return error_reply(404, "no_file", "the change does not touch that file") }
+        let .Some(row) = p.row else { return error_reply(404, "no_file", "the change does not touch that file") }
+        g.timeout_ms = DIFF_TIMEOUT_MS
+        let one = Ends { dir: p.dir.clone(), base: p.base.clone(), to: row.clone(), behind: e.behind.clone() }
+        return file_diff(g, one, rest, if e.alone { "" } else { "${p.name}/" })
+    }
+    if not_whole(c, e) is .Some(refusal) { return refusal }
+    let out = std.bytes.Bytes.new()
+    out.push_str(opening_lines(e))
+    let deadline = now_ms() + DIFF_TIMEOUT_MS
+    for p in e.parts {
+        if p.state != "made" { continue }
+        let .Some(row) = p.row else { continue }
+        let left = DIFF_MAX - std.num.min(DIFF_MAX, out.len())
+        let now = now_ms()
+        if left == 0 { return error_reply(413, "too_large", "the diff is more than ${DIFF_MAX / 1_048_576} MiB, more than the server gives; land the change and read it with git") }
+        if now >= deadline { return error_reply(503, "too_slow", "the diff took more than ${DIFF_TIMEOUT_MS / 1_000} s to make, more than the server gives; land the change and read it with git") }
+        g.timeout_ms = deadline - now
+        let args: Vec<str> = ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index"]
+        if !e.alone {
+            args.push("--src-prefix=a/${p.name}/")
+            args.push("--dst-prefix=b/${p.name}/")
+        }
+        for a in ["--end-of-options", p.base.clone(), row.commit_id.clone(), "--"] { args.push(a.clone()) }
+        let d = gitrepo.run(g, p.dir, args.view_of(), "", left, [])
+        if d.code == -2 { return error_reply(413, "too_large", "the diff is more than ${DIFF_MAX / 1_048_576} MiB, more than the server gives; land the change and read it with git") }
+        if d.code == -1 { return error_reply(503, "too_slow", "the diff took more than ${DIFF_TIMEOUT_MS / 1_000} s to make, more than the server gives; land the change and read it with git") }
+        if !d.ok() { return error_reply(503, "unavailable", "the server's git could not make ${p.name}'s diff: ${d.why()}") }
+        out.push_bytes(d.out.view_of())
+    }
+    several_reply(http.Response.bytes(200, out.into_vec()).with_content_type("text/x-diff"), e)
+}
+
+/// The repository a file's path is in, and the path in it: the path's first name, unless one
+/// repository was asked for.
+priv fn path_part(e: SeveralEnds, path: Vec<u8>) -> (str, Vec<u8>) {
+    if e.alone { return (if e.parts.is_empty() { "" } else { e.parts[0].name.clone() }, path.clone()) }
+    let cut = path.index_of('/') ?? path.len()
+    (std.text.from_utf8_lossy(path[0..cut]), if cut < path.len() { path[cut + 1..].to_vec() } else { [] })
+}
+
+/// `path` under repository `name`'s directory, as the workspace lays it out.
+priv fn under(name: str, path: str) -> str { if path.is_empty() { "" } else { "$name/$path" } }
+
+priv fn under_hex(name: str, hex: str) -> str { if hex.is_empty() { "" } else { "${std.enc.hex_str(std.bytes.of_str("$name/").view_of())}$hex" } }
+
+/// `GET /sessions/{id}/change` of a session of several: the files of each repository made, each
+/// with its repository, and every repository's state; never a refusal for one that is not made.
+pub fn several_change(git: gitrepo.Git, c: store.ChangeOf, r: Repos, req: http.Request) -> http.Outcome needs { sql.Db, std.sys.Process, std.sys.Fs, std.sys.Random } fails { sql.Error } {
+    let e = match move several_ends(c, req, r, true)? {
+        .Ok(x) => x,
+        .Err(refusal) => return refusal,
+    }
+    let files: Vec<api.ChangedFile> = []
+    let cut = false
+    let states: Vec<api.RepositoryChange> = []
+    for p in e.parts {
+        states.push(api.RepositoryChange { repository: p.name.clone(), state: p.state.clone(), why: p.why.clone() })
+        if p.state != "made" { continue }
+        let .Some(row) = p.row else { continue }
+        let one = Ends { dir: p.dir.clone(), base: p.base.clone(), to: row.clone(), behind: "" }
+        let (fs, was_cut) = match change_files_of(git, one) {
+            .Ok(x) => x,
+            .Err(refusal) => return refusal,
+        }
+        if was_cut { cut = true }
+        for f in fs {
+            if files.len() >= CHANGE_FILES_MAX {
+                cut = true
+                break
+            }
+            let x = f.clone()
+            x.repository = p.name.clone()
+            if !e.alone {
+                x.path = under(p.name, f.path)
+                x.path_hex = under_hex(p.name, f.path_hex)
+                x.old_path = under(p.name, f.old_path)
+                x.old_path_hex = under_hex(p.name, f.old_path_hex)
+            }
+            files.push(x)
+        }
+    }
+    let named: Vec<str> = []
+    for l in e.beside.named.lines() { if !l.is_empty() { named.push(l.clone()) } }
+    let list = api.ChangeList {
+        checkpoint: if e.n < 0 { 0 } else { e.n.to_u64() }, files, cut, behind: e.behind.clone(),
+        repositories: states, beside: named, beside_more: if e.beside.more > 0 { .Some(e.beside.more.to_u64()) } else { .None }, beside_cut: if e.beside.cut { .Some(true) } else { .None },
+    }
+    several_reply(http.Response.json(200, list), e)
+}
+
+/// `GET /sessions/{id}/checkpoints` of a session of several: a row for each repository of each
+/// checkpoint, and where each repository started.
+pub fn several_checkpoints(rows: Vec<store.CheckpointRow>, id: str) -> api.CheckpointList needs { sql.Db } fails { sql.Error } {
+    let out: Vec<api.Checkpoint> = []
+    for row in rows { out.push(checkpoint_view(row)) }
+    let bases: Vec<api.RepositoryBase> = []
+    let names = store.session_repo_names(id)?
+    for i in 0u64..names.len() { bases.push(api.RepositoryBase { repository: names[i].clone(), commit: store.base_of(id, (i + 1).to_i64())? }) }
+    api.CheckpointList { base: "", checkpoints: out, bases }
+}

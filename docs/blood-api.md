@@ -96,7 +96,8 @@ shape in `pkg/api/src/events.blood`, and `api.read_event` reads one.
 - The server reads a stream's events at most 256 and at most 1 MiB at a time, cut in the query;
   one event larger than that comes alone and whole.
 - What changes besides turns is on the record too, each written in the transaction that changed
-  it, once: `save.settled` (a stop's final save saved or not), `checkpoint.made`,
+  it, once: `save.settled` (a stop's final save saved or not), `checkpoint.made` (with its
+  `repository` for a session of several),
   `landing.started` and `landing.ended` (however the landing ended: the server's own steps, the
   node's word on its mark, or a machine that was lost), `pull_request.changed` (a pull request on
   GitHub, or a merge request on GitLab, as its `forge` says: made, refused, failed, being merged, or
@@ -270,6 +271,15 @@ How it holds:
   dropped. It is read from the same checkpoint as `diff`, with the same answers when there is none.
   When git's list of the files is more than 16 MiB it is `413 too_large` in words, never a change
   with no files.
+- A session of several repositories has a checkpoint row for each repository, each with
+  `repository`, and `bases` for where each started (docs/blood-repositories.md, "4. As built").
+  Its `diff` is each repository's, every path under the repository's name, so `git apply` at the
+  top of the workspace takes it, opening with lines `git apply` passes over: each repository
+  `gone` (not in the workspace when it was saved) and the files in no repository. A repository
+  really refused refuses the whole diff in words, with the command for the others. Its `change`
+  gives what there is, each file with its `repository`, every repository's state in
+  `repositories`, and `beside`. `?repository=NAME` is one repository's alone, with its own paths;
+  `404 no_repository` for a name the session has none of.
 - `GET /sessions/{id}/diff?path=` is one file's diff, at most 1 MiB (`413 too_large` past it: too
   large to show), by its path as the change lists it, percent-encoded; a renamed file's old path
   comes with it. A path that is not UTF-8 is `400 path_not_text`: the server's git takes text, and

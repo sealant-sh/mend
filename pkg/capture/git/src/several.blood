@@ -1,0 +1,120 @@
+namespace capture.git
+
+// A session of several repositories saves its whole top directory as one capture: each
+// repository at `<name>/`, beside the note and the links Mend writes there
+// (docs/blood-repositories.md, "4. As built"). What a checkpoint of one repository reads of it,
+// and what else is there, in no repository.
+
+/// Where the top directory of a session of several is in its workspace: what Mend's links point
+/// under.
+pub const SEVERAL_TOP: str = "/workspace/repo"
+
+/// Where repository `name` is in a capture's top directory.
+@derive(Eq, Show)
+pub enum RepoRoot {
+    /// Its directory, to derive from as from a root.
+    Dir { key: capture.format.Key }
+    /// Nothing of that name: the person removed it.
+    Missing
+    /// A file or a symlink of that name: not the repository, and never followed.
+    NotDir
+}
+
+/// Repository `name` in the top directory `top`: only ever a real directory.
+pub fn repository_root(top: capture.format.Key, name: str) -> RepoRoot needs { Objects } fails { Failure } {
+    let entries = read_dir(top)?
+    let .Some(e) = find_entry(entries.view_of(), std.bytes.of_str(name).view_of()) else { return .Missing }
+    if e.kind != .Dir { return .NotDir }
+    match e.tree() {
+        .Some(k) => .Dir { key: k },
+        .None => .NotDir,
+    }
+}
+
+/// The most paths beside the repositories a checkpoint names.
+pub const BESIDE_NAMED: u64 = 20
+/// The most entries the walk of what is beside them reads: past it, the count says "or more".
+pub const BESIDE_WALK: u64 = 10_000
+
+/// The files at the top of a session of several that are in none of its repositories, and not
+/// Mend's own: saved, but in no checkpoint, so no diff shows them and no landing takes them.
+@derive(Eq, Show)
+pub struct Beside {
+    /// Their paths as a person reads them, in the walk's order, at most `BESIDE_NAMED`.
+    pub named: Vec<str> = []
+    /// How many more there are.
+    pub more: u64 = 0
+    /// The walk stopped at `BESIDE_WALK` entries: there may be more than `more`.
+    pub cut: bool = false
+}
+
+/// The names Mend writes at the top itself: the note, its link, and the list of its links (with
+/// the one it writes while it makes them).
+pub fn mend_top_name(name: [u8]) -> bool {
+    for n in ["AGENTS.md", "CLAUDE.md", ".mend-links", ".mend-links.new"] {
+        if std.bytes.eq(name, std.bytes.of_str(n).view_of()) { return true }
+    }
+    false
+}
+
+/// Whether the symlink at `path` (from the top) pointing at `target` is one of Mend's links: one
+/// in `.claude/commands/`, `.claude/skills/` or `.agents/skills/`, to somewhere inside one of the
+/// repositories `names`. The agent's own links, and any other, are the person's.
+pub fn mend_link(path: [u8], target: [u8], names: Vec<str>) -> bool {
+    let p = std.text.from_utf8_lossy(path)
+    let under = p.starts_with(".claude/commands/") || p.starts_with(".claude/skills/") || p.starts_with(".agents/skills/")
+    if !under || p.split("/").len() != 3 { return false }
+    let t = std.text.from_utf8_lossy(target)
+    for n in names {
+        let inside = "$SEVERAL_TOP/$n/"
+        if t.starts_with(inside) && !t.contains("/../") && !t.ends_with("/..") { return true }
+    }
+    false
+}
+
+/// What is beside the repositories `names` in the top directory `top`.
+pub fn beside(top: capture.format.Key, names: Vec<str>) -> Beside needs { Objects } fails { Failure } {
+    let out = Beside {}
+    let seen: u64 = 0
+    // Directories to read, with their paths from the top: a level at a time, in one ask each.
+    let level: Vec<(capture.format.Key, Vec<u8>)> = [(top, [])]
+    while !level.is_empty() {
+        let keys: Vec<capture.format.Key> = []
+        for (k, _) in level { keys.push(k) }
+        let dirs = read_dirs(keys)?
+        let next: Vec<(capture.format.Key, Vec<u8>)> = []
+        for i in 0..dirs.len() {
+            let at = level[i].1.clone()
+            for e in dirs[i] {
+                seen += 1
+                if seen > BESIDE_WALK {
+                    out.cut = true
+                    return out
+                }
+                if at.is_empty() && (mend_top_name(e.name.view_of()) || names.contains(std.text.from_utf8_lossy(e.name.view_of()))) { continue }
+                let path = join(at.view_of(), e.name.view_of())
+                match e.kind {
+                    .Dir => if e.tree() is .Some(child) { next.push((child, path)) },
+                    .Symlink => if !mend_link(path.view_of(), e.target.view_of(), names) { note_beside(mut out, path) },
+                    .File => note_beside(mut out, path),
+                }
+            }
+        }
+        level = next
+    }
+    out
+}
+
+priv fn note_beside(mut b: Beside, path: Vec<u8>) {
+    if b.named.len() < BESIDE_NAMED { b.named.push(shown(path.view_of())) } else { b.more += 1 }
+}
+
+/// The words for what is beside the repositories, as a patch's opening lines and a list's note
+/// say them; "" for nothing.
+pub fn beside_words(named: Vec<str>, more: u64, cut: bool) -> str {
+    if named.is_empty() { return "" }
+    let list = std.text.join(named, ", ")
+    let rest = if more > 0 || cut { " and ${more}${if cut { " or more" } else { "" }} more" } else { "" }
+    let one = named.len() == 1 && more == 0 && !cut
+    "${if one { "This file is" } else { "These files are" }} in no repository, so no diff shows ${if one { "it" } else { "them" }} and no landing takes ${if one { "it" } else { "them" }}: $list$rest"
+}

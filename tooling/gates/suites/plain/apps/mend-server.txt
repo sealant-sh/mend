@@ -31,6 +31,7 @@ mend.server.a node's word ends only its own terminals, and activity is an attach
 mend.server.a node's word is said to its viewer in its own words, never as a terminal the server lost
 mend.server.a node's word of a shell's end on its channel ends a terminal nobody is attached to, and only notes it for one a viewer has, which its relay ends once with its bytes
 mend.server.a part of an export's bundle is written only whole, within the bound, and with room left on the disk
+mend.server.a patch of several opens with each repository that has no changes and what is in no repository, in lines git apply passes over
 mend.server.a path that is not UTF-8 is shown, its bytes kept in hex, never dropped
 mend.server.a policy's hosts are checked as the proxy checks them, and kept normalized
 mend.server.a project's network policy shows as stored, and hosts that do not read are said, never shown as none
@@ -103,6 +104,7 @@ mend.server.git cut short at the bound is a cut list; output git does not write 
 mend.server.git's list of a real change past a small bound comes back as 413, not as no files
 mend.server.health says the server's version and the node that is connected
 mend.server.mend shell's own terminal is read from the line of what it opened, not from a detached one it names first
+mend.server.one file's diff is refused only for its own repository's fault, and a whole patch for any
 mend.server.one person has at most DIFF_EACH diffs made at once, and everyone together DIFF_SLOTS
 mend.server.readyz is ready only when the database answers and the lease is held
 mend.server.records the feeder could not write go back before later ones, within the bound
@@ -122,6 +124,7 @@ mend.server.the model catches a viewer's going that drops the attach on its way
 mend.server.the model catches an attach whose node dialed and that never lapses
 mend.server.the model catches an attach's lost connection that marks the terminal refused, which ends it when the viewer there goes
 mend.server.the pattern a test searches for the Git token with holds none of the token's forms, and matches each
+mend.server.the project's first repository keeps the project's repository, each other one has its own, and the sweep reads whose each is
 mend.server.the repositories cloned with no login are one binding for each host and port, each repository once
 mend.server.the server's db tests use the test database only in a run CI or gates.py started, and say why otherwise
 mend.server.the smallest frames are taken at most a turn's worth at a time, the rest left whole for the next

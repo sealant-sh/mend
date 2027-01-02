@@ -183,7 +183,7 @@ priv fn with_login(cmd: Cmd, secret: std.Redacted<str>, verbose: bool = false) -
             .EnvSecretReady { project, name, moves, rule } => env_set_secret(mut io, at, project, name, secret, moves, rule)?,
             .EnvRemove { project, name } => env_remove(mut io, at, project, name)?,
             .EnvLoad { project, file, secrets, all_secret, yes, skip, rename, skip_unread, moves, variables } => env_load(mut io, at, project, file, LoadChoices { secrets: secrets.clone(), all_secret, skip: skip.clone(), rename: rename.clone(), skip_unread, moves: moves.clone(), variables: variables.clone() }, yes)?,
-            .Diff { session, turn, checkpoint } => diff(mut io, at, session, turn, checkpoint)?,
+            .Diff { session, turn, checkpoint, repository } => diff(mut io, at, session, turn, checkpoint, repository)?,
             .Checkpoints { session, json } => checkpoints(mut io, at, session, json)?,
             .Shell { session, attach, terminal, list, close } => shell(mut io, at, session, attach, terminal, list, close)?,
             .Land { session, name, json, wait, pr, base, title, body } => {
@@ -667,9 +667,11 @@ priv fn saves(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 needs { s
 }
 
 /// `mend diff`.
-priv fn diff(mut io: Io, at: Endpoint, wanted: str, turn: str, checkpoint: str = "") -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
+priv fn diff(mut io: Io, at: Endpoint, wanted: str, turn: str, checkpoint: str = "", repository: str = "") -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock } fails { Trouble, Done } {
     let (session, short) = find_session(mut io, at, wanted)?
-    let path = if !checkpoint.is_empty() { "${api.Route.Diff.path_for(session.id)}?checkpoint=$checkpoint" } else if turn.is_empty() { api.Route.Diff.path_for(session.id) } else { "${api.Route.Diff.path_for(session.id)}?turn=$turn" }
+    let which = if !checkpoint.is_empty() { "?checkpoint=$checkpoint" } else if turn.is_empty() { "" } else { "?turn=$turn" }
+    let one = if repository.is_empty() { "" } else { "${if which.is_empty() { "?" } else { "&" }}repository=$repository" }
+    let path = "${api.Route.Diff.path_for(session.id)}$which$one"
     let (status, bytes) = call_raw(mut io, at, .Get, path, "")?
     // A turn that just ended has its checkpoint on the way: it is waited for, not refused.
     let deadline = now_ms() + DIFF_WAIT_MS
@@ -691,14 +693,36 @@ priv fn diff(mut io: Io, at: Endpoint, wanted: str, turn: str, checkpoint: str =
         if turn.is_empty() && checkpoint.is_empty() {
             // Whose and when: the newest checkpoint made, and one that is not yet.
             let list = (try call_json<api.CheckpointList>(mut io, at, .Get, api.Route.Checkpoints.path_for(session.id), "", 200)).ok()
-            if list is .Some(l) && l.checkpoints.len() > 0 {
-                let newest = l.checkpoints[l.checkpoints.len() - 1]
-                if newest.state != "made" { say("checkpoint ${newest.n} is ${if newest.state == "refused" { "refused (${clean_text(newest.why)})" } else { "still being made" }}: this is the change as of the one before it") }
+            if list is .Some(l) {
+                let behind = behind_words(l, repository)
+                if !behind.is_empty() { say(behind) }
             }
         }
         return 0
     }
     fail trouble_of(Reply { status, body: std.text.from_utf8_lossy(bytes.view_of()) })
+}
+
+/// What `mend diff` says after the change when the newest checkpoint of `l` is not made (of
+/// repository `repository` alone, when it names one): each row of it that is not made or gone, by
+/// its repository's name for a session of several; "" when there is none.
+pub fn behind_words(l: api.CheckpointList, repository: str) -> str {
+    if l.checkpoints.is_empty() { return "" }
+    let n = l.checkpoints[l.checkpoints.len() - 1].n
+    let said: Vec<str> = []
+    let several = false
+    for c in l.checkpoints {
+        if c.n != n || c.state == "made" || c.state == "gone" { continue }
+        if !repository.is_empty() && c.repository != repository { continue }
+        let what = if c.state == "refused" { "refused (${clean_text(c.why)})" } else { "still being made" }
+        if c.repository.is_empty() { said.push(what) } else {
+            several = true
+            said.push("${clean_text(c.repository)}'s is $what")
+        }
+    }
+    if said.is_empty() { return "" }
+    if !several { return "checkpoint $n is ${said[0]}: this is the change as of the one before it" }
+    "checkpoint $n is not whole: ${std.text.join(said, "; ")}. This is the change as of an earlier one"
 }
 
 /// How long `mend diff` waits for a checkpoint on its way.
@@ -717,16 +741,20 @@ priv fn checkpoints(mut io: Io, at: Endpoint, wanted: str, json: bool) -> u8 nee
         return 0
     }
     if !l.base.is_empty() { out_text("started from ${l.base[0..std.num.min(12, l.base.len())]}\n") }
+    for b in l.bases { if !b.commit.is_empty() { out_text("${clean_text(b.repository)} started from ${b.commit[0..std.num.min(12, b.commit.len())]}\n") } }
     for c in l.checkpoints {
         let what = match c.made_by { "turn" => "turn ${c.turn}", "final" => "final save", _ => "landing" }
         let state = match c.state {
             "made" => c.commit[0..std.num.min(12, c.commit.len())].clone(),
             "refused" => "refused: ${clean_text(c.why)}",
+            "gone" => clean_text(c.why),
             _ => if c.why.is_empty() { "being made" } else { "being made (last try: ${clean_text(c.why)})" },
         }
         let on = if c.head.is_empty() { "on no commit" } else if c.branch.starts_with("refs/heads/") { "on ${clean_text(c.branch.replace("refs/heads/", ""))} ${c.head[0..std.num.min(8, c.head.len())]}" } else { "on detached ${c.head[0..std.num.min(8, c.head.len())]}" }
         let extra = if c.foreign_count > 0 { " · ${c.foreign_count} files not run through their own filter" } else { "" }
-        out_text("${c.n}\t$what\t$state\t$on$extra\n")
+        // A session of several has a row for each repository, by its name.
+        let of = if c.repository.is_empty() { "" } else { "${clean_text(c.repository)}\t" }
+        out_text("${c.n}\t$of$what\t$state\t$on$extra\n")
     }
     0
 }
