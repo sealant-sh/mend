@@ -150,3 +150,83 @@ test "a list's feed stays open through every stream's access check, and ends the
         assert removed && then == 1 && ada_on && carol_gone
     }
 }
+
+test "Hub.end_access closes all streams of an organization when person is empty, and matches nothing when both are empty" {
+    provide { std.sys.Host, Hub.Memory } {
+        let alice = access.Actor { person: "p-alice", org: "org-a", role: .Owner, via: .Key, credential: "key:1" }
+        let bob = access.Actor { person: "p-bob", org: "org-a", role: .Member, via: .Browser, credential: "web:2" }
+        let carol = access.Actor { person: "p-carol", org: "org-b", role: .Owner, via: .Key, credential: "key:3" }
+        let f_alice = Hub.open(1, 1, "s1", 0, 100, alice) ?? 0
+        let f_bob = Hub.open_feed(2, 1, "c1", 100, bob) ?? 0
+        let f_carol = Hub.open(3, 1, "s2", 0, 100, carol) ?? 0
+        assert f_alice > 0 && f_bob > 0 && f_carol > 0
+        // Empty person + empty org + empty credential matches nothing.
+        assert Hub.end_access("", "", "") == 0
+        // Empty person + org-a closes both Alice's and Bob's streams, leaving Carol's open.
+        assert Hub.end_access("", "org-a", "") == 2
+        assert drained(f_alice) is .None && drained(f_bob) is .None && drained(f_carol) is .Some(_)
+        // Empty org + Carol's person closes Carol's stream.
+        assert Hub.end_access("p-carol", "", "") == 1
+        assert drained(f_carol) is .None
+    }
+}
+
+@tag("db")
+@timeout(ms: 120_000)
+test "deleted sessions and deleted projects deny terminals, SSH and interrupts, and end live terminals" {
+    provide { std.sys.Host, ossl.Sys, Hub.Memory, std.Log.Null } {
+        let .Some(url) = server_database_url("deleted sessions deny terminals and interrupts") else {
+            assert server_database_unset()
+            return
+        }
+        let base = store.pg_config(url)?
+        let db = store.scratch_name()?
+        let config = store.create_scratch(base, db)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = store.migrate()?
+                let ada = store.create_person("Ada", Vec.filled<u8>(32, 0x5a), "")?.id
+                let actor = store.actor_of_person(ada)? ?? fail sql.Error.NotFound
+                let p1 = (store.create_project(store.grant_as(ada, .CreateProject, "")? ?? fail sql.Error.NotFound, "p1", ["/tmp/p1"], false)? ?? fail sql.Error.NotFound).id
+                let s1 = (store.create_session(store.grant_as(ada, .CreateSession, p1)? ?? fail sql.Error.NotFound, p1, "s1")? ?? fail sql.Error.NotFound).id
+                let p2 = (store.create_project(store.grant_as(ada, .CreateProject, "")? ?? fail sql.Error.NotFound, "p2", ["/tmp/p2"], true)? ?? fail sql.Error.NotFound).id
+                let s2 = (store.create_session(store.grant_as(ada, .CreateSession, p2)? ?? fail sql.Error.NotFound, p2, "s2")? ?? fail sql.Error.NotFound).id
+                // Mint live terminal + SSH entries on both s1 and s2.
+                for (tid, sid, ssh) in [("t111111111111111", s1.clone(), false), ("t222222222222222", s1.clone(), true), ("t333333333333333", s2.clone(), false), ("t444444444444444", s2.clone(), true)] {
+                    let e = TermEntry { id: tid.clone(), session: sid.clone(), who: actor.clone(), cred: [], browser: false, node: "", inc: 1, opened_ms: 1, opened_at: "2027-01-02T00:00:00Z", ticket: [1], ticket_until_ms: 999_999_999_999, ssh }
+                    assert Hub.mint_terminal(e).is_ok()
+                    let spent = if ssh { Hub.spend_ssh_ticket(sid, [1], [], true, 2) } else { Hub.spend_ticket(sid, [1], [], true, 2) }
+                    assert spent is .Some(_)
+                }
+                assert recheck_terminals()? == 0
+                // Pre-capture a Steer grant on s1 before deleting s1.
+                let steer_s1 = store.grant_as(ada, .Steer, s1)? ?? fail sql.Error.NotFound
+                let del_s1 = store.grant_as(ada, .DeleteSession, s1)? ?? fail sql.Error.NotFound
+                let prev1 = store.delete_preview(del_s1, s1)? ?? fail sql.Error.NotFound
+                assert store.delete_session(del_s1, s1, prev1.code)? == store.Deleted.Done
+                // Deleted session denies OpenTerminal, OpenSsh, Steer, ReadSession and request_stop; DeleteSession still allows deleting_of.
+                assert store.ask(actor, .OpenTerminal, s1)? == .Err(access.Verdict.Hidden)
+                assert store.ask(actor, .OpenSsh, s1)? == .Err(access.Verdict.Hidden)
+                assert store.ask(actor, .Steer, s1)? == .Err(access.Verdict.Hidden)
+                assert store.ask(actor, .ReadSession, s1)? == .Err(access.Verdict.Hidden)
+                assert store.request_stop(steer_s1, s1)?.is_none()
+                let del_after = store.ask(actor, .DeleteSession, s1)?.ok() ?? fail sql.Error.NotFound
+                assert store.deleting_of(del_after, s1)? is .Some(_)
+                // recheck_terminals ends s1's terminal and SSH tunnel immediately, leaving s2's alive.
+                assert recheck_terminals()? == 2
+                // Deleting p2 denies s2's access and recheck_terminals ends s2's terminal and SSH tunnel.
+                let del_p2 = signed(ada, .DeleteProject, p2)?
+                let prev2 = store.project_deletion(del_p2)? ?? fail sql.Error.NotFound
+                assert store.delete_project(del_p2, prev2.code, true, "deleted")? is .Done { .. }
+                assert store.ask(actor, .OpenTerminal, s2)? == .Err(access.Verdict.Hidden)
+                assert store.ask(actor, .OpenSsh, s2)? == .Err(access.Verdict.Hidden)
+                assert store.ask(actor, .Steer, s2)? == .Err(access.Verdict.Hidden)
+                assert recheck_terminals()? == 2
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        store.drop_scratch(base, db)?
+        checked?
+    }
+}

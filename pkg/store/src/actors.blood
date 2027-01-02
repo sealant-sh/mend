@@ -105,7 +105,8 @@ pub fn target_of(a: access.Actor, act: access.Action, subject: str) -> access.Ta
         .Org => access.Target.Org { org: if subject.is_empty() { a.org.clone() } else { subject.clone() } },
         .Session => {
             if !is_uuid_text(subject) { return access.Target.Session { org: "", creator: "", shared: false, owner: "" } }
-            match sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, s.owner_id::text AS owner FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $subject::uuid".query_opt<SessionFacts>()? {
+            let live = sql.frag(if act == access.Action.DeleteSession { "" } else { " AND s.deleted_at IS NULL AND p.deleted_at IS NULL" })
+            match sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, s.owner_id::text AS owner FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $subject::uuid${live}".query_opt<SessionFacts>()? {
                 .Some(f) => access.Target.Session { org: f.org, creator: f.creator, shared: f.shared, owner: f.owner },
                 .None => access.Target.Session { org: "", creator: "", shared: false, owner: "" },
             }
@@ -214,7 +215,8 @@ priv fn target_in(tx: sql.Tx, a: access.Actor, act: access.Action, subject: str,
     match act.kind() {
         .Session => {
             if !is_uuid_text(subject) { return access.Target.Session { org: "", creator: "", shared: false, owner: "" } }
-            match tx.query_opt<SessionFacts>(sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, s.owner_id::text AS owner FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $subject::uuid ${share_p}")? {
+            let live = sql.frag(if act == access.Action.DeleteSession { "" } else { " AND s.deleted_at IS NULL AND p.deleted_at IS NULL" })
+            match tx.query_opt<SessionFacts>(sql"SELECT p.organization_id::text AS org, p.owner_id::text AS creator, p.shared, s.owner_id::text AS owner FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = $subject::uuid${live} ${share_p}")? {
                 .Some(f) => access.Target.Session { org: f.org, creator: f.creator, shared: f.shared, owner: f.owner },
                 .None => access.Target.Session { org: "", creator: "", shared: false, owner: "" },
             }

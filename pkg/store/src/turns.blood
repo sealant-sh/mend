@@ -201,7 +201,7 @@ pub fn request_stop(g: access.Grant, session_id: str, op: Option<Op> = .None) ->
     let act = g.action()
     if (act != access.Action.Steer && act != access.Action.StopSession) || g.subject() != session_id { return .None }
     sql.tx({ mut tx =>
-        let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid FOR UPDATE")?
+        let locked = tx.scalar_opt<str>(sql"SELECT id::text FROM sessions WHERE id = $session_id::uuid AND deleted_at IS NULL FOR UPDATE")?
         if locked is .None { return .None }
         if !hold(tx, g)? { return .None }
         if !claim_op(tx, g.person(), op, session_id)? { return .None }

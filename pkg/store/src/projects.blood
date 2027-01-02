@@ -27,7 +27,7 @@ pub fn create_project(g: access.Grant, name: str, repositories: Vec<str>, shared
     let owner = g.person()
     let org = g.org()
     sql.tx({ mut tx =>
-        if !hold(tx, g)? { return .None }
+        if !org_share_lock(tx, org)? || !hold(tx, g)? { return .None }
         let id = tx.scalar<str>(sql"INSERT INTO projects (owner_id, organization_id, name, shared) VALUES ($owner::uuid, $org::uuid, $name, $shared) RETURNING id::text")?
         let position: i64 = 0
         for url in repositories {

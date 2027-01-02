@@ -146,3 +146,118 @@ test "operator deletes an organization and is refused on the last remaining orga
         checked?
     }
 }
+
+@tag("db")
+test "organization deletion redacts private session titles and personal machine names for owners and all content for operators" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("organization deletion redaction") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, _, _) = held_session("n1")?
+                let _ = sql"UPDATE people SET operator = true WHERE id = $ada::uuid".exec()?
+                let bob = create_person("Bob", key_of(60), "")?
+                let bid = bob.id.clone()
+                let org2 = sql"SELECT organization_id::text FROM memberships WHERE person_id = $bid::uuid LIMIT 1".scalar<str>()?
+                let inv_g = grant_signed(bid, .Invite, "")? ?? fail sql.Error.NotFound
+                let cinv = key_of(61)
+                assert create_invitation(inv_g, .Member, 7, "carol", cinv.clone())? is .Some(_)
+                let .Joined { person: cid, .. } = accept_invitation_new(cinv, "Carol", "carol-redact", "hash-cr", .Some(key_of(62)), "k")? else { assert false; return }
+                let org_node = sql"INSERT INTO nodes (name, token_sha256, organization_id) VALUES ('org2-shared-box', decode(repeat('a1', 32), 'hex'), $org2::uuid) RETURNING id::text".scalar<str>()?
+                let carol_node = sql"INSERT INTO nodes (name, token_sha256, organization_id, owner_id) VALUES ('carols-secret-laptop', decode(repeat('a2', 32), 'hex'), $org2::uuid, $cid::uuid) RETURNING id::text".scalar<str>()?
+                let sh_proj = create_project(grant_as(bid, .CreateProject, "")? ?? fail sql.Error.NotFound, "shared-p", ["https://example.com/s.git"], true)? ?? fail sql.Error.NotFound
+                let sh_sess = create_session(grant_as(bid, .CreateSession, sh_proj.id)? ?? fail sql.Error.NotFound, sh_proj.id, "SHARED_TITLE_VISIBLE")? ?? fail sql.Error.NotFound
+                let _ = sql"INSERT INTO workspaces (session_id, node_id, inc, name) VALUES (${sh_sess.id}::uuid, $org_node, 1, 's-shared')".exec()?
+                let pr_proj = create_project(grant_as(cid, .CreateProject, "")? ?? fail sql.Error.NotFound, "private-p", ["https://example.com/p.git"], false)? ?? fail sql.Error.NotFound
+                let pr_sess = create_session(grant_as(cid, .CreateSession, pr_proj.id)? ?? fail sql.Error.NotFound, pr_proj.id, "PRIVATE_PROMPT_SECRET_XYZ")? ?? fail sql.Error.NotFound
+                let _ = sql"INSERT INTO workspaces (session_id, node_id, inc, name) VALUES (${pr_sess.id}::uuid, $carol_node, 1, 's-private')".exec()?
+                // Active turn on Carol's private session triggers Busy in both previews and 409 responses.
+                let t = p_queue_prompt(cid, pr_sess.id, "working")? ?? fail sql.Error.NotFound
+                let tid = t.id.clone()
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
+                let bg = grant_signed(bid, .DeleteOrg, "")? ?? fail sql.Error.NotFound
+                let op_r = grant_signed(ada, .OperatorRead, "")? ?? fail sql.Error.NotFound
+                let op_w = grant_signed(ada, .OperatorWrite, "")? ?? fail sql.Error.NotFound
+                // Org owner Bob sees his own shared session & org machine, never Carol's private title or personal machine.
+                let bp = org_deletion(bg)? ?? fail sql.Error.NotFound
+                let bp_unsaved = std.text.join(bp.unsaved, "\n")
+                assert !bp.busy.contains("PRIVATE_PROMPT_SECRET_XYZ") && bp.busy.contains("a private session")
+                assert !bp_unsaved.contains("PRIVATE_PROMPT_SECRET_XYZ") && !bp_unsaved.contains("carols-secret-laptop")
+                assert bp_unsaved.contains("a private session") && bp_unsaved.contains("a member's machine")
+                assert bp_unsaved.contains("SHARED_TITLE_VISIBLE") && bp_unsaved.contains("org2-shared-box")
+                for e in bp.each { assert !e.label.contains("PRIVATE_PROMPT_SECRET_XYZ") }
+                let .Busy { why: b_why } = delete_org(bg, bp.code, true, "deleted")? else { assert false; return }
+                assert !b_why.contains("PRIVATE_PROMPT_SECRET_XYZ") && b_why.contains("a private session")
+                // Operator Ada sees neither private nor shared titles or machine names (ADR 0003).
+                let op = operator_org_deletion(op_r, org2)? ?? fail sql.Error.NotFound
+                let op_unsaved = std.text.join(op.unsaved, "\n")
+                assert !op.busy.contains("PRIVATE_PROMPT_SECRET_XYZ") && !op.busy.contains("SHARED_TITLE_VISIBLE") && op.busy.contains("a session (")
+                assert !op_unsaved.contains("PRIVATE_PROMPT_SECRET_XYZ") && !op_unsaved.contains("SHARED_TITLE_VISIBLE")
+                assert !op_unsaved.contains("carols-secret-laptop") && !op_unsaved.contains("org2-shared-box")
+                for e in op.each { assert !e.label.contains("PRIVATE_PROMPT_SECRET_XYZ") && !e.label.contains("SHARED_TITLE_VISIBLE") }
+                let .Busy { why: op_why } = operator_delete_org(op_w, org2, op.code, true, "deleted")? else { assert false; return }
+                assert !op_why.contains("PRIVATE_PROMPT_SECRET_XYZ") && op_why.contains("a session (")
+                // Settle the turn and check Unsaved 409 payloads for both owner and operator.
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed' WHERE id = $tid::uuid".exec()?
+                let bp2 = org_deletion(bg)? ?? fail sql.Error.NotFound
+                let .Unsaved { what: b_what } = delete_org(bg, bp2.code, false, "deleted")? else { assert false; return }
+                let b_what_text = std.text.join(b_what, "\n")
+                assert !b_what_text.contains("PRIVATE_PROMPT_SECRET_XYZ") && !b_what_text.contains("carols-secret-laptop")
+                assert b_what_text.contains("SHARED_TITLE_VISIBLE") && b_what_text.contains("org2-shared-box")
+                let op2 = operator_org_deletion(op_r, org2)? ?? fail sql.Error.NotFound
+                let .Unsaved { what: op_what } = operator_delete_org(op_w, org2, op2.code, false, "deleted")? else { assert false; return }
+                let op_what_text = std.text.join(op_what, "\n")
+                assert !op_what_text.contains("PRIVATE_PROMPT_SECRET_XYZ") && !op_what_text.contains("SHARED_TITLE_VISIBLE")
+                assert !op_what_text.contains("carols-secret-laptop") && !op_what_text.contains("org2-shared-box")
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "deleted organization blocks stale-grant project, key, and approval creation and purges cleanly" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("deleted org blocks stale grants") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (_, _, _) = held_session("n1")?
+                let bob = create_person("Bob", key_of(70), "")?
+                let bid = bob.id.clone()
+                let org2 = sql"SELECT organization_id::text FROM memberships WHERE person_id = $bid::uuid LIMIT 1".scalar<str>()?
+                // Capture valid grants and waiting approvals before org2 is deleted.
+                let g_proj = grant_as(bid, .CreateProject, "")? ?? fail sql.Error.NotFound
+                let g_key = grant_signed(bid, .CreateKey, "")? ?? fail sql.Error.NotFound
+                let g_mach = grant_signed(bid, .PairMachine, "organization")? ?? fail sql.Error.NotFound
+                let g_appr = grant_signed(bid, .ApproveMachine, "")? ?? fail sql.Error.NotFound
+                let _ = start_machine_approval("MACH-9999", key_of(71), key_of(72), "late-box", "linux", "0.1", "127.0.0.1")?
+                let _ = start_approval("LOGN-9999", key_of(73), key_of(74), "late-cli")?
+                let bg = grant_signed(bid, .DeleteOrg, "")? ?? fail sql.Error.NotFound
+                let prev = org_deletion(bg)? ?? fail sql.Error.NotFound
+                assert delete_org(bg, prev.code, true, "deleted")? is .Done { .. }
+                // Every stale grant fails cleanly under org_share_lock / hold and inserts nothing.
+                assert create_project(g_proj, "ghost", ["https://example.com/g.git"], false)?.is_none()
+                assert create_key(g_key, key_of(75), "ghost-key", 30)?.is_none()
+                assert decide_machine_approval(g_mach, "MACH-9999", true, "late-box")?.is_none()
+                assert decide_approval(g_appr, "LOGN-9999", true, "late-cli", 30)?.is_none()
+                assert sql"SELECT count(*)::bigint FROM projects WHERE organization_id = $org2::uuid AND deleted_at IS NULL".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM access_keys WHERE organization_id = $org2::uuid AND revoked_at IS NULL".scalar<i64>()? == 0
+                assert sql"SELECT count(*)::bigint FROM nodes WHERE organization_id = $org2::uuid AND revoked_at IS NULL".scalar<i64>()? == 0
+                // Retention step 6c is not wedged.
+                assert purge_organization(org2)?
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

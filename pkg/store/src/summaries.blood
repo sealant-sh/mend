@@ -153,7 +153,8 @@ pub fn list_summaries(g: access.Grant, after: str, limit: i64) -> Option<Summary
             tx.query_as<SummaryRow>(sql"SELECT ${sql.frag(cols)} $from WHERE ${sees} AND s.deleted_at IS NULL ORDER BY s.created_at DESC, s.id DESC LIMIT $look")?
         } else {
             if !is_uuid_text(after) { return .Some(SummaryPage { rows: [], next: "", cursor }) }
-            tx.query_as<SummaryRow>(sql"SELECT ${sql.frag(cols)} $from WHERE ${sees} AND s.deleted_at IS NULL AND (s.created_at, s.id) < (SELECT a.created_at, a.id FROM sessions a WHERE a.id = $after::uuid) ORDER BY s.created_at DESC, s.id DESC LIMIT $look")?
+            let org = g.org()
+            tx.query_as<SummaryRow>(sql"SELECT ${sql.frag(cols)} $from WHERE ${sees} AND s.deleted_at IS NULL AND (s.created_at, s.id) < (SELECT a.created_at, a.id FROM sessions a JOIN projects ap ON ap.id = a.project_id WHERE a.id = $after::uuid AND a.deleted_at IS NULL AND ap.deleted_at IS NULL AND ap.organization_id = $org::uuid AND (ap.shared OR ap.owner_id = $person::uuid OR a.owner_id = $person::uuid)) ORDER BY s.created_at DESC, s.id DESC LIMIT $look")?
         }
         let more = rows.len().to_i64() > n
         let out: Vec<SummaryRow> = []
@@ -264,7 +265,7 @@ pub fn feed_look(g: access.Grant, cursor: str) -> Looked needs { sql.Db } fails 
                 shown.push(SummaryRow { id: r.id.clone(), project_id: r.project_id.clone(), project_name: r.project_name.clone(), title: r.title.clone(), owner_id: r.owner_id.clone(), owner_name: r.owner_name.clone(), agent: r.agent.clone(), state: r.state.clone(), waiting_on: r.waiting_on.clone(), waiting_reason: r.waiting_reason.clone(), active_at: r.active_at.clone(), created_at: r.created_at.clone(), last_outcome: r.last_outcome.clone(), added: r.added, removed: r.removed, files: r.files, landing: r.landing.clone(), since_landing: r.since_landing, save: r.save.clone(), done_at: r.done_at.clone(), snoozed_until: r.snoozed_until.clone() })
             } else if r.deleted && could_see(tx, person, org, r.id)? {
                 gone.push(r.id.clone())
-            } else if r.hidden {
+            } else if !r.deleted && r.hidden {
                 gone.push(r.id.clone())
             }
         }

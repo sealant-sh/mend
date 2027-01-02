@@ -20,6 +20,11 @@ test "postgres URLs parse host, port, user, database and redacted password, and 
     assert (try parse_pg_url("http://127.0.0.1/mend")).is_err()
     assert (try parse_pg_url("postgres://127.0.0.1/")).is_err()
     assert (try parse_pg_url("postgres://127.0.0.1:99999/mend")).is_err()
+    assert (try parse_pg_url("postgres://mend:a%0ab@127.0.0.1/mend")).is_err()
+    assert (try parse_pg_url("postgres://mend:a%0db@127.0.0.1/mend")).is_err()
+    assert (try parse_pg_url("postgres://mend:a%00b@127.0.0.1/mend")).is_err()
+    assert (try parse_pg_url("postgres://u%0an:pw@127.0.0.1/mend")).is_err()
+    assert (try parse_pg_url("postgres://mend:pw@127.0.0.1/db%0aname")).is_err()
 }
 
 test "backup archive inspection accepts only the three flat regular files and refuses traversal or links" {

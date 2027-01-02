@@ -218,7 +218,12 @@ test "links are used once, a key that expires ends its open stream, and a passwo
             let dan = person(w, "Dan")
             let bob = person(w, "Bob")
             let inv_a = send(w.port, "POST", "/org/invitations", "", ada.cookie, w.origin, r#"{"role":"member"}"#)?
-            let joined = send(w.port, "POST", "/invitations/accept", "", dan.cookie, w.origin, "{\"token\":\"${json_field(inv_a.body, "token")}\"}")?
+            let inv_a_tok = json_field(inv_a.body, "token")
+            // An access key must never accept an invitation (no cross-org join or key minting via key).
+            let by_key = send(w.port, "POST", "/invitations/accept", dan.key, "", "", "{\"token\":\"$inv_a_tok\",\"key_name\":\"persist\"}")?
+            check(mut failures, by_key.status == 403, "an access key cannot accept an invitation: ${by_key.status} ${by_key.body}")
+            check(mut failures, scalar_text(rig.pool, sql"SELECT count(*)::text FROM memberships WHERE person_id = ${dan.id}::uuid AND organization_id = ${ada.org}::uuid") == "0", "a refused key acceptance does not add Dan to Org A")
+            let joined = send(w.port, "POST", "/invitations/accept", "", dan.cookie, w.origin, "{\"token\":\"$inv_a_tok\"}")?
             check(mut failures, joined.status == 201, "Dan joins A too, as himself: ${joined.status} ${joined.body}")
             let dan_in_b = send(w.port, "POST", "/org/members/${dan.id}/reset", "", bob.cookie, w.origin, "")?
             // Carol's sign-in ended with her reset: she signs in again with the password she set.

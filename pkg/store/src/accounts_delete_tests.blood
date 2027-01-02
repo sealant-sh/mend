@@ -213,3 +213,67 @@ test "operator deletes a non-operator account and is refused on sole owners" {
         checked?
     }
 }
+
+@tag("db")
+test "operator account deletion redacts private session titles and personal machine names, and disabled owners do not clear sole_owner" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("account deletion redaction and disabled owner") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let (ada, _, _) = held_session("n1")?
+                let _ = sql"UPDATE people SET operator = true WHERE id = $ada::uuid".exec()?
+                let org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $ada::uuid LIMIT 1".scalar<str>()?
+                let inv_g = grant_signed(ada, .Invite, "")? ?? fail sql.Error.NotFound
+                let cinv = key_of(81)
+                assert create_invitation(inv_g, .Member, 7, "carol", cinv.clone())? is .Some(_)
+                let .Joined { person: cid, .. } = accept_invitation_new(cinv, "Carol", "carol-opred", "hash-co", .Some(key_of(82)), "k")? else { assert false; return }
+                let node_id = sql"INSERT INTO nodes (name, token_sha256, organization_id, owner_id) VALUES ('carol-secret-macbook', decode(repeat('b1', 32), 'hex'), $org::uuid, $cid::uuid) RETURNING id::text".scalar<str>()?
+                let pr_proj = create_project(grant_as(cid, .CreateProject, "")? ?? fail sql.Error.NotFound, "carol-priv", ["https://example.com/c.git"], false)? ?? fail sql.Error.NotFound
+                let pr_sess = create_session(grant_as(cid, .CreateSession, pr_proj.id)? ?? fail sql.Error.NotFound, pr_proj.id, "CAROL_PRIVATE_SECRET_TITLE")? ?? fail sql.Error.NotFound
+                let _ = sql"INSERT INTO workspaces (session_id, node_id, inc, name) VALUES (${pr_sess.id}::uuid, $node_id, 1, 's-carol')".exec()?
+                let t = p_queue_prompt(cid, pr_sess.id, "work")? ?? fail sql.Error.NotFound
+                let tid = t.id.clone()
+                let _ = sql"UPDATE turns SET phase = 'running' WHERE id = $tid::uuid".exec()?
+                let op_r = grant_signed(ada, .OperatorRead, "")? ?? fail sql.Error.NotFound
+                let op_w = grant_signed(ada, .OperatorWrite, "")? ?? fail sql.Error.NotFound
+                // Operator preview and Busy conflict redact both title and machine name.
+                let op_p = operator_person_deletion(op_r, cid)? ?? fail sql.Error.NotFound
+                let op_u = std.text.join(op_p.unsaved, "\n")
+                assert !op_p.busy.contains("CAROL_PRIVATE_SECRET_TITLE") && op_p.busy.contains("a session (")
+                assert !op_u.contains("CAROL_PRIVATE_SECRET_TITLE") && !op_u.contains("carol-secret-macbook")
+                for e in op_p.each { assert !e.label.contains("CAROL_PRIVATE_SECRET_TITLE") }
+                let .Busy { why: op_why } = operator_delete_person(op_w, cid, op_p.code, true, "deleted")? else { assert false; return }
+                assert !op_why.contains("CAROL_PRIVATE_SECRET_TITLE") && op_why.contains("a session (")
+                // Self-deletion still shows Carol her own title and machine name.
+                let cg = grant_signed(cid, .DeleteAccount, "")? ?? fail sql.Error.NotFound
+                let self_p = own_account_deletion(cg)? ?? fail sql.Error.NotFound
+                assert self_p.busy.contains("CAROL_PRIVATE_SECRET_TITLE")
+                assert std.text.join(self_p.unsaved, "\n").contains("carol-secret-macbook")
+                // Settle turn and verify operator Unsaved conflict redacts too.
+                let _ = sql"UPDATE turns SET phase = 'settled', outcome = 'completed' WHERE id = $tid::uuid".exec()?
+                let op_p2 = operator_person_deletion(op_r, cid)? ?? fail sql.Error.NotFound
+                let .Unsaved { what: op_what } = operator_delete_person(op_w, cid, op_p2.code, false, "deleted")? else { assert false; return }
+                let op_what_text = std.text.join(op_what, "\n")
+                assert !op_what_text.contains("CAROL_PRIVATE_SECRET_TITLE") && !op_what_text.contains("carol-secret-macbook")
+                // Disabled second owner does not clear sole_owner for the remaining enabled owner.
+                let bob = create_person("Bob", key_of(83), "")?
+                let _ = sql"UPDATE people SET operator = true WHERE id = ${bob.id}::uuid".exec()?
+                let _ = sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($org::uuid, ${bob.id}::uuid, 'owner') ON CONFLICT (organization_id, person_id) DO UPDATE SET role = 'owner'".exec()?
+                let ag = grant_signed(ada, .DeleteAccount, "")? ?? fail sql.Error.NotFound
+                assert (own_account_deletion(ag)? ?? fail sql.Error.NotFound).sole_owner_orgs.is_empty()
+                // Disable Bob (directly in DB since Bob is also an operator to keep Ada not last_operator).
+                let _ = sql"UPDATE people SET disabled_at = now() WHERE id = ${bob.id}::uuid".exec()?
+                let ag_prev = own_account_deletion(ag)? ?? fail sql.Error.NotFound
+                assert ag_prev.sole_owner_orgs.len() == 1
+                assert delete_own_account(ag, ag_prev.code, true, "deleted")? is .SoleOwner { .. }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

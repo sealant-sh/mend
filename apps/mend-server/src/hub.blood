@@ -579,7 +579,11 @@ pub layer mend.server.Hub.Memory: Hub {
             let gone: Vec<u64> = []
             for flight in s.streams.keys_view() {
                 let .Some(x) = s.streams.get_view(flight) else { continue }
-                let hit = if !credential.is_empty() { x.who.credential == credential } else { x.who.person == person && (org.is_empty() || x.who.org == org) }
+                let hit = if !credential.is_empty() {
+                    x.who.credential == credential
+                } else {
+                    (!person.is_empty() || !org.is_empty()) && (person.is_empty() || x.who.person == person) && (org.is_empty() || x.who.org == org)
+                }
                 if hit { gone.push(flight) }
             }
             for flight in gone { let _ = s.streams.remove(flight) }

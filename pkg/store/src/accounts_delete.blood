@@ -84,9 +84,9 @@ priv struct PrivateProjectRow {
     org: str
 }
 
-/// Organizations where `person` is the only non-deleted owner.
+/// Organizations where `person` is the only enabled, non-deleted owner.
 priv fn sole_owner_orgs_in(tx: sql.Tx, person: str) -> Vec<SoleOwnerOrg> needs { sql.Db } fails { sql.Error } {
-    tx.query_as<SoleOwnerOrg>(sql"SELECT o.id::text AS id, o.name FROM memberships m JOIN organizations o ON o.id = m.organization_id WHERE m.person_id = $person::uuid AND m.role = 'owner' AND o.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM memberships other JOIN people op ON op.id = other.person_id WHERE other.organization_id = m.organization_id AND other.role = 'owner' AND other.person_id <> $person::uuid AND op.deleted_at IS NULL) ORDER BY o.created_at, o.id")?
+    tx.query_as<SoleOwnerOrg>(sql"SELECT o.id::text AS id, o.name FROM memberships m JOIN organizations o ON o.id = m.organization_id WHERE m.person_id = $person::uuid AND m.role = 'owner' AND o.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM memberships other JOIN people op ON op.id = other.person_id WHERE other.organization_id = m.organization_id AND other.role = 'owner' AND other.person_id <> $person::uuid AND op.disabled_at IS NULL AND op.deleted_at IS NULL) ORDER BY o.created_at, o.id")?
 }
 
 /// Whether `person` is an operator with no other enabled, non-deleted operator on the server.
@@ -165,11 +165,19 @@ priv fn account_deletion_preview(person: str, self_delete: bool) -> Option<Accou
         let size = session_size(sid)?
         let facts = sql.tx({ mut tx => delete_facts(tx, sid)? })?
         let .Some(f) = facts else { continue }
-        let label = session_label(sid)?
+        let label = if self_delete { session_label(sid)? } else { opaque_session_label(sid) }
         if busy.is_empty() && !busy_of(f).is_empty() { busy = "$label: ${busy_of(f)}" }
         let words = delete_words(f, size, ws.view_of())?
         each.push(SessionLost { session: sid.clone(), lost: words.clone(), label: label.clone(), unlanded: session_unlanded(sid)? })
-        for w in ws { if unsaved_of(w) { unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}: ${lost_words_of(w)?}") } }
+        for w in ws {
+            if unsaved_of(w) {
+                if self_delete {
+                    unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}: ${lost_words_of(w)?}")
+                } else {
+                    unsaved.push("$label's workspace on a machine has unsaved work")
+                }
+            }
+        }
         codes.push("/${delete_code(sid, f, ws.view_of())}")
     }
     let parts: Vec<str> = []
@@ -277,12 +285,20 @@ priv fn delete_account_tx(g: access.Grant, person: str, self_delete: bool, code:
         let unsaved: Vec<str> = []
         for sid in psids {
             let .Some(f) = delete_facts(tx, sid)? else { return AccountDeleted.Changed }
-            if !busy_of(f).is_empty() { return AccountDeleted.Busy { why: "${session_label(sid)?}: ${busy_of(f)}" } }
+            let label = if self_delete { session_label(sid)? } else { opaque_session_label(sid) }
+            if !busy_of(f).is_empty() { return AccountDeleted.Busy { why: "$label: ${busy_of(f)}" } }
             let _ = tx.scalar_opt<str>(sql"SELECT id::text FROM worktrees WHERE session_id = $sid::uuid FOR UPDATE")?
             let select = ws_select_text()
             let ws = tx.query_as<WsRow>(sql"${sql.frag(select)} WHERE session_id = $sid::uuid ORDER BY node_id, inc DESC FOR UPDATE")?
-            let label = session_label(sid)?
-            for w in ws { if unsaved_of(w) { unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}") } }
+            for w in ws {
+                if unsaved_of(w) {
+                    if self_delete {
+                        unsaved.push("$label's workspace ${w.name} on ${machine_words(w)}")
+                    } else {
+                        unsaved.push("$label's workspace on a machine has unsaved work")
+                    }
+                }
+            }
             codes.push("/${delete_code(sid, f, ws.view_of())}")
             locked.push((sid.clone(), ws))
         }
@@ -298,7 +314,7 @@ priv fn delete_account_tx(g: access.Grant, person: str, self_delete: bool, code:
         for p in pprojs {
             let pid = p.id.clone()
             let p_org = p.org.clone()
-            let _ = tx.exec(sql"UPDATE projects SET deleted_at = now(), deleted_by = $by::uuid, name = '', hidden_xid = pg_current_xact_id() WHERE id = $pid::uuid")?
+            let _ = tx.exec(sql"UPDATE projects SET deleted_at = now(), deleted_by = $by::uuid, name = '', hidden_xid = CASE WHEN shared THEN pg_current_xact_id() ELSE hidden_xid END WHERE id = $pid::uuid")?
             let _ = tx.exec(sql"DELETE FROM project_keys WHERE project_id = $pid::uuid")?
             let _ = drop_project_env(tx, pid)?
             audit(tx, p_org, by, api.AuditAction.ProjectDeleted, pid, sql"jsonb_build_object('reason', 'account_deleted')")?

@@ -393,3 +393,47 @@ test "a disabled account's keys and reset links are revoked for good, its logins
         checked?
     }
 }
+
+@tag("db")
+test "hold_operator refuses ended web sessions, and disabled owners do not allow demoting or removing the last enabled owner" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("hold_operator web liveness and disabled owner guard") else {
+            assert database_unset()
+            return
+        }
+        let base = pg_config(url)?
+        let name = scratch_name()?
+        let config = create_scratch(base, name)?
+        let pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(config))?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, org, _) = two_people()?
+                // Operator web session: capture grant before sign-out, then end web session.
+                let web_tok = key_of(91)
+                let .Some(ws) = start_web_session(ada, org, web_tok.clone())? else { fail sql.Error.NotFound }
+                let op_actor = actor_for_web(web_tok.clone())? ?? fail sql.Error.NotFound
+                let op_w = ask(op_actor, .OperatorWrite, "")?.ok() ?? fail sql.Error.NotFound
+                assert end_web_session(ws.id, ada, "signed_out")?
+                // Stale OperatorWrite grant from the ended web session is refused by hold_operator.
+                assert create_org(op_w, "Ghost Org", key_of(92), 7)?.is_none()
+                assert disable_person(op_w, carol)? == Disabled.NotFound
+                // Promote Carol to owner, then disable Carol: Ada is now the only enabled owner.
+                let promote = grant_signed(ada, .ChangeRole, carol)? ?? fail sql.Error.NotFound
+                assert change_role(promote, .Owner)? == RoleChange.Done
+                let fresh_op = grant_signed(ada, .OperatorWrite, "")? ?? fail sql.Error.NotFound
+                assert disable_person(fresh_op, carol)? is .Done { .. }
+                let demote_ada = grant_signed(ada, .ChangeRole, ada)? ?? fail sql.Error.NotFound
+                assert change_role(demote_ada, .Member)? == RoleChange.LastOwner
+                // Even if Ada belongs to a second org, she cannot leave while the only other owner is disabled.
+                let other_org = sql"INSERT INTO organizations (name) VALUES ('Other') RETURNING id::text".scalar<str>()?
+                let _ = sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($other_org::uuid, $ada::uuid, 'owner')".exec()?
+                let leave_ada = grant_signed(ada, .Leave, "")? ?? fail sql.Error.NotFound
+                assert remove_member(leave_ada)? == Removal.LastOwner
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

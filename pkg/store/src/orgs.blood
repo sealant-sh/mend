@@ -12,6 +12,11 @@ priv fn org_lock(tx: sql.Tx, org: str) -> bool needs { sql.Db } fails { sql.Erro
     tx.scalar_opt<str>(sql"SELECT id::text FROM organizations WHERE id = $org::uuid AND deleted_at IS NULL FOR UPDATE")?.is_some()
 }
 
+priv fn org_share_lock(tx: sql.Tx, org: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if !is_uuid_text(org) { return false }
+    tx.scalar_opt<str>(sql"SELECT id::text FROM organizations WHERE id = $org::uuid AND deleted_at IS NULL FOR SHARE")?.is_some()
+}
+
 // Invitations.
 
 /// The longest an invitation lasts, and how long by default.
@@ -220,7 +225,7 @@ pub fn change_role(g: access.Grant, role: access.Role) -> RoleChange needs { sql
         let .Some(now) = tx.scalar_opt<str>(sql"SELECT role FROM memberships WHERE organization_id = $org::uuid AND person_id = $person::uuid FOR UPDATE")? else { return RoleChange.NotFound }
         if now == r { return RoleChange.Unchanged }
         if now == "owner" {
-            let others = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM memberships WHERE organization_id = $org::uuid AND role = 'owner' AND person_id <> $person::uuid")?
+            let others = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND m.role = 'owner' AND m.person_id <> $person::uuid AND p.disabled_at IS NULL AND p.deleted_at IS NULL")?
             if others == 0 { return RoleChange.LastOwner }
         }
         let _ = tx.exec(sql"UPDATE memberships SET role = $r WHERE organization_id = $org::uuid AND person_id = $person::uuid")?
@@ -257,7 +262,7 @@ pub fn remove_member(g: access.Grant) -> Removal needs { sql.Db } fails { sql.Er
         if !org_lock(tx, org)? || !hold(tx, g)? { return Removal.NotFound }
         let .Some(role) = tx.scalar_opt<str>(sql"SELECT role FROM memberships WHERE organization_id = $org::uuid AND person_id = $person::uuid FOR UPDATE")? else { return Removal.NotFound }
         if role == "owner" {
-            let others = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM memberships WHERE organization_id = $org::uuid AND role = 'owner' AND person_id <> $person::uuid")?
+            let others = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM memberships m JOIN people p ON p.id = m.person_id WHERE m.organization_id = $org::uuid AND m.role = 'owner' AND m.person_id <> $person::uuid AND p.disabled_at IS NULL AND p.deleted_at IS NULL")?
             if others == 0 { return Removal.LastOwner }
         }
         let elsewhere = tx.scalar<i64>(sql"SELECT count(*)::bigint FROM memberships WHERE person_id = $person::uuid AND organization_id <> $org::uuid")?
@@ -624,7 +629,7 @@ pub fn create_key(g: access.Grant, key_sha256: Vec<u8>, name: str, days: i64) ->
     let person = g.person()
     let org = g.org()
     sql.tx({ mut tx =>
-        if !hold(tx, g)? { return .None }
+        if !org_share_lock(tx, org)? || !hold(tx, g)? { return .None }
         let id = new_key(tx, person, org, key_sha256, name, days)?
         audit(tx, org, person, api.AuditAction.AccessKeyCreated, id, sql"jsonb_build_object('name', $name::text, 'days', $days::bigint)")?
         let select = key_select()
@@ -721,6 +726,7 @@ pub fn decide_approval(g: access.Grant, code: str, approve: bool, name: str, day
     let person = g.person()
     let org = g.org()
     sql.tx({ mut tx =>
+        if !org_share_lock(tx, org)? { return .None }
         let .Some(a) = tx.query_opt<ApprovalKey>(sql"SELECT id::text AS id, key_sha256 AS key FROM approvals WHERE code = $code AND kind = 'login' AND state = 'waiting' AND expires_at > now() FOR UPDATE")? else { return .None }
         if !hold(tx, g)? { return .None }
         let aid = a.id.clone()
@@ -740,11 +746,22 @@ priv struct ApprovalKey { id: str, key: Vec<u8> }
 
 // The operator.
 
-/// `hold` for the operator's grants: still the operator, still enabled.
+/// `hold` for the operator's grants: still the operator, still enabled, and their sign-in live.
 priv fn hold_operator(tx: sql.Tx, g: access.Grant) -> bool needs { sql.Db } fails { sql.Error } {
-    let person = g.person()
-    if !is_uuid_text(person) { return false }
-    tx.scalar_opt<bool>(sql"SELECT operator FROM people WHERE id = $person::uuid AND disabled_at IS NULL AND deleted_at IS NULL FOR SHARE")? == .Some(true) && g.action().kind() == access.Kind.Server
+    let a = g.actor()
+    let person = a.person.clone()
+    if !is_uuid_text(person) || g.action().kind() != access.Kind.Server { return false }
+    if tx.scalar_opt<bool>(sql"SELECT operator FROM people WHERE id = $person::uuid AND disabled_at IS NULL AND deleted_at IS NULL FOR SHARE")? != .Some(true) { return false }
+    let cred = a.credential.clone()
+    if cred.starts_with("web:") {
+        let id: str = cred[4..].clone()
+        if !is_uuid_text(id) { return false }
+        let live = tx.scalar_opt<str>(sql"SELECT id::text FROM web_sessions WHERE id = $id::uuid AND person_id = $person::uuid AND ended_at IS NULL AND expires_at > now() FOR SHARE")?
+        if live.is_none() { return false }
+    } else if !cred.is_empty() {
+        return false
+    }
+    true
 }
 
 @derive(sql.Row, Eq, Show)
