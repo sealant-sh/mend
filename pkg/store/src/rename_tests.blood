@@ -94,7 +94,7 @@ test "a new organization is its first owner's team, an owner renames it, audited
                 let _ = sql"UPDATE organizations SET name = 'Dan' WHERE id = $d_org::uuid".exec()?
                 // Dan's has two owners: whose team it is would be a guess.
                 let _ = sql"INSERT INTO memberships (organization_id, person_id, role) VALUES ($d_org::uuid, $carol::uuid, 'owner')".exec()?
-                let _ = sql"${sql.frag(M0035_TEAM_NAMES)}".exec()?
+                let _ = sql"${sql.frag(M0032_TEAM_NAMES)}".exec()?
                 assert sql"SELECT name FROM organizations WHERE id = $g_org::uuid".scalar<str>()? == "Grace Hopper's team"
                 assert sql"SELECT name FROM organizations WHERE id = $b_org::uuid".scalar<str>()? == "Acme"
                 assert sql"SELECT name FROM organizations WHERE id = $d_org::uuid".scalar<str>()? == "Dan"
