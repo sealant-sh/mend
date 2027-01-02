@@ -142,9 +142,9 @@ priv fn route_contract(r: Route) -> Contract {
         .ListProjects => plain([ok(200, .ProjectList)], .None, []),
         .CreateProject => plain([ok(201, .Project)], .Json(.ProjectDraft), []),
         .ListSessions => plain([ok(200, .SessionList)], .None, []),
-        .CreateSession => with_op(plain([ok(201, .Session)], .Json(.SessionDraft), [])),
+        .CreateSession => with_op(plain([ok(201, .Session)], .Json(.SessionDraft), [f(429, "budget_exceeded")])),
         .GetSession => on_id([ok(200, .SessionDetail)], .None, []),
-        .SendPrompt => with_op(on_id([ok(202, .Turn)], .Json(.PromptDraft), [])),
+        .SendPrompt => with_op(on_id([ok(202, .Turn)], .Json(.PromptDraft), [f(429, "budget_exceeded")])),
         .Interrupt => with_op(on_id([ok(200, .InterruptResult)], .None, [])),
         .Events => {
             let c = on_id([Answer { status: 200, reply: .Events }], .None, [f(400, "invalid")])

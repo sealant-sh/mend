@@ -476,6 +476,19 @@
               "too_large"
             ]
           },
+          "429": {
+            "description": "Too Many Requests: budget_exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "budget_exceeded"
+            ]
+          },
           "500": {
             "description": "Internal Server Error: internal",
             "content": {
@@ -747,6 +760,19 @@
             },
             "x-mend-codes": [
               "too_large"
+            ]
+          },
+          "429": {
+            "description": "Too Many Requests: budget_exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "x-mend-codes": [
+              "budget_exceeded"
             ]
           },
           "500": {

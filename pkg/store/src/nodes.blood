@@ -200,7 +200,7 @@ pub fn apply_entries(session_id: str, node: str, entries: Vec<nodeproto.Entry>, 
                     let .Some(t) = held_turn(tx, session_id, turn_id)? else { continue }
                     if !t.held || t.phase != session.Phase.Running { continue }
                     let (a, b, c, r) = (input.to_i64(), output.to_i64(), cached.to_i64(), reasoning.to_i64())
-                    let _ = tx.exec(sql"UPDATE turns SET usage = jsonb_build_object('input', $a::bigint, 'output', $b::bigint, 'cached', $c::bigint, 'reasoning', $r::bigint) WHERE id = $turn_id::uuid")?
+                    apply_usage_in(tx, turn_id, a, b, c, r)?
                     let _ = append_event(tx, session_id, turn_id, "turn.usage", sql"jsonb_build_object('turn_id', $turn_id::text, 'usage', jsonb_build_object('input', $a::bigint, 'output', $b::bigint, 'cached', $c::bigint, 'reasoning', $r::bigint))")?
                 },
                 // What the turn runs on, as the agent says it: kept, and on the record when it

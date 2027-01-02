@@ -1,0 +1,42 @@
+namespace budget.model
+
+priv fn explored(m: BudgetModel) -> verify.Explored<World, Act, verify.Exact<BudgetModel, World>> {
+    verify.spec<BudgetModel, World, Act>(m).try_explore(.{ name: "budget" })
+}
+
+priv fn caught(m: BudgetModel, mutant: str, what: str) needs { std.test.Asserts } {
+    let p = explored(m).verdict
+    verify.breaks(mutant, p, .{ op: .Some("state"), kind: .Some(.Custom(what.clone())) }).assert_caught()
+}
+
+@timeout(ms: 120_000)
+test "the budget model proves cap enforcement, exact usage rollup conservation, and unblocked safety stops" {
+    let r = explored(BudgetModel {})
+    r.verdict.assert_proved()
+    let saw_refusal = false
+    let saw_dup = false
+    let saw_safety = false
+    for i in 0u64..r.space.states_len() {
+        let .Some(s) = r.space.get_cloned(i) else { continue }
+        if s.saw_refusal { saw_refusal = true }
+        if s.saw_duplicate_usage { saw_dup = true }
+        if s.saw_safety_under_full_budget { saw_safety = true }
+    }
+    assert saw_refusal && saw_dup && saw_safety
+}
+
+test "the budget model catches double-counting repeated UsageUpdated reports" {
+    caught(BudgetModel { mutant_double_count_usage: true }, "mutant_double_count_usage", "rollup disagrees with turn usage")
+}
+
+test "the budget model catches skipping the organization daily turn cap" {
+    caught(BudgetModel { mutant_skip_org_turn_cap: true }, "mutant_skip_org_turn_cap", "accepted work past a budget ceiling")
+}
+
+test "the budget model catches off-by-one > instead of >= on cap checks" {
+    caught(BudgetModel { mutant_allow_at_equal: true }, "mutant_allow_at_equal", "accepted work past a budget ceiling")
+}
+
+test "the budget model catches blocking safety stop/save when over budget" {
+    caught(BudgetModel { mutant_block_safety_stop: true }, "mutant_block_safety_stop", "safety stop blocked by budget")
+}

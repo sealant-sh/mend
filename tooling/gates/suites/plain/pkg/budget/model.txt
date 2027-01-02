@@ -1,0 +1,7 @@
+# The tests of pkg/budget/model that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+budget.model.the budget model catches blocking safety stop/save when over budget
+budget.model.the budget model catches double-counting repeated UsageUpdated reports
+budget.model.the budget model catches off-by-one > instead of >= on cap checks
+budget.model.the budget model catches skipping the organization daily turn cap
+budget.model.the budget model proves cap enforcement, exact usage rollup conservation, and unblocked safety stops

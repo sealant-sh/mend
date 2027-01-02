@@ -1,0 +1,7 @@
+# The tests of pkg/budget that suite `plain` runs: every test that needs nothing but Blood: what the tags below leave
+# Written by `gates.py lists --update plain`; read by `gates.py run plain`.
+budget.effective_limit picks the tighter non-negative limit
+budget.exceeded message names scope, resource, counts, and reset time
+budget.organization ceiling is reported before member ceiling and each resource reports cleanly
+budget.unlimited ceilings allow any usage, and zero ceilings block new work
+budget.usage_delta is idempotent on duplicate reports and tracks exact replacement deltas

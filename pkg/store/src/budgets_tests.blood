@@ -1,0 +1,302 @@
+namespace store
+
+priv fn budget_two_people() -> (str, str, str, str) needs { sql.Db } fails { sql.Error } {
+    let ada = create_person("Ada", key_of(61), "")?.id
+    let g = grant_signed(ada, .Invite, "")? ?? fail sql.Error.NotFound
+    let _ = create_invitation(g, .Member, 7, "", key_of(62))? ?? fail sql.Error.NotFound
+    let .Joined { person: carol, org, .. } = accept_invitation_new(key_of(62), "Carol", "carol-bud", "$$scrypt$$test", .Some(key_of(63)), "laptop")? else { fail sql.Error.NotFound }
+    let pid = p_create_project(ada, "shared-bud", ["/tmp/repo"])?.id
+    let _ = sql"UPDATE projects SET shared = true WHERE id = $pid::uuid".exec()?
+    (ada, carol, org, pid)
+}
+
+@tag("db")
+test "organization and member open-session and storage budgets enforce cleanly and free space when cleared" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("budgets open sessions and storage") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, org, pid) = budget_two_people()?
+                // Org allows 2 open sessions; Ada allows 1.
+                let _ = sql"UPDATE organizations SET max_open_sessions = 2 WHERE id = $org::uuid".exec()?
+                let _ = sql"UPDATE memberships SET max_open_sessions = 1 WHERE organization_id = $org::uuid AND person_id = $ada::uuid".exec()?
+                let ag = grant_as(ada, .CreateSession, pid)? ?? fail sql.Error.NotFound
+                let cg = grant_as(carol, .CreateSession, pid)? ?? fail sql.Error.NotFound
+                let .Done(s1) = create_session_checked(ag, pid, "ada-1")? else { assert false; return }
+                // Ada's second session hits her per-member cap first.
+                match create_session_checked(ag, pid, "ada-2")? {
+                    .Budget(r) => {
+                        assert r.exceeded == budget.Exceeded { scope: .Person, resource: .OpenSessions, used: 1, limit: 1 }
+                        assert r.resets_at.is_empty()
+                    },
+                    _ => assert false,
+                }
+                // Carol still has room under her own (unlimited) cap and fills the org's 2nd slot.
+                let .Done(_) = create_session_checked(cg, pid, "carol-1")? else { assert false; return }
+                // Carol's second session hits the organization cap.
+                match create_session_checked(cg, pid, "carol-2")? {
+                    .Budget(r) => assert r.exceeded == budget.Exceeded { scope: .Organization, resource: .OpenSessions, used: 2, limit: 2 },
+                    _ => assert false,
+                }
+                // Saving Ada's session frees both her member slot and an org slot.
+                let _ = sql"UPDATE sessions SET save_state = 'saved' WHERE id = ${s1.id}::uuid".exec()?
+                let .Done(s3) = create_session_checked(ag, pid, "ada-after-save")? else { assert false; return }
+                // Storage budget: plant a live pack (1000 bytes) + capture manifest (200 bytes) on Ada's worktree
+                // and a gone pack (5000 bytes) that must NOT count.
+                let wt = sql"INSERT INTO worktrees (project_id, session_id) VALUES ($pid::uuid, ${s3.id}::uuid) RETURNING id::text".scalar<str>()?
+                let pk_live = sql"INSERT INTO capture_packs (project_id, key, size, objects, state) VALUES ($pid::uuid, decode(repeat('aa', 32), 'hex'), 1000, 1, 'live') RETURNING id".scalar<i64>()?
+                let _ = sql"INSERT INTO capture_packs (project_id, key, size, objects, state) VALUES ($pid::uuid, decode(repeat('bb', 32), 'hex'), 5000, 1, 'gone')".exec()?
+                let _ = sql"INSERT INTO captures (worktree_id, chain, n, id, kind, epoch, size) VALUES ($wt::uuid, 'repo', 1, decode(repeat('cc', 32), 'hex'), 'auto', 1, 200)".exec()?
+                let _ = sql"INSERT INTO capture_spans (worktree_id, chain, pack, first_n, last_n) VALUES ($wt::uuid, 'repo', $pk_live, 1, 1)".exec()?
+                let _ = sql"UPDATE organizations SET max_open_sessions = NULL, max_store_bytes = 2000 WHERE id = $org::uuid".exec()?
+                let _ = sql"UPDATE memberships SET max_open_sessions = NULL, max_store_bytes = 1200 WHERE organization_id = $org::uuid AND person_id = $ada::uuid".exec()?
+                let .Some(st) = budget_status(org, ada)? else { assert false; return }
+                assert st.org_usage.store_bytes == 1200 && st.member_usage.store_bytes == 1200
+                // Member storage cap blocks both new sessions and new turns for Ada, while Carol (0 bytes) is allowed.
+                match create_session_checked(ag, pid, "ada-over-store")? {
+                    .Budget(r) => assert r.exceeded == budget.Exceeded { scope: .Person, resource: .StoreBytes, used: 1200, limit: 1200 },
+                    _ => assert false,
+                }
+                let as_g = grant_as(ada, .Steer, s3.id)? ?? fail sql.Error.NotFound
+                match queue_prompt_checked(as_g, s3.id, "blocked by store")? {
+                    .Budget(r) => assert r.exceeded == budget.Exceeded { scope: .Person, resource: .StoreBytes, used: 1200, limit: 1200 },
+                    _ => assert false,
+                }
+                assert create_session_checked(cg, pid, "carol-under-org-store")? is .Done(_)
+                // Tightening org storage cap to 1200 blocks Carol too.
+                let _ = sql"UPDATE organizations SET max_store_bytes = 1200 WHERE id = $org::uuid".exec()?
+                match create_session_checked(cg, pid, "carol-over-org-store")? {
+                    .Budget(r) => assert r.exceeded == budget.Exceeded { scope: .Organization, resource: .StoreBytes, used: 1200, limit: 1200 },
+                    _ => assert false,
+                }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "daily turns, monthly tokens, exact idempotent usage deltas, and duplicate op ids account accurately" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("budgets turns and usage deltas") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let (ada, carol, org, pid) = budget_two_people()?
+                let sa = p_create_session(ada, pid, "ada-s")? ?? fail sql.Error.NotFound
+                let sc = p_create_session(carol, pid, "carol-s")? ?? fail sql.Error.NotFound
+                let _ = sql"UPDATE organizations SET max_turns_per_day = 3, max_tokens_per_month = 1000 WHERE id = $org::uuid".exec()?
+                let _ = sql"UPDATE memberships SET max_turns_per_day = 2, max_tokens_per_month = 900 WHERE organization_id = $org::uuid AND person_id = $ada::uuid".exec()?
+                let ag = grant_as(ada, .Steer, sa.id)? ?? fail sql.Error.NotFound
+                let cg = grant_as(carol, .Steer, sc.id)? ?? fail sql.Error.NotFound
+                // Queue turn 1 with an op id, then repeat the exact same op id: must NOT double-increment turns.
+                let op1 = Op { id: "op-budget-1", route: "SendPrompt", fingerprint: key_of(77) }
+                let .Done(t1) = queue_prompt_checked(ag, sa.id, "first", .Some(op1.clone()))? else { assert false; return }
+                assert queue_prompt_checked(ag, sa.id, "first", .Some(op1))? == QueuedPrompt.Denied
+                let .Some(st1) = budget_status(org, ada)? else { assert false; return }
+                assert st1.member_usage.turns_today == 1 && st1.org_usage.turns_today == 1
+                // Drive `apply_entries` with duplicate, incremental, and downward-corrected Usage reports.
+                let _ = sql"UPDATE sessions SET node_id = 'n-bud' WHERE id = ${sa.id}::uuid".exec()?
+                let _ = sql"UPDATE turns SET phase = 'running', held = true WHERE id = ${t1.id}::uuid".exec()?
+                let e1 = nodeproto.Entry { pos: 1, turn: t1.id.clone(), body: .Usage { input: 400, output: 100, cached: 500, reasoning: 50 } }
+                let e2 = nodeproto.Entry { pos: 2, turn: t1.id.clone(), body: .Usage { input: 400, output: 100, cached: 500, reasoning: 50 } }
+                let e3 = nodeproto.Entry { pos: 3, turn: t1.id.clone(), body: .Usage { input: 700, output: 250, cached: 600, reasoning: 50 } }
+                let e4 = nodeproto.Entry { pos: 4, turn: t1.id.clone(), body: .Usage { input: 600, output: 200, cached: 600, reasoning: 50 } }
+                assert apply_entries(sa.id, "n-bud", [e1, e2])? is .Some(_)
+                let .Some(st_dup) = budget_status(org, ada)? else { assert false; return }
+                // Cached (500) is excluded from billable: 400 + 100 + 50 = 550, and duplicate e2 added 0.
+                assert st_dup.member_usage.tokens_this_month == 550 && st_dup.org_usage.tokens_this_month == 550
+                assert apply_entries(sa.id, "n-bud", [e3])? is .Some(_)
+                let .Some(st_inc) = budget_status(org, ada)? else { assert false; return }
+                assert st_inc.member_usage.tokens_this_month == 1000 && st_inc.org_usage.tokens_this_month == 1000
+                // Downward correction e4 brings rollup cleanly down to 600 + 200 + 50 = 850 (under Ada's 900 cap).
+                assert apply_entries(sa.id, "n-bud", [e4])? is .Some(_)
+                let .Some(st_cor) = budget_status(org, ada)? else { assert false; return }
+                assert st_cor.member_usage.tokens_this_month == 850 && st_cor.org_usage.tokens_this_month == 850
+                // Ada queues turn 2 (allowed: 1 < 2 turns, 850 < 900 tokens).
+                let .Done(_) = queue_prompt_checked(ag, sa.id, "second")? else { assert false; return }
+                // Ada's turn 3 hits her member daily turn limit (2 of 2) with a UTC midnight resets_at.
+                match queue_prompt_checked(ag, sa.id, "third")? {
+                    .Budget(r) => {
+                        assert r.exceeded == budget.Exceeded { scope: .Person, resource: .TurnsPerDay, used: 2, limit: 2 }
+                        assert r.resets_at.ends_with("T00:00:00Z")
+                    },
+                    _ => assert false,
+                }
+                // Raise Ada's turn cap so we can test the monthly token cap after pushing tokens past 900.
+                let _ = sql"UPDATE memberships SET max_turns_per_day = 10 WHERE organization_id = $org::uuid AND person_id = $ada::uuid".exec()?
+                let e5 = nodeproto.Entry { pos: 5, turn: t1.id.clone(), body: .Usage { input: 700, output: 200, cached: 600, reasoning: 50 } }
+                assert apply_entries(sa.id, "n-bud", [e5])? is .Some(_)
+                match queue_prompt_checked(ag, sa.id, "over-tokens")? {
+                    .Budget(r) => {
+                        assert r.exceeded == budget.Exceeded { scope: .Person, resource: .TokensPerMonth, used: 950, limit: 900 }
+                        assert r.resets_at.ends_with("-01T00:00:00Z")
+                    },
+                    _ => assert false,
+                }
+                // Carol still has 1 org turn left (2 of 3) and org tokens are 950 < 1000.
+                let .Done(_) = queue_prompt_checked(cg, sc.id, "carol-1")? else { assert false; return }
+                // Carol's second turn hits the organization daily turn cap (3 of 3).
+                match queue_prompt_checked(cg, sc.id, "carol-2")? {
+                    .Budget(r) => {
+                        assert r.exceeded == budget.Exceeded { scope: .Organization, resource: .TurnsPerDay, used: 3, limit: 3 }
+                        assert r.resets_at.ends_with("T00:00:00Z")
+                    },
+                    _ => assert false,
+                }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "concurrent limit-1 races never exceed member open-session or daily-turn caps" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(url) = test_database_url("budgets concurrent races") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 8)?
+        let checked = try {
+            let (ada, org, pid, sid) = provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = create_person("Ada", key_of(70), "")?.id
+                let org = sql"SELECT organization_id::text FROM memberships WHERE person_id = $ada::uuid".scalar<str>()?
+                let pid = p_create_project(ada, "race", ["/tmp/repo"])?.id
+                let sid = (p_create_session(ada, pid, "s0")? ?? fail sql.Error.NotFound).id
+                // Cap turns/day at 3 and member open sessions at 3 (s0 already counts as 1 -> 2 more allowed).
+                let _ = sql"UPDATE organizations SET max_turns_per_day = 3 WHERE id = $org::uuid".exec()?
+                let _ = sql"UPDATE memberships SET max_open_sessions = 3 WHERE organization_id = $org::uuid AND person_id = $ada::uuid".exec()?
+                (ada, org, pid, sid)
+            }
+            // Race 8 parallel queue_prompt_checked calls against max_turns_per_day = 3.
+            let (turns_ok, turns_budget) = scope {
+                let tasks: Vec<std.tasks.Task<u8, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<u8, std.tasks.NoError>>()
+                for i in 0u8..8 {
+                    tasks.push_linear(fork {
+                        provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                            let res = try {
+                                match grant_as(ada, .Steer, sid)? {
+                                    .Some(g) => match queue_prompt_checked(g, sid, "race-$i")? {
+                                        .Done(_) => 1u8,
+                                        .Budget(_) => 2u8,
+                                        .Denied => 0u8,
+                                    },
+                                    .None => 0u8,
+                                }
+                            }
+                            res.ok() ?? 0u8
+                        }
+                    })
+                }
+                let ok: u64 = 0
+                let bud: u64 = 0
+                Vec.drain_with(move tasks) { move t =>
+                    let v = std.tasks.Task.join_ok(move t)
+                    if v == 1 { ok += 1 } else if v == 2 { bud += 1 }
+                }
+                (ok, bud)
+            }
+            assert turns_ok == 3 && turns_budget == 5
+            // Race 6 parallel create_session_checked calls against member max_open_sessions = 3 (1 open -> 2 allowed).
+            let (sess_ok, sess_budget) = scope {
+                let tasks: Vec<std.tasks.Task<u8, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<u8, std.tasks.NoError>>()
+                for i in 0u8..6 {
+                    tasks.push_linear(fork {
+                        provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                            let res = try {
+                                match grant_as(ada, .CreateSession, pid)? {
+                                    .Some(g) => match create_session_checked(g, pid, "race-s-$i")? {
+                                        .Done(_) => 1u8,
+                                        .Budget(_) => 2u8,
+                                        .Denied => 0u8,
+                                    },
+                                    .None => 0u8,
+                                }
+                            }
+                            res.ok() ?? 0u8
+                        }
+                    })
+                }
+                let ok: u64 = 0
+                let bud: u64 = 0
+                Vec.drain_with(move tasks) { move t =>
+                    let v = std.tasks.Task.join_ok(move t)
+                    if v == 1 { ok += 1 } else if v == 2 { bud += 1 }
+                }
+                (ok, bud)
+            }
+            assert sess_ok == 2 && sess_budget == 4
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let .Some(st) = budget_status(org, ada)? else { assert false; return }
+                assert st.org_usage.turns_today == 3 && st.member_usage.turns_today == 3
+                assert st.member_usage.open_sessions == 3
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}
+
+@tag("db")
+test "zero budgets never block stop, session delete, account delete, or organization delete and purge" {
+    provide { std.sys.Host } {
+        let .Some(url) = test_database_url("budgets safety paths") else {
+            assert database_unset()
+            return
+        }
+        let (base, name, pool) = scratch_pool(url, 4)?
+        let checked = try {
+            provide { tls.Disabled, crypto.Unaudited, sql.pg.Pooled(pool) } {
+                let _ = migrate()?
+                let ada = create_person("Ada", key_of(75), "")?.id
+                let _ = sql"UPDATE people SET operator = true WHERE id = $ada::uuid".exec()?
+                let bob = create_person("Bob", key_of(76), "")?.id
+                let org2 = sql"SELECT organization_id::text FROM memberships WHERE person_id = $bob::uuid".scalar<str>()?
+                let pid = p_create_project(bob, "safe", ["/tmp/repo"])?.id
+                let s = p_create_session(bob, pid, "work")? ?? fail sql.Error.NotFound
+                let _ = p_queue_prompt(bob, s.id, "initial")? ?? fail sql.Error.NotFound
+                // Now clamp every budget ceiling to 0 on org2 and Bob.
+                let _ = sql"UPDATE organizations SET max_open_sessions = 0, max_turns_per_day = 0, max_tokens_per_month = 0, max_store_bytes = 0 WHERE id = $org2::uuid".exec()?
+                let _ = sql"UPDATE memberships SET max_open_sessions = 0, max_turns_per_day = 0, max_tokens_per_month = 0, max_store_bytes = 0 WHERE organization_id = $org2::uuid AND person_id = $bob::uuid".exec()?
+                // New work is blocked, but interrupt, stop_session, org delete, and purge all succeed.
+                let bg_steer = grant_as(bob, .Steer, s.id)? ?? fail sql.Error.NotFound
+                assert queue_prompt_checked(bg_steer, s.id, "blocked")? is .Budget(_)
+                assert request_stop(bg_steer, s.id)? is .Some(.Settled { .. })
+                let bg_stop = grant_as(bob, .StopSession, s.id)? ?? fail sql.Error.NotFound
+                assert stop_session(bg_stop, s.id)? is .Some(_)
+                // Delete org2 and purge it: `usage_periods` must be cleaned up and never block deletion.
+                let bg_del = grant_signed(bob, .DeleteOrg, "")? ?? fail sql.Error.NotFound
+                let prev = org_deletion(bg_del)? ?? fail sql.Error.NotFound
+                assert delete_org(bg_del, prev.code, true, "deleted")? is .Done { .. }
+                assert purge_session(s.id)?
+                assert purge_project(pid)?
+                assert sql"SELECT count(*)::bigint FROM usage_periods WHERE organization_id = $org2::uuid".scalar<i64>()? > 0
+                assert purge_organization(org2)?
+                assert sql"SELECT count(*)::bigint FROM usage_periods WHERE organization_id = $org2::uuid".scalar<i64>()? == 0
+                // Ada (operator) can delete Bob's account cleanly after org2 is purged.
+                let op_w = grant_signed(ada, .OperatorWrite, "")? ?? fail sql.Error.NotFound
+                let ap = operator_person_deletion(op_w, bob)? ?? fail sql.Error.NotFound
+                assert operator_delete_person(op_w, bob, ap.code, true, "deleted")? is .Done { .. }
+            }
+        }
+        provide { tls.Disabled } { pool.close() }
+        drop_scratch(base, name)?
+        checked?
+    }
+}

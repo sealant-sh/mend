@@ -1,0 +1,64 @@
+namespace budget
+
+test "unlimited ceilings allow any usage, and zero ceilings block new work" {
+    let unlim = Limits {}
+    let busy = Snapshot { open_sessions: 100, turns_today: 500, tokens_this_month: 9_000_000, store_bytes: 1_000_000_000 }
+    assert check_new_session(unlim, busy, unlim, busy) is .None
+    assert check_new_turn(unlim, busy, unlim, busy) is .None
+    let zero = Limits { open_sessions: 0, turns_per_day: 0, tokens_per_month: 0, store_bytes: 0 }
+    let empty = Snapshot {}
+    assert check_new_session(zero, empty, unlim, empty) == .Some(Exceeded { scope: .Organization, resource: .OpenSessions, used: 0, limit: 0 })
+    assert check_new_session(unlim, empty, zero, empty) == .Some(Exceeded { scope: .Person, resource: .OpenSessions, used: 0, limit: 0 })
+    assert check_new_turn(zero, empty, unlim, empty) == .Some(Exceeded { scope: .Organization, resource: .TurnsPerDay, used: 0, limit: 0 })
+    assert check_new_turn(unlim, empty, zero, empty) == .Some(Exceeded { scope: .Person, resource: .TurnsPerDay, used: 0, limit: 0 })
+}
+
+test "organization ceiling is reported before member ceiling and each resource reports cleanly" {
+    let org_lim = Limits { open_sessions: 5, turns_per_day: 10, tokens_per_month: 1_000, store_bytes: 2_000 }
+    let mem_lim = Limits { open_sessions: 2, turns_per_day: 3, tokens_per_month: 400, store_bytes: 500 }
+    // Member open-session limit hit while org still has room.
+    let org_u = Snapshot { open_sessions: 2, turns_today: 2, tokens_this_month: 300, store_bytes: 300 }
+    let mem_u = Snapshot { open_sessions: 2, turns_today: 2, tokens_this_month: 300, store_bytes: 300 }
+    assert check_new_session(org_lim, org_u, mem_lim, mem_u) == .Some(Exceeded { scope: .Person, resource: .OpenSessions, used: 2, limit: 2 })
+    // Org token cap hit before member token cap.
+    let org_tok = Snapshot { open_sessions: 1, turns_today: 2, tokens_this_month: 1_000, store_bytes: 300 }
+    let mem_tok = Snapshot { open_sessions: 1, turns_today: 2, tokens_this_month: 400, store_bytes: 300 }
+    assert check_new_turn(org_lim, org_tok, mem_lim, mem_tok) == .Some(Exceeded { scope: .Organization, resource: .TokensPerMonth, used: 1_000, limit: 1_000 })
+    // Storage cap blocks both new sessions and new turns.
+    let org_st = Snapshot { open_sessions: 0, turns_today: 0, tokens_this_month: 0, store_bytes: 2_000 }
+    assert check_new_session(org_lim, org_st, mem_lim, Snapshot {}) == .Some(Exceeded { scope: .Organization, resource: .StoreBytes, used: 2_000, limit: 2_000 })
+    assert check_new_turn(org_lim, org_st, mem_lim, Snapshot {}) == .Some(Exceeded { scope: .Organization, resource: .StoreBytes, used: 2_000, limit: 2_000 })
+}
+
+test "usage_delta is idempotent on duplicate reports and tracks exact replacement deltas" {
+    let (n1, d1) = usage_delta(Usage {}, Usage { input: 100, output: 50, cached: 20, reasoning: 10 })
+    assert n1 == Usage { input: 100, output: 50, cached: 20, reasoning: 10 }
+    assert d1 == UsageDelta { input: 100, output: 50, cached: 20, reasoning: 10 }
+    assert n1.billable() == 160
+    // Duplicate report yields zero delta.
+    let (n2, d2) = usage_delta(n1, Usage { input: 100, output: 50, cached: 20, reasoning: 10 })
+    assert n2 == n1 && d2.is_zero()
+    // Incremental update yields only the increment.
+    let (n3, d3) = usage_delta(n2, Usage { input: 150, output: 90, cached: 20, reasoning: 25 })
+    assert n3 == Usage { input: 150, output: 90, cached: 20, reasoning: 25 }
+    assert d3 == UsageDelta { input: 50, output: 40, cached: 0, reasoning: 15 }
+    assert d1.billable() + d2.billable() + d3.billable() == n3.billable()
+    // Downward correction yields negative signed delta preserving exact conservation.
+    let (n4, d4) = usage_delta(n3, Usage { input: -5, output: 90, cached: -1, reasoning: 25 })
+    assert n4.input == 0 && n4.cached == 0 && d4.input == -150 && d4.billable() == -150
+    assert d1.billable() + d2.billable() + d3.billable() + d4.billable() == n4.billable()
+}
+
+test "effective_limit picks the tighter non-negative limit" {
+    assert effective_limit(-1, -1) == -1
+    assert effective_limit(10, -1) == 10
+    assert effective_limit(-1, 4) == 4
+    assert effective_limit(10, 4) == 4
+    assert effective_limit(3, 8) == 3
+}
+
+test "exceeded message names scope, resource, counts, and reset time" {
+    let e = Exceeded { scope: .Person, resource: .TokensPerMonth, used: 1000, limit: 1000 }
+    let m = e.message("2027-02-01T00:00:00Z")
+    assert m.contains("your monthly token budget") && m.contains("1000 of 1000") && m.contains("2027-02-01T00:00:00Z")
+}

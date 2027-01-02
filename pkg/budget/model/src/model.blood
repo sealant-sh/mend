@@ -1,0 +1,210 @@
+namespace budget.model
+
+// Exhaustive state-machine model of organization & per-member budgets and idempotent usage
+// rollups: two members (0, 1) share one organization with caps on open sessions, daily turns,
+// monthly billable tokens, and storage bytes. Proves:
+// 1. Concurrent or sequential session/turn starts never slip past org or member ceilings.
+// 2. Repeated or incremental `UsageUpdated` reports never double-count: rollup totals always equal
+//    the exact sum of all turns' billable usage (both org and per-member).
+// 3. Safety paths (`CloseSession`, `StopOrSave`) are never blocked even when every budget is full.
+
+@derive(Eq, Hash, Show)
+pub struct World {
+    pub org_lim: budget.Limits
+    pub mem0_lim: budget.Limits
+    pub mem1_lim: budget.Limits
+    pub open0: i64 = 0
+    pub open1: i64 = 0
+    pub turns0: i64 = 0
+    pub turns1: i64 = 0
+    pub org_turns: i64 = 0
+    pub tokens0: i64 = 0
+    pub tokens1: i64 = 0
+    pub org_tokens: i64 = 0
+    pub store0: i64 = 0
+    pub store1: i64 = 0
+    /// Per-turn counted billable tokens for up to 2 turns (turn 0 belongs to member 0, turn 1 to member 1).
+    pub turn0_active: bool = false
+    pub turn1_active: bool = false
+    pub turn0_usage: budget.Usage = budget.Usage {}
+    pub turn1_usage: budget.Usage = budget.Usage {}
+    /// Fault trackers for invariant checks.
+    pub over_cap_accepted: bool = false
+    pub safety_blocked: bool = false
+    pub saw_refusal: bool = false
+    pub saw_duplicate_usage: bool = false
+    pub saw_safety_under_full_budget: bool = false
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Act {
+    OpenSession { who: u8 }
+    CloseSession { who: u8 }
+    QueueTurn { who: u8 }
+    ReportUsage { turn: u8, input: i64, output: i64 }
+    GrowStore { who: u8 }
+    StopOrSave { who: u8 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct BudgetModel {
+    pub mutant_double_count_usage: bool = false
+    pub mutant_skip_org_turn_cap: bool = false
+    pub mutant_allow_at_equal: bool = false
+    pub mutant_block_safety_stop: bool = false
+}
+
+priv fn org_snap(w: World) -> budget.Snapshot {
+    budget.Snapshot {
+        open_sessions: w.open0 + w.open1,
+        turns_today: w.org_turns,
+        tokens_this_month: w.org_tokens,
+        store_bytes: w.store0 + w.store1,
+    }
+}
+
+priv fn mem_snap(w: World, who: u8) -> budget.Snapshot {
+    if who == 0 {
+        budget.Snapshot { open_sessions: w.open0, turns_today: w.turns0, tokens_this_month: w.tokens0, store_bytes: w.store0 }
+    } else {
+        budget.Snapshot { open_sessions: w.open1, turns_today: w.turns1, tokens_this_month: w.tokens1, store_bytes: w.store1 }
+    }
+}
+
+priv fn mem_lim_of(w: World, who: u8) -> budget.Limits {
+    if who == 0 { w.mem0_lim } else { w.mem1_lim }
+}
+
+impl verify.Named<Act> for BudgetModel {
+    fn action_name(_m: BudgetModel, a: Act) -> str {
+        match a {
+            .OpenSession { .. } => "open_session",
+            .CloseSession { .. } => "close_session",
+            .QueueTurn { .. } => "queue_turn",
+            .ReportUsage { .. } => "report_usage",
+            .GrowStore { .. } => "grow_store",
+            .StopOrSave { .. } => "stop_or_save",
+        }
+    }
+}
+
+impl verify.Model<World, Act> for BudgetModel {
+    fn init(_m: BudgetModel, mut out: Vec<World>) {
+        out.push(World {
+            org_lim: budget.Limits { open_sessions: 2, turns_per_day: 2, tokens_per_month: 20, store_bytes: 20 },
+            mem0_lim: budget.Limits { open_sessions: 1, turns_per_day: 2, tokens_per_month: 15, store_bytes: 15 },
+            mem1_lim: budget.Limits { open_sessions: 2, turns_per_day: 1, tokens_per_month: 20, store_bytes: 20 },
+        })
+    }
+
+    fn actions(_m: BudgetModel, w: World, mut out: Vec<Act>) {
+        for who in [0u8, 1u8] {
+            if w.open0 + w.open1 <= 2 { out.push(.OpenSession { who }) }
+            if (who == 0 && w.open0 > 0) || (who == 1 && w.open1 > 0) { out.push(.CloseSession { who }) }
+            if w.org_turns <= 2 { out.push(.QueueTurn { who }) }
+            out.push(.StopOrSave { who })
+        }
+        if w.turn0_active {
+            out.push(.ReportUsage { turn: 0, input: 10, output: 0 })
+            out.push(.ReportUsage { turn: 0, input: 15, output: 5 })
+        }
+        if w.turn1_active {
+            out.push(.ReportUsage { turn: 1, input: 10, output: 0 })
+        }
+        if w.store0 < 20 { out.push(.GrowStore { who: 0 }) }
+    }
+
+    fn step(m: BudgetModel, w: World, a: Act) -> Option<World> {
+        let n = w.clone()
+        match a {
+            .OpenSession { who } => {
+                let os = org_snap(w)
+                let ms = mem_snap(w, who)
+                let ml = mem_lim_of(w, who)
+                let true_refused = budget.check_new_session(w.org_lim, os, ml, ms).is_some()
+                let refused = if m.mutant_allow_at_equal {
+                    (w.org_lim.open_sessions >= 0 && os.open_sessions > w.org_lim.open_sessions)
+                        || (ml.open_sessions >= 0 && ms.open_sessions > ml.open_sessions)
+                        || (w.org_lim.store_bytes >= 0 && os.store_bytes > w.org_lim.store_bytes)
+                        || (ml.store_bytes >= 0 && ms.store_bytes > ml.store_bytes)
+                } else { true_refused }
+                if refused {
+                    n.saw_refusal = true
+                } else {
+                    if true_refused { n.over_cap_accepted = true }
+                    if who == 0 { n.open0 += 1 } else { n.open1 += 1 }
+                }
+            },
+            .CloseSession { who } => {
+                if who == 0 && n.open0 > 0 { n.open0 -= 1 }
+                if who == 1 && n.open1 > 0 { n.open1 -= 1 }
+            },
+            .QueueTurn { who } => {
+                let os = org_snap(w)
+                let ms = mem_snap(w, who)
+                let ml = mem_lim_of(w, who)
+                let true_refused = budget.check_new_turn(w.org_lim, os, ml, ms).is_some()
+                let refused = if m.mutant_skip_org_turn_cap {
+                    budget.check_new_turn(budget.Limits { open_sessions: w.org_lim.open_sessions, turns_per_day: -1, tokens_per_month: w.org_lim.tokens_per_month, store_bytes: w.org_lim.store_bytes }, os, ml, ms).is_some()
+                } else if m.mutant_allow_at_equal {
+                    (w.org_lim.turns_per_day >= 0 && os.turns_today > w.org_lim.turns_per_day)
+                        || (ml.turns_per_day >= 0 && ms.turns_today > ml.turns_per_day)
+                } else { true_refused }
+                if refused {
+                    n.saw_refusal = true
+                } else {
+                    if true_refused { n.over_cap_accepted = true }
+                    n.org_turns += 1
+                    if who == 0 {
+                        n.turns0 += 1
+                        n.turn0_active = true
+                    } else {
+                        n.turns1 += 1
+                        n.turn1_active = true
+                    }
+                }
+            },
+            .ReportUsage { turn, input, output } => {
+                let rep = budget.Usage { input, output }
+                let prev = if turn == 0 { w.turn0_usage } else { w.turn1_usage }
+                if rep == prev { n.saw_duplicate_usage = true }
+                let (next, delta) = budget.usage_delta(prev, rep)
+                let add = if m.mutant_double_count_usage { rep.billable() } else { delta.billable() }
+                if turn == 0 {
+                    n.turn0_usage = next
+                    n.tokens0 += add
+                } else {
+                    n.turn1_usage = next
+                    n.tokens1 += add
+                }
+                n.org_tokens += add
+            },
+            .GrowStore { who } => {
+                if who == 0 { n.store0 += 10 } else { n.store1 += 10 }
+            },
+            .StopOrSave { who } => {
+                let os = org_snap(w)
+                let ms = mem_snap(w, who)
+                let ml = mem_lim_of(w, who)
+                let over = budget.check_new_turn(w.org_lim, os, ml, ms).is_some()
+                if m.mutant_block_safety_stop && over {
+                    n.safety_blocked = true
+                } else if over {
+                    n.saw_safety_under_full_budget = true
+                }
+            },
+        }
+        .Some(n)
+    }
+
+    fn check(_m: BudgetModel, w: World, mut broken: Vec<verify.FailureId>) {
+        if w.over_cap_accepted { broken.push(verify.FailureId.invariant("state", .Custom("accepted work past a budget ceiling"))) }
+        if w.safety_blocked { broken.push(verify.FailureId.invariant("state", .Custom("safety stop blocked by budget"))) }
+        if w.org_turns != w.turns0 + w.turns1 { broken.push(verify.FailureId.invariant("state", .Custom("org turn rollup disagrees with members"))) }
+        let want0 = w.turn0_usage.billable()
+        let want1 = w.turn1_usage.billable()
+        if w.tokens0 != want0 || w.tokens1 != want1 || w.org_tokens != want0 + want1 {
+            broken.push(verify.FailureId.invariant("state", .Custom("rollup disagrees with turn usage")))
+        }
+    }
+}

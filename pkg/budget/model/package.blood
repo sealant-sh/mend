@@ -1,0 +1,9 @@
+Package {
+    name: "budget.model"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "budget", caps: [] }
+        Dep { name: "verify", source: .Blood }
+    ]
+}

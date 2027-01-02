@@ -1,0 +1,45 @@
+namespace store
+
+/// Organization and per-member resource budgets (Phase 4.4): ceilings on open sessions, turns per
+/// UTC day, billable tokens per UTC month, and live capture storage bytes; exact per-turn counted
+/// usage columns; and the `usage_periods` idempotent rollup table.
+pub const M0041_BUDGETS: str = r#"
+ALTER TABLE organizations
+    ADD COLUMN max_turns_per_day integer CHECK (max_turns_per_day IS NULL OR max_turns_per_day >= 0),
+    ADD COLUMN max_tokens_per_month bigint CHECK (max_tokens_per_month IS NULL OR max_tokens_per_month >= 0),
+    ADD COLUMN max_store_bytes bigint CHECK (max_store_bytes IS NULL OR max_store_bytes >= 0);
+
+ALTER TABLE memberships
+    ADD COLUMN max_open_sessions integer CHECK (max_open_sessions IS NULL OR max_open_sessions >= 0),
+    ADD COLUMN max_turns_per_day integer CHECK (max_turns_per_day IS NULL OR max_turns_per_day >= 0),
+    ADD COLUMN max_tokens_per_month bigint CHECK (max_tokens_per_month IS NULL OR max_tokens_per_month >= 0),
+    ADD COLUMN max_store_bytes bigint CHECK (max_store_bytes IS NULL OR max_store_bytes >= 0);
+
+-- Exact token usage already folded into `usage_periods` for each turn, so repeated or incremental
+-- `UsageUpdated` messages apply only the exact signed delta and never double-count.
+ALTER TABLE turns
+    ADD COLUMN usage_input bigint NOT NULL DEFAULT 0 CHECK (usage_input >= 0),
+    ADD COLUMN usage_output bigint NOT NULL DEFAULT 0 CHECK (usage_output >= 0),
+    ADD COLUMN usage_cached bigint NOT NULL DEFAULT 0 CHECK (usage_cached >= 0),
+    ADD COLUMN usage_reasoning bigint NOT NULL DEFAULT 0 CHECK (usage_reasoning >= 0);
+
+-- O(1) usage rollups per UTC day and UTC month for each organization and each member within an
+-- organization. `scope_kind = 'org'` uses the all-zero sentinel `person_id`; `person_id` has no FK
+-- so account deletion tombstones and member removals are never blocked, and `purge_organization`
+-- clears rows for purged organizations.
+CREATE TABLE usage_periods (
+    scope_kind text NOT NULL CHECK (scope_kind IN ('org', 'member')),
+    organization_id uuid NOT NULL REFERENCES organizations (id),
+    person_id uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+    period_kind text NOT NULL CHECK (period_kind IN ('day', 'month')),
+    period_start date NOT NULL,
+    turns bigint NOT NULL DEFAULT 0 CHECK (turns >= 0),
+    input_tokens bigint NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
+    output_tokens bigint NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
+    cached_tokens bigint NOT NULL DEFAULT 0 CHECK (cached_tokens >= 0),
+    reasoning_tokens bigint NOT NULL DEFAULT 0 CHECK (reasoning_tokens >= 0),
+    PRIMARY KEY (scope_kind, organization_id, person_id, period_kind, period_start),
+    CHECK ((scope_kind = 'org') = (person_id = '00000000-0000-0000-0000-000000000000'::uuid))
+);
+CREATE INDEX usage_periods_org ON usage_periods (organization_id);
+"#
